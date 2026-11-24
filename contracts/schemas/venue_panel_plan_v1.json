@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "venue_panel_plan_v1.json",
+  "title": "Blind venue reviewer panel run plan",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["venue", "out_dir", "seats"],
+  "properties": {
+    "venue": {"type": "string", "pattern": "^[a-z][a-z_]*$"},
+    "out_dir": {"type": "string", "minLength": 1},
+    "timeout_seconds": {"type": "number", "exclusiveMinimum": 0},
+    "seats": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/seat"}
+    }
+  },
+  "$defs": {
+    "seat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "role", "backend", "model_alias", "document", "document_providers_allowed"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$"},
+        "role": {"enum": ["department_editor", "associate_editor", "referee_methods", "referee_domain"]},
+        "backend": {"enum": ["claude", "codex", "mock"]},
+        "model_alias": {
+          "type": "string",
+          "pattern": "^[a-z]+(?:[-_][a-z]+)*$",
+          "description": "Unversioned family alias only, e.g. fable, opus, sonnet, or default. Codex receives no model flag."
+        },
+        "document": {"type": "string", "minLength": 1},
+        "document_providers_allowed": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"enum": ["anthropic", "openai"]}
+        },
+        "timeout_seconds": {"type": "number", "exclusiveMinimum": 0},
+        "fixture": {"type": "string", "minLength": 1},
+        "vendor": {"enum": ["anthropic", "openai"]}
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "backend": {"enum": ["claude", "codex"]},
+            "fixture": false,
+            "vendor": false
+          }
+        },
+        {"properties": {"backend": {"const": "mock"}}, "required": ["fixture", "vendor"]}
+      ]
+    }
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "venue": "management_science",
+  "out_dir": "/tmp/venue-panel-mock",
+  "timeout_seconds": 5,
+  "seats": [
+    {
+      "id": "editor",
+      "role": "department_editor",
+      "backend": "mock",
+      "model_alias": "sonnet",
+      "document": "manuscript.txt",
+      "document_providers_allowed": ["anthropic"],
+      "vendor": "anthropic",
+      "fixture": "report_editor.json"
+    },
+    {
+      "id": "associate",
+      "role": "associate_editor",
+      "backend": "mock",
+      "model_alias": "opus",
+      "document": "manuscript.txt",
+      "document_providers_allowed": ["anthropic"],
+      "vendor": "anthropic",
+      "fixture": "report_associate.json"
+    },
+    {
+      "id": "methods",
+      "role": "referee_methods",
+      "backend": "mock",
+      "model_alias": "default",
+      "document": "manuscript.txt",
+      "document_providers_allowed": ["openai"],
+      "vendor": "openai",
+      "fixture": "report_methods.json"
+    }
+  ]
+}
