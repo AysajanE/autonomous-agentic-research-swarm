@@ -438,9 +438,87 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 1947,
+      "path": "contracts/schemas/venue_panel_plan_v1.json",
+      "sha256": "8a4b97cf222887b830fbd25e48285f010b13aa74dcfb585cdc8eefdea048695d",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 5932,
+      "path": "contracts/schemas/venue_panel_report_v1.json",
+      "sha256": "fe3cf9444f425da772c98bc5bb204ccd31d370343db1b1612c3fc76628b69c38",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 1468,
       "path": "contracts/venue.yaml",
       "sha256": "05212f1c4823e4cd8bd78aa73f2fa5f59665d0dd9f019f0e7717f3429daa7c0a",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 3577,
+      "path": "contracts/venues/AUTHORING_NOTE.md",
+      "sha256": "8a52d3536e3c504c2a999fc4b0ff7e648cee48dd77add97f2cb9ad7cec79f5de",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 1029,
+      "path": "contracts/venues/manifest.json",
+      "sha256": "e8a93759917e090867a4010b6e2963e7b39d91fc26f74dc85d9982aab4836554",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 11534,
+      "path": "contracts/venues/profiles/SOURCES.md",
+      "sha256": "96dd5ca18dc5d7ad0318f570374a9e7c47a8f1a63471b1ca1a2bb419efca019f",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 3132,
+      "path": "contracts/venues/profiles/decision_sciences.md",
+      "sha256": "2ef2a753931c31ec9b5a1838fb5b141af8e1782a068d318a245eea61a06f8283",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 3090,
+      "path": "contracts/venues/profiles/european_journal_of_operational_research.md",
+      "sha256": "733d46747c195cb9bc46693f5cf47f25cd5d97dec6a841a5594cd0ef2d6a573f",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 3137,
+      "path": "contracts/venues/profiles/information_systems_research.md",
+      "sha256": "22d8374adea6b39a3f54294a0a550b52c0733c486c20887d64795d2fb289fe72",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 3068,
+      "path": "contracts/venues/profiles/journal_of_operations_management.md",
+      "sha256": "e7d84258520ad41efa36498b5afa8a572df0de2ec276ff377dcdd6667e8f43c9",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 3151,
+      "path": "contracts/venues/profiles/management_science.md",
+      "sha256": "5b751da99e0cb3b1ffa539faf448743b090b746db836484493e66d1039c9ec10",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 3054,
+      "path": "contracts/venues/profiles/manufacturing_service_operations_management.md",
+      "sha256": "43b85e6b7f64d7e6decf37238483b4a1f13a6070a45f1b55f6ea429c778db0fe",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 2985,
+      "path": "contracts/venues/profiles/operations_research.md",
+      "sha256": "46646a976450607349d93bfbf32f2df68f54c30aa73056a92fc17647ba5363d3",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 25753,
+      "path": "contracts/venues/reviewer_instructions.md",
+      "sha256": "b17ed8f321e98c3d61b7a0dd4f4e8871d968bc7380a9d205f92806608ca1e670",
       "verification_bar": "byte_identity"
     },
     {
@@ -915,6 +993,18 @@
       "bytes": 66810,
       "path": "docs/swarm_workflow_poster.svg",
       "sha256": "54d476aa5bd801b068bc6186d240dd92fbf9f4d98619b2cc6436c649b20e3e43",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 8888,
+      "path": "docs/venue_panel.md",
+      "sha256": "cafb546291ba6a2309c65ddd3582eee76dfea6f2a6d9d09979fdf94f53bae805",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 51041,
+      "path": "docs/world_class_swarm_plan_2026-11-24.md",
+      "sha256": "b5d7db5742d27a13c405d75a6c8d2335353724cc5b963431f7ea091dead56d7e",
       "verification_bar": "byte_identity"
     },
     {
@@ -1805,6 +1895,12 @@
       "bytes": 5187,
       "path": "scripts/sweep_tasks.py",
       "sha256": "1ae800de2c05b67ca158a6d35f694fb3ae33f761ab303c05b6a0dd71480819ac",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 32292,
+      "path": "scripts/venue_panel.py",
+      "sha256": "a944dbf411353b7c4970820e2a5ae304460cfdde251f02d49eb571ec1da758d2",
       "verification_bar": "byte_identity"
     },
     {
