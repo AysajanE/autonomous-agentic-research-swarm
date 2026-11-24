@@ -42,6 +42,30 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 2562,
+      "path": "contracts/adversary/batteries/empirical.json",
+      "sha256": "418154f2eef7a16f91e487b1559429bef855fbe006ed646a65b87d052fb6e4ed",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 6607,
+      "path": "contracts/adversary/batteries/hybrid.json",
+      "sha256": "55e48c82dd65035ea0c4ac5201960d80680571ae97ac0613d13aea224a6e8915",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 3170,
+      "path": "contracts/adversary/batteries/modeling.json",
+      "sha256": "956e5fcefde281f6652bb62f68f3caae29a66e40071ff1b2cca7ebdd015b1629",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 347,
+      "path": "contracts/adversary/manifest.json",
+      "sha256": "7e062443df89ae267e53fc908862ca582564a7d66b2a8bf17f560f5130a14410",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 476,
       "path": "contracts/assumptions.md",
       "sha256": "9cb9960ce68bc1b98184e16ed44b173e4d8665c424a1e782a62853b2343db9a6",
@@ -426,6 +450,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 6531,
+      "path": "contracts/schemas/rival_registry_v1.json",
+      "sha256": "7a5e7d85bdde7fd512315b3ca2d10130b40d659cf31ba3a0a0818ab11b6f5c05",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 1287,
       "path": "contracts/schemas/swarm_run_manifest_v1.yaml",
       "sha256": "bdcc04ee9e9d5dd750b67d55108893d91892cd29f46553b816472a0d8168cec5",
@@ -759,6 +789,12 @@
       "bytes": 741,
       "path": "docs/AGENTS.md",
       "sha256": "18ff8191f1ebae5e1a20d640932d62b8b4256270579a690a659494602720d2e7",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 7929,
+      "path": "docs/adversary.md",
+      "sha256": "9e82d7d7ab1e8836610e417b8e2981959b35b5e84f2e69cedba856b15caf8113",
       "verification_bar": "byte_identity"
     },
     {
@@ -1703,6 +1739,12 @@
       "bytes": 656,
       "path": "scripts/AGENTS.md",
       "sha256": "3af001cf353c95ed92b7ec59c46d1830b94615808345570a1494e2c1322a1cfb",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 24625,
+      "path": "scripts/adversary.py",
+      "sha256": "5954c1e5cdab6b7ffc11f0b921c1828207cf1262e43e77f86a6709888667050f",
       "verification_bar": "byte_identity"
     },
     {
