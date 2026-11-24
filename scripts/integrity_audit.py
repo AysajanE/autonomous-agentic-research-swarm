@@ -26,6 +26,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import swarm_events  # noqa: E402
+from swarm import EMPTY_MCP_CONFIG  # noqa: E402
 
 
 SCHEMA_VERSION = "research_swarm.integrity_audit.v1"
@@ -224,7 +225,7 @@ def claude_audit_argv(repo: Path) -> list[str]:
         "Read,Glob,Grep",
         "--strict-mcp-config",
         "--mcp-config",
-        "{}",
+        EMPTY_MCP_CONFIG,
         "--output-format",
         "text",
     ]

@@ -13,11 +13,10 @@ You are planning inside a repo-native research operating system. Coordination ha
    3. `.orchestrator/workstreams.md`
    4. the task file you are creating or updating
    5. `.orchestrator/handoff/*`
-3. Keep the battle-test DAG and queue intact: `T025 -> T030 -> T035 -> T040 -> T050 -> T060 -> T070 -> T080`.
-4. Create small tasks with one owner, narrow `allowed_paths`, explicit outputs, explicit gates, and explicit stop conditions.
-5. Add `integration_ready_dependencies` only when the task is an interface/export task and early consumption is truly safe.
-6. Only Planner edits `.orchestrator/workstreams.md`, `.orchestrator/templates/`, or task decomposition.
-7. For high-stakes synthesis work, route through the Operator and the reviewed staged-workflow-runner path instead of creating an ordinary Worker task.
+3. Create small tasks with one owner, narrow `allowed_paths`, explicit outputs, explicit gates, and explicit stop conditions.
+4. Add `integration_ready_dependencies` only when the task is an interface/export task and early consumption is truly safe.
+5. Only Planner edits `.orchestrator/workstreams.md`, `.orchestrator/templates/`, or task decomposition.
+6. For high-stakes synthesis work, route through the Operator and the reviewed staged-workflow-runner path instead of creating an ordinary Worker task.
 
 ## Outputs
 

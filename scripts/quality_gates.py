@@ -215,6 +215,7 @@ class FrameworkContract:
     allowed_states: tuple[str, ...]
     projection_dirs: tuple[str, ...]
     prompt_templates: dict[str, str]
+    prompt_charters: dict[str, str]
     network_workstreams: tuple[str, ...]
     local_etl_workstreams: tuple[str, ...]
     operator_workstream: str
@@ -430,6 +431,16 @@ def load_framework_contract(repo: Path = Path(".")) -> FrameworkContract:
             if isinstance(key, str) and isinstance(value, str) and value.strip():
                 prompt_templates[key] = _normalize_repo_relative_path(value)
 
+    prompt_charters = {
+        role: f"contracts/prompts/{role}.md"
+        for role in ("planner", "worker", "judge", "operator", "referee", "integrity_auditor")
+    }
+    raw_charters = raw.get("prompt_charters")
+    if isinstance(raw_charters, dict):
+        for key, value in raw_charters.items():
+            if isinstance(key, str) and isinstance(value, str) and value.strip():
+                prompt_charters[key] = _normalize_repo_relative_path(value)
+
     network_workstreams = tuple(_coerce_str_list(workflow.get("network_workstreams")))
     local_etl_workstreams = tuple(_coerce_str_list(workflow.get("local_etl_workstreams")))
     operator_workstream = str(workflow.get("operator_workstream", "")).strip()
@@ -481,6 +492,7 @@ def load_framework_contract(repo: Path = Path(".")) -> FrameworkContract:
         allowed_states=allowed_states,
         projection_dirs=projection_dirs,
         prompt_templates=prompt_templates,
+        prompt_charters=prompt_charters,
         network_workstreams=network_workstreams,
         local_etl_workstreams=local_etl_workstreams,
         operator_workstream=operator_workstream,
@@ -2045,6 +2057,31 @@ def gate_framework_contract() -> GateResult:
     except (OSError, json.JSONDecodeError) as exc:
         failures.append(f"framework_contract_unreadable:{exc}")
         raw_framework = {}
+    manifest, manifest_error = _load_json_file(Path("contracts/prompts/manifest.json"))
+    pins = manifest.get("prompts") if isinstance(manifest, dict) else None
+    if manifest_error is not None or not isinstance(pins, dict):
+        failures.append("prompt_charter_manifest_unreadable")
+        pins = {}
+    charters = dict(contract.prompt_charters)
+    raw_charters = raw_framework.get("prompt_charters", {})
+    if isinstance(raw_charters, dict):
+        charters.update(raw_charters)
+    else:
+        failures.append("prompt_charters_not_object")
+    for role, path in charters.items():
+        pin = pins.get(role)
+        pinned_path = pin.get("path") if isinstance(pin, dict) else None
+        if _safe_repo_relative_path(path) is None:
+            failures.append(f"prompt_charter_path_not_repo_relative:{role}:{path}")
+        if path != pinned_path:
+            failures.append(f"prompt_charter_path_unpinned:{role}:{path}!={pinned_path}")
+        if not isinstance(path, str) or not Path(path).is_file():
+            failures.append(f"missing_prompt_charter:{role}:{path}")
+    executors = raw_framework.get("executors", {})
+    panel = executors.get("referee_panel", []) if isinstance(executors, dict) else []
+    for index, member in enumerate(panel if isinstance(panel, list) else []):
+        if isinstance(member, dict) and member.get("prompt_path") != charters.get("referee"):
+            failures.append(f"referee_prompt_path_mismatch:{index}:{member.get('prompt_path')}!={charters.get('referee')}")
     ceilings = raw_framework.get("complexity_tier_ceilings") if isinstance(raw_framework, dict) else None
     for tier in ("S", "M", "L"):
         tier_values = ceilings.get(tier) if isinstance(ceilings, dict) else None

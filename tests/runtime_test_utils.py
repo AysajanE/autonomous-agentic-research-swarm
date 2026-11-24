@@ -215,6 +215,10 @@ def _default_framework_json(mode: str) -> dict[str, Any]:
             "judge": "docs/prompts/judge.md",
             "operator": "docs/prompts/operator.md",
         },
+        "prompt_charters": {
+            role: f"contracts/prompts/{role}.md"
+            for role in ("planner", "worker", "judge", "operator", "referee", "integrity_auditor")
+        },
         "network_workstreams": ["W1", "W2", "W3"],
         "integration_ready_policy": {
             "eligible_workstreams": ["W0", "W3", "W8", "W9"],
@@ -283,7 +287,7 @@ def _default_framework_json(mode: str) -> dict[str, Any]:
                     "model": "fixture-referee",
                     "cli_version": "fixture-cli-1",
                     "profile": "read-only",
-                    "prompt_path": "docs/prompts/referee.md",
+                    "prompt_path": "contracts/prompts/referee.md",
                     "tools": ["Read", "Glob", "Grep"],
                 }
             ],
@@ -477,9 +481,9 @@ def scaffold_runtime_repo(root: Path, *, mode: str = "empirical") -> None:
         (REPO_ROOT / "docs/operator_runbook.md").read_text(encoding="utf-8"),
     )
     write_text(root, "docs/prompts/planner.md", "# planner prompt\n")
-    write_text(root, "docs/prompts/worker.md", "# worker prompt\n")
+    write_text(root, "docs/prompts/worker.md", (REPO_ROOT / "docs/prompts/worker.md").read_text(encoding="utf-8"))
     write_text(root, "docs/prompts/judge.md", "# judge prompt\n")
-    write_text(root, "docs/prompts/operator.md", "# operator prompt\n")
+    write_text(root, "docs/prompts/operator.md", (REPO_ROOT / "docs/prompts/operator.md").read_text(encoding="utf-8"))
     write_text(
         root,
         "docs/prompts/referee.md",
@@ -602,15 +606,19 @@ def scaffold_runtime_repo(root: Path, *, mode: str = "empirical") -> None:
     write_text(root, "tests/README.md", "# tests\n")
 
 
-def init_git_fixture_repo(root: Path) -> None:
-    subprocess.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True, text=True)
-    subprocess.run(["git", "config", "user.name", "swarm-bot"], cwd=root, check=True)
-    subprocess.run(["git", "config", "user.email", "swarm-bot@example.invalid"], cwd=root, check=True)
+def disable_git_background_maintenance(root: Path) -> None:
     # background maintenance detaches and keeps writing .git after tests end,
     # racing TemporaryDirectory teardown on fast runners
     subprocess.run(["git", "config", "gc.auto", "0"], cwd=root, check=True)
     subprocess.run(["git", "config", "gc.autoDetach", "false"], cwd=root, check=True)
     subprocess.run(["git", "config", "maintenance.auto", "false"], cwd=root, check=True)
+
+
+def init_git_fixture_repo(root: Path) -> None:
+    subprocess.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True, text=True)
+    disable_git_background_maintenance(root)
+    subprocess.run(["git", "config", "user.name", "swarm-bot"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.email", "swarm-bot@example.invalid"], cwd=root, check=True)
     gold_key = root / "tests/gold_set/verdict_key.json"
     if gold_key.is_file():
         # Calibration authority requires the bar to be a proper ancestor of
@@ -641,6 +649,7 @@ def init_git_fixture_repo(root: Path) -> None:
 
     origin = Path(f"{root}.origin.git")
     subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True, text=True)
+    disable_git_background_maintenance(origin)
     subprocess.run(["git", "remote", "add", "origin", str(origin)], cwd=root, check=True)
     subprocess.run(["git", "push", "-u", "origin", "main"], cwd=root, check=True, capture_output=True, text=True)
 

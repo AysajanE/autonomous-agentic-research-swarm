@@ -1,5 +1,5 @@
 {
-  "framework_version": "v3",
+  "framework_version": "v4",
   "features": {
     "registry": true,
     "etl": true,
@@ -129,10 +129,18 @@
     }
   },
   "prompt_templates": {
+    "planner": "docs/prompts/planner.md",
+    "worker": "docs/prompts/worker.md",
+    "judge": "docs/prompts/judge.md",
+    "operator": "docs/prompts/operator.md"
+  },
+  "prompt_charters": {
     "planner": "contracts/prompts/planner.md",
     "worker": "contracts/prompts/worker.md",
     "judge": "contracts/prompts/judge.md",
-    "operator": "contracts/prompts/operator.md"
+    "operator": "contracts/prompts/operator.md",
+    "referee": "contracts/prompts/referee.md",
+    "integrity_auditor": "contracts/prompts/integrity_auditor.md"
   },
   "integration_ready_policy": {
     "require_explicit_downstream_allowlist": true,

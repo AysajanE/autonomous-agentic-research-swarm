@@ -8,6 +8,8 @@ Format:
 Rules:
 - If a change is interface-breaking, bump the contract version (e.g., `panel_schema_v2.yaml`) and add a migration note.
 
+- 2026-11-24 — Bumped framework configuration to v4, separating operational `prompt_templates` from the six hash-pinned `prompt_charters`. Worker/Operator prompts now render their assignments before appending their charters, Planner reads its charter from the map, and incomplete executor prompts block before any backend runs. Referee prompts continue to come from the calibrated panel member's `prompt_path`, which must agree with `prompt_charters.referee`; every charter path must be repo-relative and match its role's pin manifest entry. Downstream configurations must use operational templates containing task context; charter text and hashes are unchanged. Bumped `kernel_version` from 1.1.0 to 1.2.0 under `kernel_interface.json`'s `semver_policy.additive_changes: minor` rule for the additive map; no manifest/task schema or API version changes are required.
+
 - 2026-01-22 — Added a minimal non-empty `contracts/schemas/panel_schema.yaml` stub so contract gates can prevent “comment-only” schemas.
 - 2026-01-23 — Added versioned STR + decomposition schemas (`panel_schema_str_v1.yaml`, `panel_schema_decomp_v1.yaml`) and updated `contracts/data_dictionary.md` to lock field names/units early.
 - 2026-02-05 — Added `contracts/framework.json` (framework config contract) to make gates/supervisor generic across empirical/modeling/hybrid, and added a hybrid interface contract template (`contracts/hybrid_interface_v1.yaml`) to define the empirical→modeling boundary in hybrid projects.

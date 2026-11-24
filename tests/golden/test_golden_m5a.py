@@ -64,7 +64,7 @@ class GoldenM5aTests(unittest.TestCase):
 
     def test_interface_descriptor_and_pack_compat_mismatch(self) -> None:
         descriptor = json.loads((ROOT / "contracts/kernel_interface.json").read_text(encoding="utf-8"))
-        self.assertEqual(descriptor["kernel_version"], "1.1.0")
+        self.assertEqual(descriptor["kernel_version"], "1.2.0")
         self.assertEqual(descriptor["task_schema_version"], "research_swarm.task.v2")
         self.assertIn("run", descriptor["manifest_schema_versions"])
         self.assertEqual(descriptor["gate_registration_api_version"], "1.0.0")

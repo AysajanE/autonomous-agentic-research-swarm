@@ -13,6 +13,7 @@ from unittest import mock
 
 from runtime_test_utils import (
     chdir,
+    disable_git_background_maintenance,
     init_git_fixture_repo,
     load_quality_gates_module,
     load_swarm_module,
@@ -540,6 +541,7 @@ class IntegrityAuditTest(unittest.TestCase):
             report = _valid_report(root)
             _write_audit(root, "reports/status/integrity_audit/real.json", report)
             subprocess.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True)
+            disable_git_background_maintenance(root)
             subprocess.run(["git", "config", "user.name", "test"], cwd=root, check=True)
             subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=root, check=True)
             subprocess.run(["git", "add", "-A"], cwd=root, check=True)

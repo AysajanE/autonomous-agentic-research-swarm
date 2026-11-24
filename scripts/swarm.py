@@ -81,6 +81,7 @@ SWARM_RUN_MANIFEST_SCHEMA_VERSION_V1 = "research_swarm.runtime_run_manifest.v1"
 JUDGE_REVIEW_LOG_SCHEMA_VERSION = manifest_schema_version("judge_review", Path(__file__).resolve().parents[1])
 MOCK_TRANSCRIPT_SCHEMA_VERSION = "research_swarm.mock_transcript.v1"
 EXECUTOR_SESSION_SCHEMA_VERSION = "research_swarm.executor_session.v1"
+EMPTY_MCP_CONFIG = '{"mcpServers":{}}'
 MOCK_PLANNER_SCHEMA_VERSION = "research_swarm.mock_planner.v1"
 MOCK_REFEREE_SCHEMA_VERSION = "research_swarm.mock_referee.v1"
 REFEREE_REPORT_SCHEMA_VERSION = "research_swarm.referee_report.v1"
@@ -139,6 +140,10 @@ DEFAULT_PROMPT_TEMPLATES = {
     "judge": "docs/prompts/judge.md",
     "operator": "docs/prompts/operator.md",
 }
+DEFAULT_PROMPT_CHARTERS = {
+    role: f"contracts/prompts/{role}.md"
+    for role in ("planner", "worker", "judge", "operator", "referee", "integrity_auditor")
+}
 DEFAULT_INTEGRATION_READY_ELIGIBLE_WORKSTREAMS: tuple[str, ...] = ()
 DEFAULT_INTEGRATION_READY_ELIGIBLE_TASK_KINDS = (
     "protocol",
@@ -182,6 +187,7 @@ class FrameworkContract:
     projection_dirs: tuple[str, ...]
     network_workstreams: tuple[str, ...]
     prompt_templates: dict[str, Path]
+    prompt_charters: dict[str, Path]
     integration_ready_eligible_workstreams: tuple[str, ...]
     integration_ready_eligible_task_kinds: tuple[str, ...]
     forbid_unvalidated_empirical_data_outputs: bool
@@ -595,7 +601,10 @@ def _invoke_planner(
     repo: Path,
     args: argparse.Namespace,
 ) -> PlannerOutcome:
-    """Invoke a configured Planner backend without granting it filesystem writes."""
+    """Invoke a Planner pass (`mode`); the project selects its research mode."""
+    pass_kind = mode
+    if pass_kind not in ("triage", "launch", "replan"):
+        return PlannerOutcome(1, f"planner_pass_kind_unsupported:{pass_kind!r}:expected=triage,launch,replan", [])
     backend = getattr(args, "planner_backend", "mock")
     trigger_id = _planner_trigger_id(context)
     if backend == "mock":
@@ -640,8 +649,13 @@ def _invoke_planner(
             )
 
     if backend == "claude":
+        research_mode = _parse_project_mode(repo / "contracts/project.yaml")
+        if research_mode not in ("empirical", "modeling", "hybrid"):
+            return PlannerOutcome(1, f"planner_mode_unsupported:{research_mode!r}:expected=empirical,modeling,hybrid", [])
         argv = _claude_planner_argv(repo)
-        prompt = _render_planner_prompt(mode=mode, context=context)
+        prompt = _render_planner_prompt(
+            mode=research_mode, context={**context, "pass_kind": pass_kind}, repo=repo
+        )
         started = time.perf_counter()
         planner_env = {**_gate_environment(), **_planner_passthrough_env()}
         try:
@@ -713,7 +727,7 @@ def _claude_planner_argv(repo: Path) -> list[str]:
         "Read,Glob,Grep",
         "--strict-mcp-config",
         "--mcp-config",
-        "{}",
+        EMPTY_MCP_CONFIG,
         "--output-format",
         "text",
     ]
@@ -737,18 +751,46 @@ def _planner_passthrough_env() -> dict[str, str]:
     return passthrough
 
 
-def _render_planner_prompt(*, mode: str, context: dict[str, object]) -> str:
+def _render_planner_prompt(*, mode: str, context: dict[str, object], repo: Path = Path(".")) -> str:
     supported_modes = ("empirical", "modeling", "hybrid")
     if mode not in supported_modes:
         raise ValueError(
             f"planner_mode_unsupported:{mode!r}:expected={','.join(supported_modes)}"
         )
+    pass_instructions = {
+        "launch": (
+            "Instantiate this exact mode-specific DAG; do not invent, omit, reorder, "
+            "or rename program nodes. Each instantiated task must copy its program's "
+            "program_id and its node_id as program_node into task frontmatter. The "
+            "section_draft node is instantiated once per required manuscript section. "
+            "The revision_cycle node uses scripts/generate_revision_tasks.py. "
+            "Use `create_task` to add tasks and `update_workstreams` to update workstreams.md."
+        ),
+        "triage": (
+            "Assess the named task or tasks only. Use `triage_confirm` to confirm each "
+            "as bounded with a reconnaissance note, or use `split_task` to split it. "
+            "Do not instantiate a program."
+        ),
+        "replan": (
+            "Use the supplied failure context. Split a task with `split_task`, add new "
+            "tasks with `create_task`, update workstreams.md with `update_workstreams`, "
+            "or confirm a task as bounded with `triage_confirm`. Do not re-instantiate "
+            "the whole program. There is no action to rewrite or retire an existing task. "
+            "If either is needed, say so in your reasoning and end with a precise question "
+            "for the human instead of proposing it."
+        ),
+    }
+    pass_kind = context.get("pass_kind", "launch")
+    if not isinstance(pass_kind, str) or pass_kind not in pass_instructions:
+        raise ValueError(f"planner_pass_kind_unsupported:{pass_kind!r}:expected=triage,launch,replan")
     template_path = Path("contracts/program_templates") / f"{mode}.yaml"
     try:
-        program_template = json.loads(template_path.read_text(encoding="utf-8"))
+        program_template = json.loads((repo / template_path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"planner_program_template_unavailable:{template_path}:{exc}") from exc
     lines = [
+        _read_text(load_framework_contract(repo).prompt_charters["planner"]).strip(),
+        "",
         "You are the PLANNER of a repo-native research swarm (read-only profile).",
         "You may inspect the repository with your tools, but you MUST NOT edit",
         "anything: every change you want happens exclusively through the",
@@ -779,11 +821,7 @@ def _render_planner_prompt(*, mode: str, context: dict[str, object]) -> str:
         "  network workstreams",
         "",
         f"CANONICAL PROGRAM TEMPLATE: {template_path.as_posix()}",
-        "Instantiate this exact mode-specific DAG; do not invent, omit, reorder,",
-        "or rename program nodes. Each instantiated task must copy its program's",
-        "program_id and its node_id as program_node into task frontmatter. The",
-        "section_draft node is instantiated once per required manuscript section.",
-        "The revision_cycle node uses scripts/generate_revision_tasks.py.",
+        pass_instructions[pass_kind],
         json.dumps(program_template, indent=2, sort_keys=True),
         "",
         "CONTEXT:",
@@ -1266,20 +1304,27 @@ def _referee_required_verdicts(
 
 def _render_referee_prompt(repo: Path, context: dict[str, object]) -> str:
     try:
+        load_framework_contract(repo)
         framework = json.loads(_read_text(repo / "contracts/framework.json"))
-        executors = framework.get("executors") if isinstance(framework, dict) else None
-        panel = executors.get("referee_panel") if isinstance(executors, dict) else None
-        configured = next(
-            (
-                item.get("prompt_path")
-                for item in panel
-                if isinstance(item, dict) and isinstance(item.get("prompt_path"), str)
-            ),
-            "contracts/prompts/referee.md",
-        ) if isinstance(panel, list) else "contracts/prompts/referee.md"
-        prompt_path = repo / configured
-        base_prompt = _read_text(prompt_path).strip()
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, SystemExit) as exc:
+        raise ValueError("referee_prompt_unreadable") from exc
+    charters = framework.get("prompt_charters", {})
+    if not isinstance(charters, dict):
+        raise ValueError("referee_prompt_unreadable")
+    charter_path = charters.get("referee", DEFAULT_PROMPT_CHARTERS["referee"])
+    executors = framework.get("executors", {})
+    panel = executors.get("referee_panel", []) if isinstance(executors, dict) else []
+    panel = panel if isinstance(panel, list) else []
+    for index, member in enumerate(panel):
+        if isinstance(member, dict) and member.get("prompt_path") != charter_path:
+            raise ValueError(f"referee_prompt_path_mismatch:{index}:{member.get('prompt_path')}!={charter_path}")
+    configured = next(
+        (member["prompt_path"] for member in panel if isinstance(member, dict) and isinstance(member.get("prompt_path"), str)),
+        DEFAULT_PROMPT_CHARTERS["referee"],
+    )
+    try:
+        base_prompt = _read_text(repo / configured).strip()
+    except (OSError, ValueError) as exc:
         raise ValueError("referee_prompt_unreadable") from exc
     return "\n".join(
         [
@@ -1343,7 +1388,7 @@ def _claude_referee_argv(repo: Path, referee_family: str = "claude") -> list[str
         "Read,Glob,Grep",
         "--strict-mcp-config",
         "--mcp-config",
-        "{}",
+        EMPTY_MCP_CONFIG,
         "--output-format",
         "text",
     ]
@@ -1389,6 +1434,10 @@ def _invoke_referee(
             return RefereeOutcome(1, f"mock_referee_error:{type(exc).__name__}:{exc}", referee_family or "", {})
     if backend == "claude":
         family = referee_family or "claude"
+        try:
+            prompt = _render_referee_prompt(repo, context)
+        except ValueError as exc:
+            return RefereeOutcome(1, str(exc), family, {})
         argv = _claude_referee_argv(repo, family)
         # Fail-closed at the invocation boundary if the referee CLI is absent
         # (§4.3: unavailable → hard-block, never a silent waive).
@@ -1396,7 +1445,6 @@ def _invoke_referee(
             return RefereeOutcome(
                 1, f"referee_backend_unavailable:missing_cli:{argv[0] if argv else 'claude'}", family, {}
             )
-        prompt = _render_referee_prompt(repo, context)
         try:
             cp = subprocess.run(
                 argv,
@@ -1869,6 +1917,15 @@ def load_framework_contract(repo: Path) -> FrameworkContract:
     resolved_prompt_templates = {
         key: _resolve_repo_relative_path(repo, value) for key, value in prompt_templates.items()
     }
+    prompt_charters = dict(DEFAULT_PROMPT_CHARTERS)
+    prompt_charters_raw = raw.get("prompt_charters")
+    if isinstance(prompt_charters_raw, dict):
+        for key, value in prompt_charters_raw.items():
+            if isinstance(key, str) and isinstance(value, str) and value.strip():
+                prompt_charters[key] = value.strip()
+    resolved_prompt_charters = {
+        key: _resolve_repo_relative_path(repo, value) for key, value in prompt_charters.items()
+    }
 
     network_workstreams = tuple(_coerce_str_list(workflow.get("network_workstreams")))
 
@@ -1984,6 +2041,7 @@ def load_framework_contract(repo: Path) -> FrameworkContract:
         projection_dirs=projection_dirs,
         network_workstreams=network_workstreams,
         prompt_templates=resolved_prompt_templates,
+        prompt_charters=resolved_prompt_charters,
         integration_ready_eligible_workstreams=eligible_workstreams,
         integration_ready_eligible_task_kinds=eligible_task_kinds,
         forbid_unvalidated_empirical_data_outputs=forbid_unvalidated_empirical,
@@ -2441,20 +2499,27 @@ def _format_bullets(items: Iterable[str]) -> str:
     return "\n".join(f"- {item}" for item in cleaned)
 
 
+_PROMPT_TOKEN_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _substitute_prompt_text(text: str, context: dict[str, object]) -> str:
+    def replacement(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in context:
+            return match.group(0)
+        value = context[key]
+        if value is None:
+            return ""
+        if isinstance(value, (list, tuple, set)):
+            return "\n".join(str(item) for item in value)
+        return str(value)
+    return _PROMPT_TOKEN_RE.sub(replacement, text)
+
+
 def load_prompt(template_path: Path, context: dict[str, object]) -> str:
     if not template_path.exists():
         raise FileNotFoundError(f"missing_prompt_template:{template_path}")
-    text = _read_text(template_path)
-    rendered = text
-    for key, value in sorted(context.items(), key=lambda entry: len(entry[0]), reverse=True):
-        if value is None:
-            replacement = ""
-        elif isinstance(value, (list, tuple, set)):
-            replacement = "\n".join(str(item) for item in value)
-        else:
-            replacement = str(value)
-        rendered = rendered.replace("{" + key + "}", replacement)
-    return rendered
+    return _substitute_prompt_text(_read_text(template_path), context)
 
 
 def _build_prompt_context(task: Task, repo: Path, repair_context: str | None) -> dict[str, object]:
@@ -2477,6 +2542,40 @@ def _build_prompt_context(task: Task, repo: Path, repair_context: str | None) ->
         "runner_mode": "local_swarm",
         "base_branch": "",
     }
+
+
+class PromptIncompleteError(ValueError):
+    pass
+
+
+def _validate_executor_prompt(
+    prompt: str, task: Task, context: dict[str, object], *, template: str = "", charter: str = ""
+) -> None:
+    required = [
+        ("task_id", task.task_id),
+        ("task_path", str(context["task_path"])),
+        *(("allowed_path", path) for path in task.allowed_paths),
+        *(("gate", command) for command in task.gates),
+    ]
+    failures = [f"missing_{rule}:{value}" for rule, value in required if value not in prompt]
+    failures.extend(
+        f"unresolved_context:{key}"
+        for key in _PROMPT_TOKEN_RE.findall(template)
+        if key not in context
+    )
+    failures.extend(f"unresolved_context:{key}" for key in _PROMPT_TOKEN_RE.findall(charter))
+    if failures:
+        raise PromptIncompleteError("prompt_incomplete:" + ";".join(failures))
+
+
+def _render_executor_prompt(task: Task, contract: FrameworkContract, context: dict[str, object]) -> str:
+    template = _read_text(_executor_prompt_path(task, contract))
+    operational = _substitute_prompt_text(template, context)
+    role = "operator" if task.role == "Operator" else "worker"
+    charter = _read_text(contract.prompt_charters[role]).strip()
+    prompt = operational.rstrip() + "\n\n" + charter
+    _validate_executor_prompt(prompt, task, context, template=template, charter=charter)
+    return prompt
 
 
 _RECON_PLACEHOLDER_PREFIXES = (
@@ -9373,9 +9472,9 @@ def cmd_run_task(args: argparse.Namespace) -> int:
         executor_output: object = None
         executor_started: float | None = None
         try:
-            prompt_path = _executor_prompt_path(task, contract)
-            prompt = load_prompt(
-                prompt_path,
+            prompt = _render_executor_prompt(
+                task,
+                contract,
                 _build_prompt_context(task, repo, args.repair_context),
             )
             if executor_backend == "codex":
@@ -9413,6 +9512,10 @@ def cmd_run_task(args: argparse.Namespace) -> int:
             executor_usage = outcome.usage
             if outcome.returncode != 0:
                 blocked_reasons.append("executor_failed")
+        except PromptIncompleteError as exc:
+            executor_error = str(exc)
+            executor_output = executor_error + "\n"
+            blocked_reasons.append("prompt_incomplete")
         except subprocess.TimeoutExpired as exc:
             executor_output = exc.stdout
             executor_error = "executor_timeout"

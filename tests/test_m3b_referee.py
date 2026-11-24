@@ -17,6 +17,7 @@ from unittest import mock
 from runtime_test_utils import (
     REPO_ROOT,
     chdir,
+    disable_git_background_maintenance,
     init_git_fixture_repo,
     instantiate_program_fixture,
     load_quality_gates_module,
@@ -92,7 +93,7 @@ def _bind_gold_transcript(root: Path, source_name: str = "mock_referee.json") ->
             "model": "mock-referee-v1",
             "cli_version": "mock-1",
             "profile": "read-only",
-            "prompt_path": "docs/prompts/referee.md",
+            "prompt_path": "contracts/prompts/referee.md",
         }
     )
     return write_json(root, f"tests/gold_set/bound_{source_name}", transcript)
@@ -109,7 +110,7 @@ def _configure_mock_panel(root: Path) -> None:
             "model": "mock-referee-v1",
             "cli_version": "mock-1",
             "profile": "read-only",
-            "prompt_path": "docs/prompts/referee.md",
+            "prompt_path": "contracts/prompts/referee.md",
             "tools": ["Read", "Glob", "Grep"],
         }
     ]
@@ -858,7 +859,7 @@ class M3bRefereeTests(unittest.TestCase):
                     "model": "fixture-referee",
                     "cli_version": "fixture-cli-1",
                     "profile": "read-only",
-                    "prompt_path": "docs/prompts/referee.md",
+                    "prompt_path": "contracts/prompts/referee.md",
                     "predictions": predictions,
                 },
             )
@@ -933,6 +934,7 @@ class M3bRefereeTests(unittest.TestCase):
             _configure_mock_panel(root)
             shutil.copytree(REPO_ROOT / "tests/gold_set", root / "tests/gold_set", dirs_exist_ok=True)
             subprocess.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True)
+            disable_git_background_maintenance(root)
             subprocess.run(["git", "config", "user.name", "swarm-bot"], cwd=root, check=True)
             subprocess.run(
                 ["git", "config", "user.email", "swarm-bot@example.invalid"],
