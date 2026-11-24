@@ -1,0 +1,2 @@
+{"decision_rule_sha256": "86145e5c1e6e07b5d27e48d99ee3bb8844164ea5965cd720b78a4c75611858a4", "declaration_sha256": "fc463c704c37761daaaeff7100ce1dece488d16ef39758dd395cd1296c4a976b", "event": "declared", "id": "R-tested", "time": "2026-01-01T00:00:00Z"}
+{"event": "recorded", "id": "R-tested", "result_sha256": "8e3c80931089d44a730d70f85105eb4070c3e74d36ed6c7bccba189025c72f11", "time": "2026-01-01T00:01:00Z"}

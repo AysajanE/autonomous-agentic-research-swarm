@@ -1,0 +1,9 @@
+{
+  "claims": [
+    {
+      "claim_id": "C1",
+      "statement": "The synthetic downstream contrast is positive across the stated parameter interval.",
+      "headline": true
+    }
+  ]
+}

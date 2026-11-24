@@ -1,0 +1,125 @@
+{
+  "schema_version": "research_swarm.rival_registry.v1",
+  "author_vendor": "author_provider",
+  "adversary_vendor": "opponent_provider",
+  "rivals": [
+    {
+      "id": "R-tested",
+      "claim_id": "C1",
+      "family": "trivial_baselines",
+      "rival": "A bound decision, myopic decision or starting point already attains the reported objective.",
+      "test": "Enumerate the finite feasible decisions and compare the interior optimum with both bounds, a myopic decision and the starting point.",
+      "decision_rule": "Support if any trivial decision matches or exceeds the interior objective; rule out if every trivial objective is smaller.",
+      "status": "tested",
+      "result": "The interior objective is four; both bounds, the myopic decision and the starting point have objective three.",
+      "script": "scripts/test_rival.py",
+      "output": {
+        "path": "reports/adversary/output.json",
+        "sha256": "5c044fe1996fec52cb95de5ab072254b71baa259753f68a7f98be48a8a611f94"
+      },
+      "classification": "ruled_out",
+      "recorded_at": "2026-01-01T00:01:00Z",
+      "claim_statement_sha256": "9ada7270119d82316f136a666292076c92b2e91f55312c4c74b2dccba48a79dc"
+    },
+    {
+      "id": "R-benchmark_error",
+      "claim_id": "C1",
+      "family": "benchmark_error",
+      "rival": "Discretisation or simulation noise is comparable to the reported effect.",
+      "test": "Quantify reference, discretisation and simulation error using refinement or independent replication; compare its magnitude with the claimed improvement.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "not_applicable",
+      "reason": "This finite deterministic synthetic fixture has no additional sampling, estimation, tuning or counterfactual mechanism for this family; it tests registry plumbing only."
+    },
+    {
+      "id": "R-instance_discrimination",
+      "claim_id": "C1",
+      "family": "instance_discrimination",
+      "rival": "The instances neither stress the mechanism nor separate effective from trivial approaches.",
+      "test": "Construct or identify instances that stress the proposed mechanism and discriminate good decisions from trivial ones; test them under a declared rule.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "not_applicable",
+      "reason": "This finite deterministic synthetic fixture has no additional sampling, estimation, tuning or counterfactual mechanism for this family; it tests registry plumbing only."
+    },
+    {
+      "id": "R-unequal_budgets",
+      "claim_id": "C1",
+      "family": "unequal_budgets",
+      "rival": "Unequal tuning or compute budgets explain the apparent advantage.",
+      "test": "Equalise or explicitly account for tuning, search and execution budgets; test whether the ranking survives.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "not_applicable",
+      "reason": "This finite deterministic synthetic fixture has no additional sampling, estimation, tuning or counterfactual mechanism for this family; it tests registry plumbing only."
+    },
+    {
+      "id": "R-method_dependence",
+      "claim_id": "C1",
+      "family": "method_dependence",
+      "rival": "A comparison depends on another approach through its initialisation or intermediate outputs.",
+      "test": "Remove shared initialisation and inherited solutions, including starting one approach from another, and test the claimed advantage with independent starts.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "not_applicable",
+      "reason": "This finite deterministic synthetic fixture has no additional sampling, estimation, tuning or counterfactual mechanism for this family; it tests registry plumbing only."
+    },
+    {
+      "id": "R-policy_class_confound",
+      "claim_id": "C1",
+      "family": "policy_class_confound",
+      "rival": "Differences in admissible policy classes explain the apparent improvement.",
+      "test": "Compare within matched policy classes or vary the class separately from the proposed mechanism to isolate their contributions.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "not_applicable",
+      "reason": "This finite deterministic synthetic fixture has no additional sampling, estimation, tuning or counterfactual mechanism for this family; it tests registry plumbing only."
+    },
+    {
+      "id": "R-modeling_unit_of_inference",
+      "claim_id": "C1",
+      "family": "modeling_unit_of_inference",
+      "rival": "Copied rows or shared seeds create pseudo-replication.",
+      "test": "Identify independent instances, seeds and reused trajectories; recompute comparisons using the true independent units.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "not_applicable",
+      "reason": "This finite deterministic synthetic fixture has no additional sampling, estimation, tuning or counterfactual mechanism for this family; it tests registry plumbing only."
+    },
+    {
+      "id": "R-selective_metrics",
+      "claim_id": "C1",
+      "family": "selective_metrics",
+      "rival": "Floors, vacuous margins or selected configurations make a weak result look decisive.",
+      "test": "Test alternative defensible metrics and all declared configurations; check whether floors or equivalence margins can be passed by an unrelated comparison or trivial rule.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "not_applicable",
+      "reason": "This finite deterministic synthetic fixture has no additional sampling, estimation, tuning or counterfactual mechanism for this family; it tests registry plumbing only."
+    },
+    {
+      "id": "R-stopping_rules",
+      "claim_id": "C1",
+      "family": "stopping_rules",
+      "rival": "Stopping rules predetermine the apparent outcome.",
+      "test": "Vary defensible stopping criteria under matched budgets and test whether the reported ranking or equivalence was fixed by the stopping condition.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "not_applicable",
+      "reason": "This finite deterministic synthetic fixture has no additional sampling, estimation, tuning or counterfactual mechanism for this family; it tests registry plumbing only."
+    },
+    {
+      "id": "R-tested_range",
+      "claim_id": "C1",
+      "family": "tested_range",
+      "rival": "The claimed generality exceeds the tested range.",
+      "test": "Probe held-out parameter ranges, scales and boundary cases; identify where the claimed mechanism or advantage fails.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "untestable",
+      "reason": "This synthetic pack contains no independent settings or parameter ranges beyond its declared scope."
+    },
+    {
+      "id": "R-theory_experiment_assumptions",
+      "claim_id": "C1",
+      "family": "theory_experiment_assumptions",
+      "rival": "Experiments violate assumptions required by the theoretical claim.",
+      "test": "Check each relevant theoretical assumption against the experimental construction; test whether enforcing or relaxing it changes the conclusion.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "not_applicable",
+      "reason": "This finite deterministic synthetic fixture has no additional sampling, estimation, tuning or counterfactual mechanism for this family; it tests registry plumbing only."
+    }
+  ]
+}

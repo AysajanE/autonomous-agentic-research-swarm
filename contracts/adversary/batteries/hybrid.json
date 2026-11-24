@@ -1,0 +1,117 @@
+[
+  {
+    "id": "reverse_causality",
+    "description": "Reverse causality or simultaneity explains the association.",
+    "prompt": "Test whether the outcome can affect the proposed cause, or both are jointly determined. State what directional evidence would separate these accounts."
+  },
+  {
+    "id": "common_shocks",
+    "description": "Omitted common shocks explain the apparent effect.",
+    "prompt": "Identify shared drivers of the proposed cause and outcome; test a design or control that separates their influence."
+  },
+  {
+    "id": "measurement_validity",
+    "description": "Measurement error or an invalid proxy explains the finding.",
+    "prompt": "Check whether the measured variables capture the claimed constructs and whether plausible measurement errors reproduce the result."
+  },
+  {
+    "id": "specification_dependence",
+    "description": "The result depends on the estimator, error process or functional form.",
+    "prompt": "Compare defensible estimators, error-process transformations and functional forms, including specifications that preserve level information; declare the sensitivity that would defeat the claim."
+  },
+  {
+    "id": "window_regime_dependence",
+    "description": "The finding depends on the sample window or regime.",
+    "prompt": "Test defensible windows and regimes, including boundaries and transitions; distinguish a limited-scope result from a general one."
+  },
+  {
+    "id": "multiplicity",
+    "description": "Multiplicity or forking paths selects an apparently strong finding.",
+    "prompt": "Account for the family of outcomes, specifications and analytical choices; test whether the finding survives the declared selection or multiplicity correction."
+  },
+  {
+    "id": "placebo_pretrend",
+    "description": "Placebo effects or pre-trends contradict the proposed interpretation.",
+    "prompt": "Run an appropriate placebo, negative control or pre-trend test and state in advance which result would undermine the interpretation."
+  },
+  {
+    "id": "empirical_unit_of_inference",
+    "description": "Pseudo-replication inflates information relative to the true unit of inference.",
+    "prompt": "Identify independent units and shared dependence; rerun inference with appropriate aggregation, clustering or independent-unit resampling."
+  },
+  {
+    "id": "external_validity",
+    "description": "The claimed scope exceeds the observed populations or settings.",
+    "prompt": "Test transport to a held-out population or setting, or identify exactly which scope cannot be tested and why."
+  },
+  {
+    "id": "trivial_baselines",
+    "description": "A trivial decision rule matches or beats the proposed approach.",
+    "prompt": "Compare constant decisions at each feasible bound, a myopic rule and the starting point itself on the same instances and metrics."
+  },
+  {
+    "id": "benchmark_error",
+    "description": "Discretisation or simulation noise is comparable to the reported effect.",
+    "prompt": "Quantify reference, discretisation and simulation error using refinement or independent replication; compare its magnitude with the claimed improvement."
+  },
+  {
+    "id": "instance_discrimination",
+    "description": "The instances neither stress the mechanism nor separate effective from trivial approaches.",
+    "prompt": "Construct or identify instances that stress the proposed mechanism and discriminate good decisions from trivial ones; test them under a declared rule."
+  },
+  {
+    "id": "unequal_budgets",
+    "description": "Unequal tuning or compute budgets explain the apparent advantage.",
+    "prompt": "Equalise or explicitly account for tuning, search and execution budgets; test whether the ranking survives."
+  },
+  {
+    "id": "method_dependence",
+    "description": "A comparison depends on another approach through its initialisation or intermediate outputs.",
+    "prompt": "Remove shared initialisation and inherited solutions, including starting one approach from another, and test the claimed advantage with independent starts."
+  },
+  {
+    "id": "policy_class_confound",
+    "description": "Differences in admissible policy classes explain the apparent improvement.",
+    "prompt": "Compare within matched policy classes or vary the class separately from the proposed mechanism to isolate their contributions."
+  },
+  {
+    "id": "modeling_unit_of_inference",
+    "description": "Copied rows or shared seeds create pseudo-replication.",
+    "prompt": "Identify independent instances, seeds and reused trajectories; recompute comparisons using the true independent units."
+  },
+  {
+    "id": "selective_metrics",
+    "description": "Floors, vacuous margins or selected configurations make a weak result look decisive.",
+    "prompt": "Test alternative defensible metrics and all declared configurations; check whether floors or equivalence margins can be passed by an unrelated comparison or trivial rule."
+  },
+  {
+    "id": "stopping_rules",
+    "description": "Stopping rules predetermine the apparent outcome.",
+    "prompt": "Vary defensible stopping criteria under matched budgets and test whether the reported ranking or equivalence was fixed by the stopping condition."
+  },
+  {
+    "id": "tested_range",
+    "description": "The claimed generality exceeds the tested range.",
+    "prompt": "Probe held-out parameter ranges, scales and boundary cases; identify where the claimed mechanism or advantage fails."
+  },
+  {
+    "id": "theory_experiment_assumptions",
+    "description": "Experiments violate assumptions required by the theoretical claim.",
+    "prompt": "Check each relevant theoretical assumption against the experimental construction; test whether enforcing or relaxing it changes the conclusion."
+  },
+  {
+    "id": "bridge_parameter_uncertainty",
+    "description": "Parameter uncertainty is not propagated across the empirical-to-model bridge.",
+    "prompt": "Propagate joint parameter uncertainty into downstream quantities and decisions; test whether the headline conclusion survives."
+  },
+  {
+    "id": "calibration_validation_overlap",
+    "description": "Calibration and validation reuse the same information.",
+    "prompt": "Separate calibration from validation using independent information and test whether the claimed fit or predictive performance survives."
+  },
+  {
+    "id": "counterfactual_support",
+    "description": "Counterfactuals extrapolate outside the support of the estimates.",
+    "prompt": "Locate each counterfactual relative to empirical support; test sensitivity to defensible extrapolation assumptions or specify the data needed to decide."
+  }
+]

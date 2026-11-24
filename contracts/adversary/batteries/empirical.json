@@ -1,0 +1,47 @@
+[
+  {
+    "id": "reverse_causality",
+    "description": "Reverse causality or simultaneity explains the association.",
+    "prompt": "Test whether the outcome can affect the proposed cause, or both are jointly determined. State what directional evidence would separate these accounts."
+  },
+  {
+    "id": "common_shocks",
+    "description": "Omitted common shocks explain the apparent effect.",
+    "prompt": "Identify shared drivers of the proposed cause and outcome; test a design or control that separates their influence."
+  },
+  {
+    "id": "measurement_validity",
+    "description": "Measurement error or an invalid proxy explains the finding.",
+    "prompt": "Check whether the measured variables capture the claimed constructs and whether plausible measurement errors reproduce the result."
+  },
+  {
+    "id": "specification_dependence",
+    "description": "The result depends on the estimator, error process or functional form.",
+    "prompt": "Compare defensible estimators, error-process transformations and functional forms, including specifications that preserve level information; declare the sensitivity that would defeat the claim."
+  },
+  {
+    "id": "window_regime_dependence",
+    "description": "The finding depends on the sample window or regime.",
+    "prompt": "Test defensible windows and regimes, including boundaries and transitions; distinguish a limited-scope result from a general one."
+  },
+  {
+    "id": "multiplicity",
+    "description": "Multiplicity or forking paths selects an apparently strong finding.",
+    "prompt": "Account for the family of outcomes, specifications and analytical choices; test whether the finding survives the declared selection or multiplicity correction."
+  },
+  {
+    "id": "placebo_pretrend",
+    "description": "Placebo effects or pre-trends contradict the proposed interpretation.",
+    "prompt": "Run an appropriate placebo, negative control or pre-trend test and state in advance which result would undermine the interpretation."
+  },
+  {
+    "id": "empirical_unit_of_inference",
+    "description": "Pseudo-replication inflates information relative to the true unit of inference.",
+    "prompt": "Identify independent units and shared dependence; rerun inference with appropriate aggregation, clustering or independent-unit resampling."
+  },
+  {
+    "id": "external_validity",
+    "description": "The claimed scope exceeds the observed populations or settings.",
+    "prompt": "Test transport to a held-out population or setting, or identify exactly which scope cannot be tested and why."
+  }
+]

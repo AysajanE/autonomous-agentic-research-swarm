@@ -1,0 +1,105 @@
+{
+  "schema_version": "research_swarm.rival_registry.v1",
+  "author_vendor": "author_provider",
+  "adversary_vendor": "opponent_provider",
+  "rivals": [
+    {
+      "id": "R-tested",
+      "claim_id": "C1",
+      "family": "reverse_causality",
+      "rival": "Response feedback rather than the assigned input produces the contrast.",
+      "test": "Recompute the contrast in four fixed, independently assigned synthetic units, with no response-to-assignment path.",
+      "decision_rule": "Support if the assigned contrast is zero or negative; rule out if it is positive.",
+      "status": "tested",
+      "result": "Four assigned units give a positive contrast of two units.",
+      "script": "scripts/test_rival.py",
+      "output": {
+        "path": "reports/adversary/output.json",
+        "sha256": "4ce1946ecf2d25d4b297f8679ba23c93be62562673086b4cfb5f2699b9708a89"
+      },
+      "classification": "ruled_out",
+      "recorded_at": "2026-01-01T00:01:00Z",
+      "claim_statement_sha256": "4448d1f6d13c4bce0ed486fcf245832324913cab031134c2c1568ecfd70ec44c"
+    },
+    {
+      "id": "R-common_shocks",
+      "claim_id": "C1",
+      "family": "common_shocks",
+      "rival": "Omitted common shocks explain the apparent effect.",
+      "test": "Identify shared drivers of the proposed cause and outcome; test a design or control that separates their influence.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "not_applicable",
+      "reason": "This finite deterministic synthetic fixture has no additional sampling, estimation, tuning or counterfactual mechanism for this family; it tests registry plumbing only."
+    },
+    {
+      "id": "R-measurement_validity",
+      "claim_id": "C1",
+      "family": "measurement_validity",
+      "rival": "Measurement error or an invalid proxy explains the finding.",
+      "test": "Check whether the measured variables capture the claimed constructs and whether plausible measurement errors reproduce the result.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "not_applicable",
+      "reason": "This finite deterministic synthetic fixture has no additional sampling, estimation, tuning or counterfactual mechanism for this family; it tests registry plumbing only."
+    },
+    {
+      "id": "R-specification_dependence",
+      "claim_id": "C1",
+      "family": "specification_dependence",
+      "rival": "The result depends on the estimator, error process or functional form.",
+      "test": "Compare defensible estimators, error-process transformations and functional forms, including specifications that preserve level information; declare the sensitivity that would defeat the claim.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "not_applicable",
+      "reason": "This finite deterministic synthetic fixture has no additional sampling, estimation, tuning or counterfactual mechanism for this family; it tests registry plumbing only."
+    },
+    {
+      "id": "R-window_regime_dependence",
+      "claim_id": "C1",
+      "family": "window_regime_dependence",
+      "rival": "The finding depends on the sample window or regime.",
+      "test": "Test defensible windows and regimes, including boundaries and transitions; distinguish a limited-scope result from a general one.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "not_applicable",
+      "reason": "This finite deterministic synthetic fixture has no additional sampling, estimation, tuning or counterfactual mechanism for this family; it tests registry plumbing only."
+    },
+    {
+      "id": "R-multiplicity",
+      "claim_id": "C1",
+      "family": "multiplicity",
+      "rival": "Multiplicity or forking paths selects an apparently strong finding.",
+      "test": "Account for the family of outcomes, specifications and analytical choices; test whether the finding survives the declared selection or multiplicity correction.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "not_applicable",
+      "reason": "This finite deterministic synthetic fixture has no additional sampling, estimation, tuning or counterfactual mechanism for this family; it tests registry plumbing only."
+    },
+    {
+      "id": "R-placebo_pretrend",
+      "claim_id": "C1",
+      "family": "placebo_pretrend",
+      "rival": "Placebo effects or pre-trends contradict the proposed interpretation.",
+      "test": "Run an appropriate placebo, negative control or pre-trend test and state in advance which result would undermine the interpretation.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "not_applicable",
+      "reason": "This finite deterministic synthetic fixture has no additional sampling, estimation, tuning or counterfactual mechanism for this family; it tests registry plumbing only."
+    },
+    {
+      "id": "R-empirical_unit_of_inference",
+      "claim_id": "C1",
+      "family": "empirical_unit_of_inference",
+      "rival": "Pseudo-replication inflates information relative to the true unit of inference.",
+      "test": "Identify independent units and shared dependence; rerun inference with appropriate aggregation, clustering or independent-unit resampling.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "not_applicable",
+      "reason": "This finite deterministic synthetic fixture has no additional sampling, estimation, tuning or counterfactual mechanism for this family; it tests registry plumbing only."
+    },
+    {
+      "id": "R-external_validity",
+      "claim_id": "C1",
+      "family": "external_validity",
+      "rival": "The claimed scope exceeds the observed populations or settings.",
+      "test": "Test transport to a held-out population or setting, or identify exactly which scope cannot be tested and why.",
+      "decision_rule": "Support if the specified sensitivity reverses the claim; rule out if the claimed result persists under that sensitivity.",
+      "status": "untestable",
+      "reason": "This synthetic pack contains no independent settings or parameter ranges beyond its declared scope."
+    }
+  ]
+}
