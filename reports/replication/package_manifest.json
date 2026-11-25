@@ -138,6 +138,18 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 166,
+      "path": "contracts/execution/session/manifest.json",
+      "sha256": "8927a8810d6b9987d48814a2e1ebad99c8b99a82cb0576b69839603f70a8ca38",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 1193,
+      "path": "contracts/execution/session/protocol.md",
+      "sha256": "d9785d91d7184a0800bc76a3875e7d4a5da9f433bd58fb1d245abb87a51c3535",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 305,
       "path": "contracts/experiments/AGENTS.md",
       "sha256": "a33e37b8e4110c37813dce5e3a8f2bfac44efc45c5e2beab55895705bd9983a9",
@@ -528,6 +540,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 1411,
+      "path": "contracts/schemas/launch_profile_v1.json",
+      "sha256": "6d45d67e1cc592ca315eaf6f143490c22a399bf442bf8f7be662c1a89075120e",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 1458,
       "path": "contracts/schemas/literature_manifest_v1.json",
       "sha256": "b606ed18d23a26f786c80a32f874e7e62efc4d9dd5bfa3655e9e7e03110936a1",
@@ -639,6 +657,18 @@
       "bytes": 1488,
       "path": "contracts/schemas/routing_policy_v1.json",
       "sha256": "cad82bb2ae4a727a2f4a769317e111a7f9a56080b867def5cc66ef0dab9018af",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 2791,
+      "path": "contracts/schemas/session_progress_v1.json",
+      "sha256": "917676b937b24999689b4fa76864af741b8afe1251f7df977ac71858e0d9ac49",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 8243,
+      "path": "contracts/schemas/session_record_v1.json",
+      "sha256": "2e5a056d3c625e6a09d1bdb2456765e03cc706061bc46d50e69a646bbcbfdc8c",
       "verification_bar": "byte_identity"
     },
     {
@@ -1275,6 +1305,12 @@
       "bytes": 13161,
       "path": "docs/venue_panel.md",
       "sha256": "95eeb3542665c79ce782c9b96e2eb30b95b0b0eb2e65a15ccb445d12e54005c7",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 26402,
+      "path": "docs/workstream_session.md",
+      "sha256": "dc59af6f091b793d2e22bcb7d10f87528dbc459b19825eaeb914c7390a230d4a",
       "verification_bar": "byte_identity"
     },
     {
@@ -2243,6 +2279,12 @@
       "bytes": 11518,
       "path": "scripts/workstream_brief.py",
       "sha256": "26b1b0803c86438d1f329df722517fe3b413dea01217094776c91e7e0ca0e00a",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 62078,
+      "path": "scripts/workstream_session.py",
+      "sha256": "bae2fb995cd67ac64ef7b9ad79b2dfcb824ea5223cb74c30d7e8475415156cb5",
       "verification_bar": "byte_identity"
     },
     {
