@@ -270,6 +270,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 5996,
+      "path": "contracts/reconstruction/BRIEF_TEMPLATE.md",
+      "sha256": "e670c40290765ec37bd77293db24dad3f9b84e427e6a4cdd77e89b78d1fae06a",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 1120,
       "path": "contracts/rubrics/analysis.yaml",
       "sha256": "7900f2690e2cd9d7adbdfa94396ebdf8ca268479fb0392ea797390784dc60f3e",
@@ -477,6 +483,18 @@
       "bytes": 850,
       "path": "contracts/schemas/raw_manifest_v1.json",
       "sha256": "92d4766c2ae1f8408183cc2d061f592b271dff661bc0d2a5abbea691e06ccab4",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 11564,
+      "path": "contracts/schemas/reconstruction_record_v1.json",
+      "sha256": "75bc4c80d2d666ee8e9273b8cc64efbbd55347941b5b1c7a9a38c26db800c4d8",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 4899,
+      "path": "contracts/schemas/reconstruction_spec_v1.json",
+      "sha256": "d43d189ed31ea7728cd7536e333ce45b0c77fd767a322fc0e45ef878313c4e1e",
       "verification_bar": "byte_identity"
     },
     {
@@ -1071,6 +1089,12 @@
       "bytes": 6472,
       "path": "docs/protocol.md",
       "sha256": "ff925b900f59476213b5924f2e07aac43e45b8d1973ba4124ddbf97e5da8f1ea",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 11992,
+      "path": "docs/reconstruction.md",
+      "sha256": "73fbe174c371fff2d6b96f1ae6b07d1b420766cae999f808827d07b434a94808",
       "verification_bar": "byte_identity"
     },
     {
@@ -1913,6 +1937,12 @@
       "bytes": 486703,
       "path": "scripts/quality_gates.py",
       "sha256": "40aec725f8e924268163645704e6f5fc094418db1b9deb65d469e3770aac7de2",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 41119,
+      "path": "scripts/reconstruct.py",
+      "sha256": "8fac6cae82318673f39ca08a02f60a010d390b0791d5542ec6c0db3dbf38da9b",
       "verification_bar": "byte_identity"
     },
     {
