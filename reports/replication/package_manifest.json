@@ -222,6 +222,24 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 196,
+      "path": "contracts/litwatch/manifest.json",
+      "sha256": "7c74df4f6de4575879fa4e54908d1b63be87b1a76015c6dcb903d8854aa4fefa",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 153,
+      "path": "contracts/litwatch/policy.json",
+      "sha256": "1a69e55759a8f570e32346e0888d085fb56c22dd929e855464a12f269cdba647",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 103,
+      "path": "contracts/litwatch/stopwords.txt",
+      "sha256": "b78ae3e509f26075d2d94bd4f3f6ea961636eae110093eb4d4b55a858ecb6481",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 1575,
       "path": "contracts/manuscript_sections.yaml",
       "sha256": "66441efe7f29d37bb5b4a97846f2bd8ba15cca5d6fbd3136854849152bc63f68",
@@ -633,6 +651,24 @@
       "bytes": 1458,
       "path": "contracts/schemas/literature_manifest_v1.json",
       "sha256": "b606ed18d23a26f786c80a32f874e7e62efc4d9dd5bfa3655e9e7e03110936a1",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 5531,
+      "path": "contracts/schemas/litwatch_alert_v1.json",
+      "sha256": "5746b5c096caeef4b32855bd89859f192044ef80ac6a03da28ccd21e77fdf66a",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 7115,
+      "path": "contracts/schemas/litwatch_profile_v1.json",
+      "sha256": "28bb5cde9e37ab258e2e5b615a31d8243aabc2116a5ccc753a7ac72696f8a689",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 10818,
+      "path": "contracts/schemas/litwatch_scan_v1.json",
+      "sha256": "41d570fee51303507f8096b6c9ff3c6c13b67c84a564e9704c77131ab9734360",
       "verification_bar": "byte_identity"
     },
     {
@@ -1341,6 +1377,12 @@
       "bytes": 108383,
       "path": "docs/first_class_swarm_production_plan_2026-07-09.md",
       "sha256": "864b3b901113bbaafc6dc91121dc7ab6513e7b8a222c91e54d5ba75214c46640",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 20813,
+      "path": "docs/litwatch.md",
+      "sha256": "691e8486d4364b76df605574db03628826f9e44af9c70c7fc2e25ff7d1353c9e",
       "verification_bar": "byte_identity"
     },
     {
@@ -2309,6 +2351,12 @@
       "bytes": 18516,
       "path": "scripts/literature.py",
       "sha256": "245efd5020763b79a2bfee72e47cd49c48615679f05931b4d413995a0890e5ad",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 43352,
+      "path": "scripts/litwatch.py",
+      "sha256": "c7d42608dcba551ad7bc09320bb6da0166d5278df694af9e4c70829a54b39883",
       "verification_bar": "byte_identity"
     },
     {
