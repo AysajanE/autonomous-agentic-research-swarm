@@ -1,0 +1,11 @@
+{
+  "labels": {
+    "data_origin": "observed",
+    "execution": "executed",
+    "evidential_status": "confirmatory"
+  },
+  "files": [
+    "observed.csv",
+    "estimate.json"
+  ]
+}

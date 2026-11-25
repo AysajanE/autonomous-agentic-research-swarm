@@ -1,0 +1,12 @@
+{
+  "labels": {
+    "data_origin": "fixture",
+    "execution": "not_executed",
+    "evidential_status": "exploratory"
+  },
+  "files": [
+    "estimate.json",
+    "instances.json",
+    "model_output.json"
+  ]
+}
