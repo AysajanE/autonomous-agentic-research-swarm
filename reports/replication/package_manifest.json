@@ -762,6 +762,36 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 2337,
+      "path": "contracts/schemas/world_fact_model_sweep_v1.json",
+      "sha256": "9bb36892186bab7e4068a83cf0d4c85033ee4b7e9e746ed783b0183d01278227",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 682,
+      "path": "contracts/schemas/world_fact_sections_v1.json",
+      "sha256": "f20e74d59f2f4c4d628bac7dc23bc457087a9d02e838074b3679ebd09ef2202a",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 1339,
+      "path": "contracts/schemas/world_facts_exemptions_v1.json",
+      "sha256": "198d134118b82d04f820a96e061647268b14401e4ad52c5c0150f94cccfc479e",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 6822,
+      "path": "contracts/schemas/world_facts_result_v1.json",
+      "sha256": "a9e054b2311e89dada2736c1566e2dc4f48759a3e04bc33c128ba332d95774aa",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 2113,
+      "path": "contracts/schemas/world_facts_v1.json",
+      "sha256": "00730e52778453e10db73d879a3d840f2cd7abcc45ab109e728a2fe878ac7bf9",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 1468,
       "path": "contracts/venue.yaml",
       "sha256": "05212f1c4823e4cd8bd78aa73f2fa5f59665d0dd9f019f0e7717f3429daa7c0a",
@@ -849,6 +879,18 @@
       "bytes": 27377,
       "path": "contracts/venues/reviewer_instructions_v2.md",
       "sha256": "b83cad1eecde6d271e6c9b5a7c042417ac48557053d88142829148e567150a9e",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 180,
+      "path": "contracts/world_facts/manifest.json",
+      "sha256": "86dabd67f41e26ef892fc08f0a23a8f57795f0228694b2c3620dfa8096ef87e5",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 3957,
+      "path": "contracts/world_facts/triggers.json",
+      "sha256": "fc2f0773d0f5de04175002fa2770ab72a643acde02cba2aaa7afde5e287cdc44",
       "verification_bar": "byte_identity"
     },
     {
@@ -1413,6 +1455,12 @@
       "bytes": 51041,
       "path": "docs/world_class_swarm_plan_2026-11-24.md",
       "sha256": "b5d7db5742d27a13c405d75a6c8d2335353724cc5b963431f7ea091dead56d7e",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 16234,
+      "path": "docs/world_facts.md",
+      "sha256": "31cbae1f9b1945a596af8dcfc02ad48fe95081f6923de61c398d61e1f554b847",
       "verification_bar": "byte_identity"
     },
     {
@@ -2399,6 +2447,12 @@
       "bytes": 62078,
       "path": "scripts/workstream_session.py",
       "sha256": "bae2fb995cd67ac64ef7b9ad79b2dfcb824ea5223cb74c30d7e8475415156cb5",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 27692,
+      "path": "scripts/world_facts.py",
+      "sha256": "494bbb5875445724bc55a70ec9ceb35afd18f5b57ed8b89c222b73caf5b0f333",
       "verification_bar": "byte_identity"
     },
     {
