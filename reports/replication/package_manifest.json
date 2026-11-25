@@ -12,9 +12,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 933,
+      "bytes": 1005,
       "path": "Makefile",
-      "sha256": "38e1d02787219801f1d3ea618e5d87a712538a534fd187c869f973ef226128f5",
+      "sha256": "0fef4d4b1a6a457cb187da103dc0a8be2cf40240b2a42e89b133ecf7bb57afe4",
       "verification_bar": "byte_identity"
     },
     {
@@ -30,9 +30,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 7408,
+      "bytes": 9299,
       "path": "contracts/CHANGELOG.md",
-      "sha256": "cfda16dc28faa314fa2009abc36cd3302e3a919ba5b6f487dec61c3501873640",
+      "sha256": "33b108c90d24b0a2d791d91509667f468552620b3536603b193f7bcff000e16d",
       "verification_bar": "byte_identity"
     },
     {
@@ -144,9 +144,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 7277,
+      "bytes": 7525,
       "path": "contracts/framework.json",
-      "sha256": "fb402d0fd4d5d2fd63adb48f5fee0cd4dac588a85377bd6ea0cf629c45e054d3",
+      "sha256": "22d13003e3609230385b6e9a9a25057c68ace59e12a78cf5cbe7d7d5ced624e6",
       "verification_bar": "byte_identity"
     },
     {
@@ -188,7 +188,7 @@
     {
       "bytes": 1537,
       "path": "contracts/kernel_interface.json",
-      "sha256": "ca0b1e812385cf9a7a97639ac39d0f9c1bda5bd938a781e44cd4f53c802638f2",
+      "sha256": "2b352923b77f7beeeaae422b1874cad4e99402eec526346424e3e876814ec870",
       "verification_bar": "byte_identity"
     },
     {
@@ -206,7 +206,7 @@
     {
       "bytes": 5692,
       "path": "contracts/pack.json",
-      "sha256": "227d4b6137c94b0f6eb04bb8deb605a4c43d401cbc9eca0eb7aee1c6d95c221c",
+      "sha256": "33c38db2c5a4d43adecc7058c3d899808909b67b00805a02cd9c795017d74a94",
       "verification_bar": "byte_identity"
     },
     {
@@ -438,9 +438,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 7352,
+      "bytes": 8998,
       "path": "contracts/schemas/integrity_audit_v1.json",
-      "sha256": "5f037ef29b63e63e9e29dcc5d90c4a263c656085d796b41f0766a5d956685fe7",
+      "sha256": "fcadf980a7778502ec1d968177de065b026a828aa9cd8369c1a795fbc8c77c85",
       "verification_bar": "byte_identity"
     },
     {
@@ -450,9 +450,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 978,
+      "bytes": 1082,
       "path": "contracts/schemas/judge_review_log_v2.json",
-      "sha256": "22524cf0bee4cea3127e91b59e94dff5f7b42b663e2dabcf02789a14be8708b1",
+      "sha256": "34ac6c2c62a9eaace534ebaf5bc21852476b365239ff782e3683dcb4cfda82c7",
       "verification_bar": "byte_identity"
     },
     {
@@ -528,9 +528,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 2130,
+      "bytes": 3884,
       "path": "contracts/schemas/referee_report_v1.json",
-      "sha256": "f9940d897c42e0655789ce351cf63011aa31db9daf1ecdee662831cd70d68089",
+      "sha256": "b5acf26cb896c725a6d030e73124a1c4a2ee429224f1596a739698644e9baed5",
       "verification_bar": "byte_identity"
     },
     {
@@ -558,9 +558,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 1425,
+      "bytes": 1475,
       "path": "contracts/schemas/swarm_run_manifest_v2.json",
-      "sha256": "913fb63486af039015fdbb49776b0a279045094dd5839416e191d480d5e0dff0",
+      "sha256": "c32e5e6a7c736e916b899a021d86607b683b981e79090320b1fe6f72f5a30ed6",
       "verification_bar": "byte_identity"
     },
     {
@@ -1038,9 +1038,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 13744,
+      "bytes": 16900,
       "path": "docs/operator_runbook.md",
-      "sha256": "43d4577f31a4b4e823199e6250232ec7ff3132b30aff1665da85aebdcd0a47a6",
+      "sha256": "cde87ee0343e1a8bb268d708403a04f17bc7b78c7afe6287a7c4dc532224ea5b",
       "verification_bar": "byte_identity"
     },
     {
@@ -1140,9 +1140,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 4638,
+      "bytes": 4822,
       "path": "docs/runbook_swarm_automation.md",
-      "sha256": "145a336ca01f12129dd6f75ee8b5e99500da3fc938f90705a4b9fe8fc210ad5a",
+      "sha256": "e9d094943b8338d99d453a718fb783f6c5f61251fffdb22f54b5a5e3ec5d80b9",
       "verification_bar": "byte_identity"
     },
     {
@@ -1880,9 +1880,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 35489,
+      "bytes": 35852,
       "path": "scripts/calibrate_referee.py",
-      "sha256": "c583200f084444f9a78703672a06a1df9e6a1db3207cc85a97dcfe9d0fdd9ca3",
+      "sha256": "db6da8af030aadd393cac74ab01773e98f8e8be855722e597216f81041f6c33c",
       "verification_bar": "byte_identity"
     },
     {
@@ -1934,9 +1934,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 45043,
+      "bytes": 46140,
       "path": "scripts/integrity_audit.py",
-      "sha256": "04a47c721a3fdf3a0171f2a24e0d4e98fe06f9706dfc6f06140729a1d5d12ed7",
+      "sha256": "d50116fa5d5fc5f4edd4753a0b576793fb31773cc384b31f4a9ee48a8d8472a5",
       "verification_bar": "byte_identity"
     },
     {
@@ -1976,9 +1976,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 486703,
+      "bytes": 488053,
       "path": "scripts/quality_gates.py",
-      "sha256": "40aec725f8e924268163645704e6f5fc094418db1b9deb65d469e3770aac7de2",
+      "sha256": "a75b69104bb758157075e5f1878aa0339404376f89f3175f5eeb8329e559f3f9",
       "verification_bar": "byte_identity"
     },
     {
@@ -2036,9 +2036,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 406850,
+      "bytes": 414587,
       "path": "scripts/swarm.py",
-      "sha256": "eb05f5ff0f90a1e813032dd1b638c6368c8d76f70eac3fdb9afc2ba445962f4a",
+      "sha256": "17c7357b394f229aef042f20705280ce07ed3213c90c3c5d95cd0d7a51c42b82",
       "verification_bar": "byte_identity"
     },
     {
@@ -2054,15 +2054,15 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 7124,
+      "bytes": 23735,
       "path": "scripts/swarm_events.py",
-      "sha256": "84b7653b2e83eddf43d558d85c4ae2a5f784dd4e5f7e608345c103cd431561e0",
+      "sha256": "e460e68334de5e59ada7ec1f918fffdc052496934f631da7d4e166ff735d9396",
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 12165,
+      "bytes": 12437,
       "path": "scripts/swarm_init.py",
-      "sha256": "02f854dd5c282514234cfd3435e8adb5b939c1612510dcb189bb8c850f4be50e",
+      "sha256": "2523a02d115f330ee3cb2651c4a66381ec6a563a0a94c827bca595769001563b",
       "verification_bar": "byte_identity"
     },
     {
