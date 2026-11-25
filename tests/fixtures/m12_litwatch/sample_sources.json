@@ -1,0 +1,9 @@
+[
+  {
+    "adapter": "recorded",
+    "config": {
+      "dir": "@FIXTURES@/empirical/recorded"
+    },
+    "id": "fixture"
+  }
+]

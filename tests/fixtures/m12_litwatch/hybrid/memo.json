@@ -1,0 +1,13 @@
+{
+  "central_claim": "Avren kelith bridges connect sorven states beyond timora drift.",
+  "claim_type": "associational",
+  "closest_work": [
+    {
+      "adds_beyond": "Separates the synthetic alternatives.",
+      "literature_key": "prior-b"
+    }
+  ],
+  "mode": "hybrid",
+  "question": "Do avren kelith bridges connect sorven states?",
+  "title": "Avren kelith bridges"
+}

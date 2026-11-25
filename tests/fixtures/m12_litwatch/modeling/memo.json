@@ -1,0 +1,13 @@
+{
+  "central_claim": "Zerith morven bounds constrain pelun cycles beyond darven drift.",
+  "claim_type": "computational",
+  "closest_work": [
+    {
+      "adds_beyond": "Separates the synthetic alternatives.",
+      "literature_key": "prior-b"
+    }
+  ],
+  "mode": "modeling",
+  "question": "Do zerith morven bounds constrain pelun cycles?",
+  "title": "Zerith morven bounds"
+}
