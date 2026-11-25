@@ -198,6 +198,36 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 193,
+      "path": "contracts/memory/RETRIEVAL_HEADER.md",
+      "sha256": "63b38db51aa4f95657b3469e545531e7eb996617359b2caa9385d97cd3706c56",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 381,
+      "path": "contracts/memory/manifest.json",
+      "sha256": "a33ce6bcd2fb2ea9baf84b34ba069a354612b74ea002e8528715ae828d2d05cc",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 526,
+      "path": "contracts/memory/policy.json",
+      "sha256": "5a42cea7eec35cc78dda72733c4e0bdc50e622379791f3579b4d021600596d57",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 113,
+      "path": "contracts/memory/providers.json",
+      "sha256": "2c25200070026a5fa38f5dde6f9a0196c3ab7c2a06794de4c85b9bcddb1ed511",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 118,
+      "path": "contracts/memory/stopwords.txt",
+      "sha256": "17f5d7cddf1ae215a3aaaa1e17d90b96942c82bea891653566cae627541f9539",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 454,
       "path": "contracts/model_spec.md",
       "sha256": "438048434fb5aa204e417eaae5ba01ccbb1016c73ec5c94c1bd4ab7f82118316",
@@ -489,6 +519,18 @@
       "bytes": 1458,
       "path": "contracts/schemas/literature_manifest_v1.json",
       "sha256": "b606ed18d23a26f786c80a32f874e7e62efc4d9dd5bfa3655e9e7e03110936a1",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 26746,
+      "path": "contracts/schemas/memory_card_v1.json",
+      "sha256": "217ce36d89115d379d495cf38bec5187be959c84da9aed7987899f54df6a2c78",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 9046,
+      "path": "contracts/schemas/memory_retrieval_v1.json",
+      "sha256": "5b6c51f4095f7f5c16cfdb727efaf673145c184548afd135e221b19b70038982",
       "verification_bar": "byte_identity"
     },
     {
@@ -1065,6 +1107,12 @@
       "bytes": 108383,
       "path": "docs/first_class_swarm_production_plan_2026-07-09.md",
       "sha256": "864b3b901113bbaafc6dc91121dc7ab6513e7b8a222c91e54d5ba75214c46640",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 18649,
+      "path": "docs/memory.md",
+      "sha256": "fecfe8a6ec718c356ec63cbe37a6a1efd6c9606ff5d551338a79239a90cb089b",
       "verification_bar": "byte_identity"
     },
     {
@@ -2003,6 +2051,12 @@
       "bytes": 7054,
       "path": "scripts/manifest_tools.py",
       "sha256": "df906c060a40beee5429ccb479ce9048bf6fd46e1caad7ecb322e75d7d2a6302",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 43273,
+      "path": "scripts/memory.py",
+      "sha256": "413f47cbaac1bf90f43ce82beca3a1c4bc343f15716ef220151a919be1ba89c9",
       "verification_bar": "byte_identity"
     },
     {
