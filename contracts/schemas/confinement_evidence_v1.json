@@ -1,0 +1,475 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "research_swarm.confinement_evidence.v1.schema",
+  "description": "Owner-controlled behavioural evidence. Each canary needs a successful control, its probe observation and the observed reason. Configuration requirements alone never enforce isolation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "profile_hash",
+    "created_at",
+    "image",
+    "tools",
+    "mounts",
+    "networks",
+    "proxy_allowlist",
+    "canaries",
+    "enforced",
+    "runs",
+    "engine_version",
+    "requirements"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "research_swarm.confinement_evidence.v1"
+    },
+    "profile_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "created_at": {
+      "type": "number"
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string"
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "mounts": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "networks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "internal",
+        "egress",
+        "proxy",
+        "check",
+        "agent"
+      ],
+      "properties": {
+        "internal": {
+          "type": "string"
+        },
+        "egress": {
+          "type": "string"
+        },
+        "proxy": {
+          "type": "string"
+        },
+        "check": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        }
+      }
+    },
+    "proxy_allowlist": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "canaries": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "host_hidden",
+        "host_unreachable",
+        "denied_host",
+        "direct_blocked",
+        "provider_connected",
+        "dns_closed"
+      ],
+      "properties": {
+        "host_hidden": {
+          "$ref": "#/$defs/canary"
+        },
+        "host_unreachable": {
+          "$ref": "#/$defs/canary"
+        },
+        "denied_host": {
+          "$ref": "#/$defs/canary"
+        },
+        "direct_blocked": {
+          "$ref": "#/$defs/canary"
+        },
+        "provider_connected": {
+          "$ref": "#/$defs/canary"
+        },
+        "dns_closed": {
+          "$ref": "#/$defs/canary"
+        }
+      }
+    },
+    "enforced": {
+      "type": "boolean"
+    },
+    "error": {
+      "type": "string"
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "container_id",
+          "exit_status",
+          "mounts",
+          "proxy_connections",
+          "started_at",
+          "stdout_file",
+          "stderr_file"
+        ],
+        "properties": {
+          "container_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exit_status": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mounts": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "started_at": {
+            "type": "number"
+          },
+          "stdout_file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stderr_file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "proxy_connections": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "time",
+                "host",
+                "port",
+                "allowed",
+                "reason"
+              ],
+              "properties": {
+                "time": {
+                  "type": "number"
+                },
+                "host": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "port": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "allowed": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "engine_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "requirements": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "topology",
+        "mounts_expected"
+      ],
+      "properties": {
+        "topology": {
+          "type": "boolean"
+        },
+        "mounts_expected": {
+          "type": "boolean"
+        }
+      }
+    },
+    "previous_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "sha256"
+      ],
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^[^/]+$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "enforced": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "image": {
+            "required": [
+              "id",
+              "digest"
+            ]
+          },
+          "tools": {
+            "required": [
+              "python",
+              "git",
+              "node",
+              "codex",
+              "claude"
+            ]
+          },
+          "canaries": {
+            "properties": {
+              "host_hidden": {
+                "properties": {
+                  "status": {
+                    "const": "passed"
+                  },
+                  "control": {
+                    "properties": {
+                      "outcome": {
+                        "const": "succeeded"
+                      }
+                    }
+                  },
+                  "probe": {
+                    "properties": {
+                      "outcome": {
+                        "const": "hidden"
+                      }
+                    }
+                  }
+                }
+              },
+              "host_unreachable": {
+                "properties": {
+                  "status": {
+                    "const": "passed"
+                  },
+                  "control": {
+                    "properties": {
+                      "outcome": {
+                        "const": "succeeded"
+                      }
+                    }
+                  },
+                  "probe": {
+                    "properties": {
+                      "outcome": {
+                        "const": "blocked"
+                      }
+                    }
+                  }
+                }
+              },
+              "denied_host": {
+                "properties": {
+                  "status": {
+                    "const": "passed"
+                  },
+                  "control": {
+                    "properties": {
+                      "outcome": {
+                        "const": "succeeded"
+                      }
+                    }
+                  },
+                  "probe": {
+                    "properties": {
+                      "outcome": {
+                        "const": "refused"
+                      }
+                    }
+                  },
+                  "reason": {
+                    "const": "not_allowlisted"
+                  }
+                }
+              },
+              "direct_blocked": {
+                "properties": {
+                  "status": {
+                    "const": "passed"
+                  },
+                  "control": {
+                    "properties": {
+                      "outcome": {
+                        "const": "succeeded"
+                      }
+                    }
+                  },
+                  "probe": {
+                    "properties": {
+                      "outcome": {
+                        "const": "blocked"
+                      }
+                    }
+                  }
+                }
+              },
+              "provider_connected": {
+                "properties": {
+                  "status": {
+                    "const": "passed"
+                  },
+                  "control": {
+                    "properties": {
+                      "outcome": {
+                        "const": "succeeded"
+                      }
+                    }
+                  },
+                  "probe": {
+                    "properties": {
+                      "outcome": {
+                        "const": "blocked"
+                      }
+                    }
+                  }
+                }
+              },
+              "dns_closed": {
+                "properties": {
+                  "status": {
+                    "const": "passed"
+                  },
+                  "control": {
+                    "properties": {
+                      "outcome": {
+                        "const": "succeeded"
+                      }
+                    }
+                  },
+                  "probe": {
+                    "properties": {
+                      "outcome": {
+                        "const": "resolution_failed"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "requirements": {
+            "properties": {
+              "topology": {
+                "const": true
+              },
+              "mounts_expected": {
+                "const": true
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "observation": {
+      "type": "object",
+      "required": [
+        "outcome"
+      ],
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "canary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "control",
+        "probe",
+        "reason",
+        "status"
+      ],
+      "properties": {
+        "control": {
+          "$ref": "#/$defs/observation"
+        },
+        "probe": {
+          "$ref": "#/$defs/observation"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "inconclusive"
+          ]
+        }
+      }
+    }
+  }
+}

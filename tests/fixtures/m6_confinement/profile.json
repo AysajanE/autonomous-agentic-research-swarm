@@ -1,0 +1,10 @@
+{
+  "schema_version": "research_swarm.confinement_profile.v1",
+  "image": "agent-tools:local",
+  "workspace": "/tmp/confinement-example/workspace",
+  "backend": "claude",
+  "provider_hosts": ["api.anthropic.com"],
+  "extra_mounts": [],
+  "limits": {"memory_mb": 1024, "pids": 128, "cpus": 1},
+  "timeout_seconds": 120
+}
