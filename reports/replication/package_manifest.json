@@ -102,6 +102,24 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 153,
+      "path": "contracts/design/FORECAST_NOTE.md",
+      "sha256": "abfc8a0aafc668217e311c775d094e53f4f008f9dcc7bbd5c7c5af753d9998a7",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 439,
+      "path": "contracts/design/REVIEW_HEADER.md",
+      "sha256": "60f5d95cb7d8b1cd6c28a5f844ea082a30490f096e2caaa361f636e87e68724b",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 205,
+      "path": "contracts/design/manifest.json",
+      "sha256": "f8f05aa8c31faa85da15ca87d7a7180e61027d54e6c92ab4a34a1be8583e2adf",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 305,
       "path": "contracts/experiments/AGENTS.md",
       "sha256": "a33e37b8e4110c37813dce5e3a8f2bfac44efc45c5e2beab55895705bd9983a9",
@@ -327,6 +345,24 @@
       "bytes": 2047,
       "path": "contracts/schemas/claims_v1.yaml",
       "sha256": "4ca2c88bd1c9a45544429b3c4fdff8df8597055232d137348161cdb696e5ee03",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 1586,
+      "path": "contracts/schemas/design_brief_v1.json",
+      "sha256": "3629874bd1367107e11ce59e38b799ac97b11dba526a7b478ed0da54cdfceb3b",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 1570,
+      "path": "contracts/schemas/design_lock_v1.json",
+      "sha256": "aaef990608a00f2fabb5b458c400b24fcf18a544d5153f840fd72dbc33bb1142",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 12130,
+      "path": "contracts/schemas/design_memo_v1.json",
+      "sha256": "99ac54b4c35c1609071a957f3fb99cf07dcb133743fc44ef9cb6a64667997518",
       "verification_bar": "byte_identity"
     },
     {
@@ -801,6 +837,12 @@
       "bytes": 18206,
       "path": "docs/autonomous_agentic_research_workflow_roadmap.md",
       "sha256": "f0dababed2023a01954b5bb516370c64543da5857fe3f5d827d6765916a9fc2d",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 21262,
+      "path": "docs/design_stage.md",
+      "sha256": "b2e7e15981960646ff2b10b4352f012d20aa4db86a3571daba79e4acf1a9535e",
       "verification_bar": "byte_identity"
     },
     {
@@ -1763,6 +1805,12 @@
       "bytes": 14047,
       "path": "scripts/demo.py",
       "sha256": "e4372167dc70146913be9b8ec2997a5cd449f8f142f83e68516b9d4011bcd7df",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 43460,
+      "path": "scripts/design_stage.py",
+      "sha256": "52dfdbb32c996ea5e74aac32eafa3c97d0a88d03c6873620f88bd33fac8d145a",
       "verification_bar": "byte_identity"
     },
     {
