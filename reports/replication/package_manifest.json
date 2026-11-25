@@ -840,9 +840,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 21262,
+      "bytes": 21607,
       "path": "docs/design_stage.md",
-      "sha256": "b2e7e15981960646ff2b10b4352f012d20aa4db86a3571daba79e4acf1a9535e",
+      "sha256": "96e6225f656644be9050ba16d0352e79651c6464d9b1be244ac7b72dbfc7dad9",
       "verification_bar": "byte_identity"
     },
     {

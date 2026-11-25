@@ -193,10 +193,11 @@ annotation is honest. Panel and owner review remain necessary.
 The original specification ranked candidates by forecast first. On 2026-11-24,
 the owner changed the order after the venue panel was tested against real editorial
 decisions on cases it had not been developed on. In that test, the panel's list of
-concerns was reliable. Its decision probability was not calibrated as an absolute
-number, although it ordered the cases correctly relative to each other. The ranking
-therefore puts fatal concerns first and uses the forecast only as a relative score
-among the candidates of one design round. This rule will be revisited when a
+concerns recalled the decisive grounds on some cases and missed half of them on
+another, and its decision probability failed the bar fixed in advance. The test
+therefore did not lift advisory status: panel output remains advisory. The ranking
+puts fatal concerns first and uses the forecast only as a relative score among the
+candidates of one design round. This rule will be revisited when a
 decision-calibration component has passed on unseen cases.
 
 `rank` reruns panel validation and recomputes the summary on a temporary copy. It
@@ -321,7 +322,10 @@ body slots:
   values. The path must be nonblank and relative, with no `..` component or line
   break; each hash must be 64 lowercase hexadecimal characters. `pending` hashes
   fail equality. Everything else, including the model-specification path, remains
-  byte-exact.
+  byte-exact. Decision, 2026-11-24: the original specification asked the helper to
+  accept the untouched derived body in every mode. The owner narrowed that for
+  `lock_a`: a body whose hashes are still `pending` cannot be activated, so it is
+  not reported as matching the approved design.
 
 Appending hypotheses, data clauses or operator notes fails equality. Approval,
 frontmatter activation and all existing kernel checks still apply. No files under
