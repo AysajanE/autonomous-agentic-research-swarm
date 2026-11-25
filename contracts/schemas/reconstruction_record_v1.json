@@ -1,0 +1,538 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "level",
+    "workspace",
+    "spec_path",
+    "spec_sha256",
+    "inputs",
+    "paper_values",
+    "brief_sha256",
+    "results_sha256",
+    "report_sha256",
+    "scripts",
+    "transcript_sha256",
+    "reconstructor",
+    "author_vendor",
+    "isolation",
+    "audit_clean",
+    "audit",
+    "contains_mock",
+    "quantities",
+    "things_a_referee_should_know",
+    "overall",
+    "reasons",
+    "isolation_evidence"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "reconstruction_record_v1"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "level": {
+      "enum": [
+        "R1",
+        "R2",
+        "R3"
+      ]
+    },
+    "workspace": {
+      "type": "string",
+      "minLength": 1
+    },
+    "spec_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "spec_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "inputs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "path",
+          "sha256",
+          "role"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "role": {
+            "enum": [
+              "frozen_output",
+              "raw_data",
+              "protocol_text",
+              "model_text",
+              "instance"
+            ]
+          }
+        }
+      }
+    },
+    "paper_values": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "key",
+          "sha256",
+          "value",
+          "literals"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "value": {
+            "type": "number"
+          },
+          "literals": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "brief_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "results_sha256": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "report_sha256": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "scripts": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    },
+    "transcript_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "reconstructor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "backend",
+        "vendor",
+        "resolved_model",
+        "effort"
+      ],
+      "properties": {
+        "backend": {
+          "enum": [
+            "codex",
+            "claude",
+            "mock"
+          ]
+        },
+        "vendor": {
+          "enum": [
+            "openai",
+            "anthropic"
+          ]
+        },
+        "resolved_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "author_vendor": {
+      "enum": [
+        "openai",
+        "anthropic"
+      ]
+    },
+    "isolation": {
+      "enum": [
+        "audited",
+        "enforced_container"
+      ],
+      "description": "audited is advisory; enforced_container is reserved for OS confinement supplied and verified by a later container-profile lane."
+    },
+    "audit_clean": {
+      "type": "boolean"
+    },
+    "audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "audit_clean",
+        "violations",
+        "commands",
+        "file_events"
+      ],
+      "properties": {
+        "audit_clean": {
+          "type": "boolean"
+        },
+        "violations": {
+          "type": "array",
+          "minItems": 0,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "commands": {
+          "type": "array",
+          "minItems": 0,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "file_events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "tool",
+              "path"
+            ],
+            "properties": {
+              "tool": {
+                "enum": [
+                  "Read",
+                  "Write",
+                  "Edit"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "contains_mock": {
+      "type": "boolean"
+    },
+    "quantities": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "claim_id",
+          "headline",
+          "unit",
+          "tolerance",
+          "verdict",
+          "paper_value",
+          "primary_value",
+          "difference",
+          "readings"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "claim_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headline": {
+            "type": "boolean"
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tolerance": {
+            "oneOf": [
+              {
+                "const": "exact"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "abs",
+                  "rel"
+                ],
+                "properties": {
+                  "abs": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "rel": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                }
+              }
+            ]
+          },
+          "verdict": {
+            "enum": [
+              "match",
+              "match_non_primary",
+              "mismatch",
+              "not_computed"
+            ]
+          },
+          "paper_value": {
+            "type": "number"
+          },
+          "primary_value": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "difference": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "readings": {
+            "type": "array",
+            "minItems": 0,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "reading",
+                "primary",
+                "value",
+                "ci_low",
+                "ci_high",
+                "ci_method",
+                "n",
+                "script"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "reading": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "primary": {
+                  "type": "boolean"
+                },
+                "value": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "ci_low": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "ci_high": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "ci_method": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "n": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "script": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      },
+      "contains": {
+        "type": "object",
+        "required": [
+          "headline"
+        ],
+        "properties": {
+          "headline": {
+            "const": true
+          }
+        }
+      }
+    },
+    "things_a_referee_should_know": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "overall": {
+      "enum": [
+        "pass",
+        "advisory_pass",
+        "fail"
+      ]
+    },
+    "reasons": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "isolation_evidence": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "reconstruction_record_v1.json",
+  "title": "Reconstruction outcome and provenance v1",
+  "description": "Headline matches with clean audited isolation yield advisory_pass. Pass requires enforced_container OS confinement, clean audit, real execution and complete bound outputs; enforcement is reserved for a later lane.",
+  "oneOf": [
+    {
+      "properties": {
+        "overall": {
+          "const": "fail"
+        }
+      }
+    },
+    {
+      "properties": {
+        "overall": {
+          "const": "advisory_pass"
+        },
+        "isolation": {
+          "const": "audited"
+        },
+        "audit_clean": {
+          "const": true
+        },
+        "contains_mock": {
+          "const": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "overall": {
+          "const": "pass"
+        },
+        "isolation": {
+          "const": "enforced_container"
+        },
+        "audit_clean": {
+          "const": true
+        },
+        "contains_mock": {
+          "const": false
+        }
+      }
+    }
+  ]
+}

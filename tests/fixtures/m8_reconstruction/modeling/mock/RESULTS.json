@@ -1,0 +1,24 @@
+[
+  {
+    "id": "mean_gap",
+    "reading": "equal weight per completed run",
+    "primary": true,
+    "value": 0.135,
+    "ci_low": null,
+    "ci_high": null,
+    "ci_method": null,
+    "n": 4,
+    "script": "compute.py"
+  },
+  {
+    "id": "success_share",
+    "reading": "gap at most the declared threshold",
+    "primary": true,
+    "value": 0.75,
+    "ci_low": null,
+    "ci_high": null,
+    "ci_method": null,
+    "n": 4,
+    "script": "compute.py"
+  }
+]

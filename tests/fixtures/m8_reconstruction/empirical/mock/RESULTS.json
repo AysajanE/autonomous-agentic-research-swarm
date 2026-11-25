@@ -1,0 +1,24 @@
+[
+  {
+    "id": "difference",
+    "reading": "unweighted difference; normal interval",
+    "primary": true,
+    "value": 8.333333333333334,
+    "ci_low": 3.7600000000000007,
+    "ci_high": 12.906666666666666,
+    "ci_method": "normal independent-group standard error",
+    "n": 6,
+    "script": "compute.py"
+  },
+  {
+    "id": "difference",
+    "reading": "unweighted difference; bootstrap interval",
+    "primary": false,
+    "value": 8.333333333333334,
+    "ci_low": 4.666666666666666,
+    "ci_high": 12.0,
+    "ci_method": "percentile bootstrap; 2000 draws; seed 41",
+    "n": 6,
+    "script": "compute.py"
+  }
+]

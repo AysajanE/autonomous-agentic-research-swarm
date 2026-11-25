@@ -1,0 +1,73 @@
+{
+  "author_vendor": "openai",
+  "id": "synthetic_hybrid",
+  "inputs": [
+    {
+      "path": "estimate.csv",
+      "role": "frozen_output",
+      "sha256": "24e220d5f62044c5e5b1ee6cd1b663188c01d77b2ca1362c59273a046de76400"
+    },
+    {
+      "path": "instance.csv",
+      "role": "instance",
+      "sha256": "4d98df7357210782267ebf2e9cabcb7173e4d8278dbfd54af16c8c9ce0262cab"
+    },
+    {
+      "path": "output.csv",
+      "role": "frozen_output",
+      "sha256": "b38c951e820b1bef8fb59cc253bf96877f7543a47177108d0ef07580ff64498b"
+    },
+    {
+      "path": "definitions.md",
+      "role": "protocol_text",
+      "sha256": "398e2da73730900b2c13bee0fc63968368a65412deaaeeaa6e11e5e2fb8e406a"
+    }
+  ],
+  "level": "R1",
+  "quantities": [
+    {
+      "claim_id": "synthetic_estimate",
+      "definition": "Subtract low from high in the empirical estimate.",
+      "headline": true,
+      "id": "estimate",
+      "paper_value": {
+        "key": "/values/estimate",
+        "path": "published.json"
+      },
+      "tolerance": "exact",
+      "unit": "units"
+    },
+    {
+      "claim_id": "synthetic_mean_delivered",
+      "definition": "Average delivered equally across all output runs for the declared instance.",
+      "headline": true,
+      "id": "mean_delivered",
+      "paper_value": {
+        "key": "/values/mean_delivered",
+        "path": "published.json"
+      },
+      "tolerance": "exact",
+      "unit": "units"
+    },
+    {
+      "claim_id": "synthetic_bridge_ratio",
+      "definition": "Verify instance capacity equals three times the empirical difference, then divide mean delivered by the empirical difference.",
+      "headline": true,
+      "id": "bridge_ratio",
+      "paper_value": {
+        "key": "/values/bridge_ratio",
+        "path": "published.json"
+      },
+      "tolerance": {
+        "abs": 1e-12,
+        "rel": 0
+      },
+      "unit": "ratio"
+    }
+  ],
+  "reconstructor": {
+    "backend": "mock",
+    "fixture": "mock",
+    "vendor": "anthropic"
+  }
+}

@@ -1,0 +1,7 @@
+observation,arm,measurement
+a,control,5
+b,control,7
+c,control,9
+d,treated,12
+e,treated,15
+f,treated,19

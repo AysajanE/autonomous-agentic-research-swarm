@@ -1,0 +1,1 @@
+All rows are completed runs with dimensionless optimality gap. Use equal weights. Mean gap averages all rows. Success means gap at most 0.2; divide successful runs by all completed runs. These are descriptive results for this finite run set, not population estimates.
