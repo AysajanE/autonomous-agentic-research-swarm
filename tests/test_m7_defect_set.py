@@ -477,6 +477,24 @@ class DefectSetTests(unittest.TestCase):
         for name in ("invented_governance", "probe"):
             self.assertIn(f"| {name} | 0/1 | 1/1 | 0/1 | 0/1 | 0/1 | governance | none | none | none |", path.read_text())
 
+    def test_report_tables_have_one_cell_count_per_table(self):
+        # A table renders only when the header, the delimiter row and every data row agree.
+        self.custom("print('{\"reasons\": []}')\n")
+        self.run_set()
+        path = self.base / "report.md"
+        ds.report(self.out / "results.json", path)
+        tables, current = [], []
+        for line in path.read_text().splitlines() + [""]:
+            if line.startswith("|"):
+                current.append(len(line.strip().strip("|").split("|")))
+            elif current:
+                tables.append(current)
+                current = []
+        self.assertEqual(len(tables), 2)
+        for counts in tables:
+            self.assertGreaterEqual(len(counts), 3)
+            self.assertEqual(set(counts), {10})
+
     def test_report_distinguishes_skips_errors_and_false_alarms(self):
         probes = [("skip", "model", "raise RuntimeError('must not run')\n"),
                   ("error", "deterministic", "raise RuntimeError('broken')\n"),

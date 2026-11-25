@@ -514,7 +514,7 @@ def report(results_path: Path, out: Path) -> None:
              "Blind temporary copies; no OS sandbox is claimed.", ""]
     for section, field in (("class", "defect_class"), ("detector", "detector_id")):
         lines += [f"## By {section}", "", "| ID | Caught | Missed | False alarms | Not run | Detector errors | Missed case IDs | Not run case IDs | Detector error case IDs | False alarm case IDs |",
-                  "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+                  "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
         for name, stats in result["counts"][f"by_{section}"].items():
             rates = [f"{stats[key]['count']}/{stats[key]['denominator']}" for key in ("caught", "missed", "false_alarm", "not_run", "detector_error")]
             ids = []
