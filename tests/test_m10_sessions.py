@@ -603,8 +603,11 @@ class SessionsTest(SessionFixture):
                     with mock.patch.object(session, '_surviving', side_effect=RuntimeError('injected')):
                         session.resume()
                 elif operation == 'recover':
-                    # A gone supervisor, retaining the real agent identity.
-                    session.record['supervisor']['pid'] = 99999999
+                    # A gone supervisor, retaining the real agent identity. The pid must be one
+                    # the host's ps accepts: an exited child's, not an impossible number.
+                    gone = subprocess.Popen([sys.executable, '-c', 'pass'])
+                    gone.wait()
+                    session.record['supervisor']['pid'] = gone.pid
                     with mock.patch.object(session, '_ingest', side_effect=RuntimeError('injected')):
                         session.recover()
                 elif operation == '_finish':
@@ -617,7 +620,8 @@ class SessionsTest(SessionFixture):
                 self.assertFalse(alive(pid))
                 self.assertFalse(alive(int((session.workspace / 'child.pid').read_text())))
                 rejected = [json.loads(line) for line in (session.session_dir / 'events.jsonl').read_text().splitlines()
-                            if json.loads(line).get('reason') == 'supervisor_input_error']
+                            if json.loads(line).get('reason') == 'supervisor_input_error'
+                            and json.loads(line).get('event') == 'progress_rejected']
                 self.assertEqual(rejected[-1]['exception_class'], 'RuntimeError')
                 self.assertFalse(session.record['lease']['held'])
                 self.scenario(spec, hang=False, child=False)
