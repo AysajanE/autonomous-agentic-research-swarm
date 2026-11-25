@@ -135,7 +135,7 @@ unit. It does not split a multi-sentence string into separate hashes.
 A sections file uses `research_swarm.world_fact_sections.v1` and `sections`, a
 list of exact renderer heading texts. Equality uses match text.
 
-For every distinct heading match text, the number of paragraphs in the text files with that match text must equal the number of headings with that match text in the headings file; otherwise the check refuses with `heading_ambiguous`, reporting the heading match text's SHA-256 and both counts.
+For every distinct heading match text, the number of paragraphs in the text files with that match text must equal the number of headings with that match text in the headings file; otherwise the check refuses, reporting the heading match text's SHA-256 and both counts: with `heading_not_found` when the text has fewer such paragraphs than the headings file has headings, and with `heading_ambiguous` when it has more.
 
 With equal counts, the in-order embedding is unique; the check locates headings by that embedding and refuses with `heading_not_found` if the order cannot be satisfied.
 

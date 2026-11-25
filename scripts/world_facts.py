@@ -362,8 +362,11 @@ def section_scope(inputs, headings_path, sections_path, paragraphs_, policy):
     heading_counts = Counter(match_text(h["text"]) for h in headings)
     paragraph_counts = Counter(match_text(p["text"]) for p in paragraphs_)
     for key, count in heading_counts.items():
+        # Too few paragraphs: a heading is missing from the text. Too many: a paragraph
+        # repeats a heading's text and its position cannot be told apart.
+        code = "heading_not_found" if paragraph_counts[key] < count else "heading_ambiguous"
         require(paragraph_counts[key] == count,
-                f"heading_ambiguous:heading_sha256={digest(key.encode('utf-8'))}"
+                f"{code}:heading_sha256={digest(key.encode('utf-8'))}"
                 f":paragraphs={paragraph_counts[key]}:headings={count}")
     located, cursor = [], 0
     for heading in headings:

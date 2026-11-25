@@ -341,8 +341,9 @@ class WorldFactsTests(unittest.TestCase):
                 write_json(self.headings, headings)
                 result = self.check(headings=self.headings)
                 self.assertEqual(result['overall'], 'fail')
-                code = 'heading_not_found' if len(headings) > 1 else 'heading_ambiguous:'
-                self.assertTrue(any(error.startswith(code) for error in result['errors']))
+                # A heading absent from the text, in any of these three ways, is "not found".
+                self.assertTrue(any(error.startswith('heading_not_found') for error in result['errors']))
+                self.assertFalse(any(error.startswith('heading_ambiguous') for error in result['errors']))
 
     def test_repeated_heading_paragraphs_refuse_instead_of_ending_section_early(self):
         heading = 'Owner factual disclosures'
