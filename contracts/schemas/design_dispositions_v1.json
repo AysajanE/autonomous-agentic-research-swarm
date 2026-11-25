@@ -1,0 +1,37 @@
+{
+  "$id": "design_dispositions_v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "chosen_candidate", "dispositions"],
+  "properties": {
+    "schema_version": {"const": "research_swarm.design_dispositions.v1"},
+    "chosen_candidate": {"type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$"},
+    "dispositions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["seat_id", "concern_id", "concern_sha256", "disposition"],
+        "properties": {
+          "seat_id": {"type": "string", "minLength": 1},
+          "concern_id": {"type": "string", "minLength": 1},
+          "concern_sha256": {
+            "type": "string", "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 of the concern's exact claim text encoded as UTF-8."
+          },
+          "disposition": {"enum": ["addressed_in_memo", "rebutted", "accepted_risk"]},
+          "memo_section": {"type": "string", "minLength": 1},
+          "argument": {"type": "string", "minLength": 1},
+          "reason": {"type": "string", "minLength": 1},
+          "accepted_by": {"type": "string", "minLength": 1}
+        },
+        "oneOf": [
+          {"properties": {"disposition": {"const": "addressed_in_memo"}}, "required": ["memo_section"]},
+          {"properties": {"disposition": {"const": "rebutted"}}, "required": ["argument"]},
+          {"properties": {"disposition": {"const": "accepted_risk"}}, "required": ["reason", "accepted_by"]}
+        ]
+      }
+    }
+  }
+}

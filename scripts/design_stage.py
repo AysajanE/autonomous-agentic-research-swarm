@@ -8,7 +8,9 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import html
+import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -22,6 +24,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SCHEMAS = ROOT / 'contracts/schemas'
 DESIGN_CONTRACT = ROOT / 'contracts/design'
 PANEL = ROOT / 'scripts/venue_panel.py'
+_panel_spec = importlib.util.spec_from_file_location('design_venue_panel', PANEL)
+venue_panel = importlib.util.module_from_spec(_panel_spec)
+exec(compile(PANEL.read_bytes(), str(PANEL), 'exec'), venue_panel.__dict__)
 # Numbers in these two surfaces must be explicitly typed as prospective parameters.
 PARAMETER = re.compile(
     r'\[design (?:sample_size|date|grid_size|budget|seed_count|instance_count)='
@@ -78,7 +83,7 @@ def write_json(path: Path, value) -> None:
 
 
 def schema_errors(value, schema, document=None, path='$') -> list[str]:
-    """Evaluate only the JSON Schema keywords used by the three design contracts."""
+    """Evaluate only the JSON Schema keywords used by the design contracts."""
     if schema is True:
         return []
     if schema is False:
@@ -173,6 +178,12 @@ def checked_file(base: Path, name: str) -> Path:
     return path
 
 
+def same_venue(venues: dict[str, str]) -> None:
+    if len(set(venues.values())) > 1:
+        raise ValueError('candidates_target_different_venues: ' +
+                         ', '.join(f'{candidate}={venue}' for candidate, venue in venues.items()))
+
+
 def validate(design_dir: Path) -> tuple[dict, dict[str, tuple[Path, dict]]]:
     brief = read_json(checked_file(design_dir, 'brief.json'))
     validate_single_lines(brief)
@@ -200,6 +211,7 @@ def validate(design_dir: Path) -> tuple[dict, dict[str, tuple[Path, dict]]]:
             if len(set(ids)) != len(ids):
                 raise ValueError(f'{path.name}: duplicate hypothesis ids')
         memos[memo['id']] = (path, memo)
+    same_venue({candidate: memo['target_venue'] for candidate, (_, memo) in memos.items()})
     if brief['mode'] in ('empirical', 'hybrid'):
         strategies = {normalized(m['empirical']['identification']['strategy_type']) for _, m in memos.values()}
         if len(strategies) < 2:
@@ -259,6 +271,172 @@ def require_unlocked(design_dir: Path) -> None:
         raise ValueError('design is already locked; create a new design directory for a revision')
 
 
+def retry_event(design_dir: Path, event: str, record: Path, archive: Path, **details) -> None:
+    path = design_dir / 'retry-moves.jsonl'
+    if path.exists() or path.is_symlink():
+        checked_file(design_dir, path.name)
+    outside_checkout(path)
+    with path.open('a', encoding='utf-8', newline='') as stream:
+        stream.write(json.dumps({'event': event, 'source': str(record), 'archive': str(archive), **details}) + '\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def retry_journal(design_dir: Path) -> Path | None:
+    journal = design_dir / 'journal.md'
+    return checked_file(design_dir, journal.name) if journal.exists() or journal.is_symlink() else None
+
+
+def validate_retry_path(path: Path) -> None:
+    outside_checkout(path)
+    if path.resolve() != path.absolute() or (path.exists() and not path.is_dir()):
+        raise ValueError(f'retry_move_incomplete: unsafe move path {path}')
+
+
+def validate_retry_move(record: Path, archive: Path) -> None:
+    for path in (record, archive):
+        validate_retry_path(path)
+    if record.exists() == archive.exists():
+        raise ValueError(f'retry_move_incomplete: ambiguous move {record} to {archive}')
+
+
+def finish_retry_move(design_dir: Path, record: Path, archive: Path) -> None:
+    journal = retry_journal(design_dir)  # Validate before any rename, including recovery.
+    validate_retry_move(record, archive)
+    if record.exists() and not archive.exists():
+        record.rename(archive)
+    elif record.exists() or not archive.exists():
+        raise ValueError(f'retry_move_incomplete: ambiguous move {record} to {archive}')
+    retry_event(design_dir, 'completed', record, archive)
+    line = f'moved failed panel record {record} to {archive}\n'
+    if journal is None:
+        print(line, end='')
+    else:
+        with journal.open('a', encoding='utf-8', newline='') as stream:
+            stream.write(line)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+
+def pending_retry_moves(design_dir: Path) -> list[tuple[Path, Path]]:
+    path = design_dir / 'retry-moves.jsonl'
+    if not path.exists() and not path.is_symlink():
+        return []
+    pending = {}
+    try:
+        for line in checked_file(design_dir, path.name).read_text(encoding='utf-8').splitlines():
+            entry = json.loads(line)
+            fields = {'event', 'source', 'archive'}
+            if isinstance(entry, dict) and entry.get('event') == 'cleared':
+                fields |= {'operator', 'reason'}
+                for field in ('operator', 'reason'):
+                    if not isinstance(entry.get(field), str) or not entry[field].strip():
+                        raise ValueError(f'cleared move requires {field}')
+                    single_line(entry[field], field)
+            if not isinstance(entry, dict) or set(entry) != fields:
+                raise ValueError('malformed move record')
+            source, archive = Path(entry['source']), Path(entry['archive'])
+            if (not source.is_absolute() or not archive.is_absolute()
+                    or archive.parent != source.parent.parent
+                    or not re.fullmatch(re.escape(source.name) + r'-failed-\d{8}T\d{12}Z', archive.name)):
+                raise ValueError('malformed move paths')
+            key = (source, archive)
+            if entry['event'] == 'intended' and key not in pending:
+                pending[key] = True
+            elif entry['event'] in ('completed', 'cleared') and pending.get(key) is True:
+                pending[key] = False
+            else:
+                raise ValueError('unpaired move event')
+    except (OSError, ValueError, TypeError) as exc:
+        raise ValueError(f'retry_move_incomplete: {path}: {exc}') from exc
+    return [key for key, incomplete in pending.items() if incomplete]
+
+
+def recover_retry_moves(design_dir: Path, work: Path) -> None:
+    for source, archive in pending_retry_moves(design_dir):
+        if source.parent not in (design_dir / 'panel', work):
+            raise ValueError(f'retry_move_incomplete: use original --out-dir for {source} to {archive}')
+        finish_retry_move(design_dir, source, archive)
+
+
+def clear_retry_intent(design_dir: Path, source: Path, archive: Path, operator: str, reason: str) -> None:
+    require_unlocked(design_dir)
+    for label, value in (('operator', operator), ('reason', reason)):
+        single_line(value, label)
+        if not value.strip():
+            raise ValueError(f'{label}: nonblank text required')
+    if (source, archive) not in pending_retry_moves(design_dir):
+        raise ValueError('retry_move_intent_not_pending')
+    try:
+        validate_retry_move(source, archive)
+    except ValueError:
+        retry_event(design_dir, 'cleared', source, archive, operator=operator.strip(), reason=reason.strip())
+    else:
+        raise ValueError('retry_move_can_finish: repeat review with the original --out-dir')
+
+
+def recorded_plan(directory: Path) -> tuple[Path, dict]:
+    path = directory / 'run/plan.json'
+    if not path.is_file():
+        path = directory / 'panel-plan.json'
+    try:
+        plan = read_json(path)
+        if isinstance(plan, dict):
+            plan.setdefault('instructions_version', 'v1')  # The panel's legacy-record rule.
+        if venue_panel.schema_errors(plan, read_json(SCHEMAS / 'venue_panel_plan_v1.json')):
+            raise ValueError('invalid plan')
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f'panel_plan_unreadable: {path}') from exc
+    return path, plan
+
+
+def comparable_roster(plan: dict) -> list[dict]:
+    return [{**seat, 'model_alias': seat.get('model_alias', venue_panel.default_alias(seat['backend'])),
+             'vendor': venue_panel.seat_vendor(seat),
+             'document_providers_allowed': sorted(seat['document_providers_allowed'])}
+            for seat in sorted(plan['seats'], key=lambda seat: seat['id'])]
+
+
+def review_preflight(design_dir: Path, plans: dict, memos: dict, replacing: set[str]) -> None:
+    venues = {candidate: memo['target_venue'] for candidate, (_, memo) in memos.items()}
+    records = []
+    for directory in sorted((design_dir / 'panel').glob('*')):
+        if directory.name in replacing:
+            continue  # This invocation will archive the failed record before running seats.
+        try:
+            _, plan = recorded_plan(directory)
+        except ValueError:
+            continue  # Inspection refuses this record by path, or --retry-failed replaces it.
+        venues[directory.name + ' (recorded)'] = plan['venue']
+        records.append((directory, plan))
+    same_venue(venues)
+    for candidate, plan in plans.items():
+        _, _, current_hashes = venue_panel.checked_texts(plan['venue'], plan['instructions_version'])
+        current = comparable_roster(plan)
+        for directory, recorded in records:
+            inputs_path = directory / 'run/inputs.json'
+            try:
+                inputs = read_json(inputs_path) if inputs_path.exists() else {}
+            except (OSError, ValueError):
+                inputs = {}
+            if not isinstance(inputs, dict):
+                inputs = {}
+            for field, reason in (('instructions_version', 'panel_instructions_mismatch'),
+                                  ('instruction_sha256', 'panel_instructions_mismatch'),
+                                  ('profile_sha256', 'panel_profile_mismatch')):
+                left = recorded['instructions_version'] if field == 'instructions_version' else inputs.get(field)
+                if left is not None and left != current_hashes[field]:
+                    raise ValueError(f'{reason}: {directory.name} and {candidate}: {field}')
+            earlier = comparable_roster(recorded)
+            for index in range(max(len(earlier), len(current))):
+                for field in ('id', 'role', 'backend', 'vendor', 'model_alias', 'document_providers_allowed'):
+                    left = earlier[index][field] if index < len(earlier) else None
+                    right = current[index][field] if index < len(current) else None
+                    if left != right:
+                        raise ValueError(f'panel_roster_mismatch: {directory.name} and {candidate}: '
+                                         f'seats[{index}].{field}: {left!r} != {right!r}')
+
+
 def review(design_dir: Path, plan_template: Path, out_dir: Path | None = None,
            candidates: list[str] | None = None, retry_failed=False) -> None:
     require_unlocked(design_dir)
@@ -271,11 +449,13 @@ def review(design_dir: Path, plan_template: Path, out_dir: Path | None = None,
     work = out_dir.resolve() if out_dir else design_dir / 'panel'
     outside_checkout(work)
     input_files(design_dir)  # Apply the same symlink check as rank before reuse.
+    recover_retry_moves(design_dir, work)
     selected = list(dict.fromkeys(candidates)) if candidates is not None else list(memos)
-    pending = []
     for candidate in selected:
         if candidate not in memos:
             raise ValueError(f'unknown candidate: {candidate}')
+    pending = []
+    for candidate in selected:
         dest = design_dir / 'panel' / candidate
         failed = False
         if dest.exists() and (candidates is None or retry_failed):
@@ -288,6 +468,7 @@ def review(design_dir: Path, plan_template: Path, out_dir: Path | None = None,
             else:
                 continue
         if failed and work / candidate != dest and (work / candidate).exists():
+            validate_retry_path(work / candidate)
             try:
                 inspect_candidate(design_dir, candidate, *memos[candidate], record_dir=work / candidate)
             except (OSError, ValueError, KeyError, TypeError):
@@ -298,11 +479,28 @@ def review(design_dir: Path, plan_template: Path, out_dir: Path | None = None,
             if path.exists() and not failed:
                 raise ValueError(f'panel record already exists: {path}')
         pending.append((candidate, failed))
+    plans = {}
+    for candidate in selected:
+        current = work / candidate
+        plan = json.loads(json.dumps(template))
+        plan['venue'] = memos[candidate][1]['target_venue']
+        plan['out_dir'] = str(current / 'run')
+        if isinstance(plan.get('seats'), list):
+            for seat in plan['seats']:
+                if isinstance(seat, dict):
+                    seat['document'] = str(current / 'document.txt')
+                    if isinstance(seat.get('fixture'), str):
+                        seat['fixture'] = str((plan_template.parent / seat['fixture']).resolve())
+        venue_panel.validate_plan(plan)
+        plans[candidate] = plan
+    review_preflight(design_dir, plans, memos, {candidate for candidate, failed in pending if failed})
     for candidate, failed in pending:
         memo_path, memo = memos[candidate]
         dest = design_dir / 'panel' / candidate
         current = work / candidate
         if failed:
+            retry_journal(design_dir)
+            moves = []
             for record in dict.fromkeys((dest, current)):
                 if not record.exists():
                     continue
@@ -311,25 +509,14 @@ def review(design_dir: Path, plan_template: Path, out_dir: Path | None = None,
                 outside_checkout(archive)
                 if archive.exists():
                     raise ValueError(f'retry archive already exists: {archive}')
-                record.rename(archive)
-                line = f'{stamp}: moved failed panel record {record} to {archive}\n'
-                journal = design_dir / 'journal.md'
-                if journal.exists():
-                    journal = checked_file(design_dir, 'journal.md')
-                    with journal.open('a', encoding='utf-8', newline='') as stream:
-                        stream.write(line)
-                else:
-                    print(line, end='')
+                validate_retry_move(record, archive)
+                moves.append((record, archive))
+            for record, archive in moves:
+                retry_event(design_dir, 'intended', record, archive)
+                finish_retry_move(design_dir, record, archive)
         document = current / 'document.txt'
         write_text(document, rendered(memo))
-        plan = json.loads(json.dumps(template))
-        plan['venue'] = memo['target_venue']
-        plan['out_dir'] = str(current / 'run')
-        for seat in plan['seats']:
-            seat['document'] = str(document)
-            if 'fixture' in seat:
-                seat['fixture'] = str((plan_template.parent / seat['fixture']).resolve())
-        write_json(current / 'panel-plan.json', plan)
+        write_json(current / 'panel-plan.json', plans[candidate])
         write_json(current / 'design-inputs.json', {
             'brief_sha256': sha((design_dir / 'brief.json').read_bytes()),
             'memo_sha256': sha(memo_path.read_bytes()), 'document_sha256': sha(document.read_bytes())})
@@ -355,6 +542,8 @@ def input_files(design_dir: Path, include_decision=False) -> list[str]:
             names.append(path.relative_to(design_dir).as_posix())
     if include_decision:
         names += ['ranking.json', 'recommendation.json', 'decision.md']
+        if (design_dir / 'dispositions.json').exists() or (design_dir / 'dispositions.json').is_symlink():
+            names.append('dispositions.json')
     return names
 
 
@@ -387,6 +576,7 @@ def basis_points(probability) -> int:
 def inspect_candidate(design_dir: Path, candidate: str, memo_path: Path, memo: dict,
                       record_dir: Path | None = None) -> dict:
     directory = record_dir if record_dir is not None else design_dir / 'panel' / candidate
+    recorded_plan(directory)
     run = directory / 'run'
     bindings = read_json(directory / 'design-inputs.json')
     document = rendered(memo).encode('utf-8')
@@ -406,7 +596,9 @@ def inspect_candidate(design_dir: Path, candidate: str, memo_path: Path, memo: d
     for key in ('venue', 'instructions_version', 'instruction_sha256', 'profile_sha256',
                 'contains_mock', 'live_run', 'seats', 'vendor_probabilities', 'panel_probabilities'):
         if saved.get(key) != summary.get(key):
-            raise ValueError(f'{candidate}: stale or invalid panel summary: {key}')
+            raise ValueError(f'{candidate}: stale or invalid panel summary: {key}; refresh with '
+                             f'python3.11 scripts/venue_panel.py summarize --run-dir {run} '
+                             '(summary-only refresh; no seat rerun)')
     plan = read_json(run / 'plan.json')
     if plan['venue'] != memo['target_venue']:
         raise ValueError(f'{candidate}: panel venue differs from memo')
@@ -582,10 +774,26 @@ def decision_text(design_dir: Path, ranking: dict) -> tuple[str, str]:
     lines += ['', '## Recommendation', '', quoted(label), '', f'Lock candidate: {chosen}.',
               'Reasons:', '', *[quoted(reason) for reason in rec['reasons']], '',
               'Evidence that would change the choice:', '', *[quoted(reason) for reason in rec['would_change_choice']], '',
-              '## Owner checks before approval', '',
+              '## Chosen memo fatal-concern dispositions', '']
+    digest = verify_dispositions(design_dir, chosen)
+    lines += [f'Dispositions SHA-256: {digest or "no dispositions file"}.', '']
+    entries = (read_json(design_dir / 'dispositions.json')['dispositions'] if digest else [])
+    row = next(row for row in ranking['candidates'] if row['candidate'] == chosen)
+    by_concern = {(entry['seat_id'], entry['concern_id']): entry for entry in entries}
+    for concern in row['fatal_concerns']:
+        entry = by_concern[concern['seat'], concern['id']]
+        for label, value in [('Seat', concern['seat']), ('Concern id', concern['id']),
+                             ('Concern text', concern['claim']), ('Disposition', entry['disposition']),
+                             *((field.replace('_', ' ').capitalize(), entry[field])
+                               for field in ('memo_section', 'argument', 'reason', 'accepted_by') if field in entry)]:
+            lines += [label + ':', '', quoted(value), '']
+    if not row['fatal_concerns']:
+        lines += ['None reported on the chosen memo.', '']
+    lines += ['## Owner checks before approval', '',
               '1. Check the contribution against the closest work and read the raw panel disagreements.',
               '2. Check feasibility, falsifiable assumptions, strong and trivial comparators, and kill criteria.',
-              '3. Check the chosen memo, confirmation reservation before probes, and initial preregistration content; '
+              '3. Check the chosen memo, every fatal-concern disposition, confirmation reservation before probes, '
+              'and initial preregistration content; '
               'any program graph requires separate preparation outside this stage.', '']
     return '\n'.join(lines), chosen
 
@@ -599,13 +807,58 @@ def decide(design_dir: Path) -> None:
     write_text(design_dir / 'decision.md', text)
 
 
+def verify_dispositions(design_dir: Path, chosen: str, approved_by: str | None = None) -> str | None:
+    run = design_dir / 'panel' / chosen / 'run'
+    fatal = {}
+    for seat in read_json(run / 'plan.json')['seats']:
+        for concern in read_json(run / seat['id'] / 'report.json')['concerns']:
+            if concern['severity'] == 'fatal':
+                fatal[seat['id'], concern['id']] = sha(concern['claim'].encode('utf-8'))
+    path = design_dir / 'dispositions.json'
+    if not fatal and not path.exists() and not path.is_symlink():
+        return None
+    try:
+        value = read_json(checked_file(design_dir, path.name))
+        validate_schema(value, 'design_dispositions_v1.json', path.name)
+        if value['chosen_candidate'] != chosen:
+            raise ValueError('chosen_candidate differs from recommendation')
+        memo = validate(design_dir)[1][chosen][1]
+        sections = set(memo)
+        for text in texts(memo):
+            sections.update(match.group(1) for match in re.finditer(
+                r'^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$', text, re.M))
+        seen = set()
+        for entry in value['dispositions']:
+            for field in ('seat_id', 'concern_id', 'memo_section', 'accepted_by'):
+                if field in entry:
+                    single_line(entry[field], field)
+            if 'memo_section' in entry and entry['memo_section'].strip() not in sections:
+                raise ValueError(f'memo_section: unknown section {entry["memo_section"]!r}')
+            if 'accepted_by' in entry and approved_by is not None and entry['accepted_by'].strip() != approved_by.strip():
+                raise ValueError('accepted_by must equal approved-by')
+            key = entry['seat_id'], entry['concern_id']
+            if key in seen or key not in fatal or entry['concern_sha256'] != fatal[key]:
+                raise ValueError(f'{key[0]}/{key[1]}: duplicate, unknown or concern hash mismatch')
+            seen.add(key)
+        missing = fatal.keys() - seen
+        if missing:
+            raise ValueError('missing ' + ', '.join(f'{seat}/{concern}' for seat, concern in sorted(missing)))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        concerns = ', '.join(f'{seat}/{concern}' for seat, concern in sorted(fatal))
+        raise ValueError(f'fatal_concern_without_disposition: {chosen}: {concerns}: {exc}') from exc
+    return sha(path.read_bytes())
+
+
 def lock(design_dir: Path, approved_by: str, allow_mock=False) -> None:
     require_unlocked(design_dir)
     if not approved_by.strip():
         raise ValueError('approved-by must be a non-empty name')
+    single_line(approved_by, 'approved-by')
     ranking = verified_ranking(design_dir)
     if ranking['contains_mock'] and not allow_mock:
         raise ValueError('locking mock records requires --allow-mock')
+    _, chosen, _ = recommendation(design_dir, validate(design_dir)[1])
+    dispositions_sha = verify_dispositions(design_dir, chosen, approved_by)
     text, chosen = decision_text(design_dir, ranking)
     if (design_dir / 'decision.md').read_bytes() != text.encode('utf-8'):
         raise ValueError('decision.md is stale; run decide again')
@@ -613,6 +866,8 @@ def lock(design_dir: Path, approved_by: str, allow_mock=False) -> None:
              'approved_by': approved_by.strip(), 'approved_at_utc': datetime.now(timezone.utc).isoformat(),
              'contains_mock': ranking['contains_mock'], 'live_run': not ranking['contains_mock'],
              'sha256': hashes(design_dir, input_files(design_dir, include_decision=True)), 'derived': {}}
+    if dispositions_sha is not None:
+        value['dispositions_sha256'] = dispositions_sha
     validate_schema(value, 'design_lock_v1.json', 'lock.json')
     write_json(design_dir / 'lock.json', value)
 
@@ -627,6 +882,8 @@ def verify_lock(design_dir: Path, allow_mock=False) -> tuple[dict, dict]:
     rec, chosen, _ = recommendation(design_dir, memos)
     if chosen != value['chosen_candidate']:
         raise ValueError('lock choice differs from recommendation')
+    if value.get('dispositions_sha256') != verify_dispositions(design_dir, chosen, value['approved_by']):
+        raise ValueError('dispositions.json hash differs from dispositions_sha256')
     ranking = read_json(design_dir / 'ranking.json')
     mock = ranking['contains_mock'] or any(
         s['backend'] == 'mock' for candidate in memos
@@ -775,14 +1032,42 @@ def body_difference(expected: str, actual: str, phase: str) -> str | None:
             elif name.endswith('_sha256'):
                 if re.fullmatch(r'[0-9a-f]{64}', content) is None:
                     raise ValueError('expected 64 lowercase hexadecimal characters')
-            elif (not content.strip() or Path(content).is_absolute() or '..' in Path(content).parts
-                  or any(c in content for c in '\r\n\v\f\x1c\x1d\x1e\u0085\u2028\u2029')):
-                raise ValueError('expected a relative path without .. components or line breaks')
+            else:
+                normalized_path = content
+                while normalized_path.startswith('./'):
+                    normalized_path = normalized_path[2:]
+                if (not content or any(c.isspace() for c in content) or '\\' in content
+                        or Path(normalized_path).is_absolute() or normalized_path.startswith('~')
+                        or '..' in Path(normalized_path).parts):
+                    raise ValueError('expected a relative path without whitespace, backslash, leading ~ or .. components')
+                normalized_path = Path(normalized_path).as_posix()
+                if normalized_path == 'contracts/model_spec.md':
+                    raise ValueError('duplicate_lock_binding: contracts/model_spec.md')
+                if not normalized_path.startswith('contracts/experiments/') or Path(normalized_path).suffix not in {'.json', '.yaml'}:
+                    raise ValueError('lock_a_experiment_spec_binding_required: exactly one contracts/experiments/*.json|yaml')
         except ValueError as exc:
             return f'{phase}: slot {name}: {exc}'
         previous, position = end, stop
     if expected[previous:] != actual[position:]:
         return literal_difference(expected[previous:], actual[position:], position)
+    if phase == 'lock_a':
+        # Mirror the kernel's full-body binding parser, including bindings in memo prose.
+        paths = set()
+        for binding in re.finditer(r'^\s*-\s+path:\s*(\S+)\s*$\n'
+                                   r'^\s+sha256:\s*([0-9a-f]{64}|pending)\s*$', actual, re.M):
+            path = binding.group(1).strip().replace('\\', '/')
+            while path.startswith('./'):
+                path = path[2:]
+            if Path(path).is_absolute() or path.startswith('~') or '..' in path.split('/'):
+                return f'{phase}: invalid_lock_binding_path: {path}'
+            path = Path(path).as_posix()
+            if path in paths:
+                return f'{phase}: duplicate_lock_binding: {path}'
+            paths.add(path)
+        experiments = [path for path in paths
+                       if path.startswith('contracts/experiments/') and Path(path).suffix in {'.json', '.yaml'}]
+        if len(experiments) != 1:
+            return f'{phase}: lock_a_experiment_spec_binding_required: exactly one contracts/experiments/*.json|yaml'
     return None
 
 
@@ -812,7 +1097,7 @@ def prereg_body_matches(design_dir: Path, body: str, phase: str | None = None) -
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    for name in ('validate', 'render', 'review', 'rank', 'decide', 'lock', 'derive-prereg', 'check'):
+    for name in ('validate', 'render', 'review', 'rank', 'decide', 'lock', 'derive-prereg', 'check', 'clear-retry-intent'):
         command = commands.add_parser(name)
         command.add_argument('--design-dir', type=Path, required=True)
         if name == 'render':
@@ -827,6 +1112,11 @@ def main(argv=None) -> int:
             command.add_argument('--allow-mock', action='store_true')
         if name == 'lock':
             command.add_argument('--approved-by', required=True)
+        if name == 'clear-retry-intent':
+            command.add_argument('--source', type=Path, required=True)
+            command.add_argument('--archive', type=Path, required=True)
+            command.add_argument('--cleared-by', required=True)
+            command.add_argument('--reason', required=True)
     args = parser.parse_args(argv)
     directory = args.design_dir.resolve()
     try:
@@ -844,6 +1134,8 @@ def main(argv=None) -> int:
             lock(directory, args.approved_by, args.allow_mock)
         elif args.command == 'derive-prereg':
             derive_prereg(directory)
+        elif args.command == 'clear-retry-intent':
+            clear_retry_intent(directory, args.source.absolute(), args.archive.absolute(), args.cleared_by, args.reason)
         else:
             verify_lock(directory)
         print(json.dumps({'ok': True, 'command': args.command}))

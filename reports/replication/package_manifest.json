@@ -30,9 +30,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 11908,
+      "bytes": 12752,
       "path": "contracts/CHANGELOG.md",
-      "sha256": "671ad62f9082db180ecf18010704f5d4ead02c20476226fa8e82d4394e9b5f56",
+      "sha256": "3c6825e7f2ccae595a2c78f4ae8071d87480546b434b98efdcec3c06fd0a8c57",
       "verification_bar": "byte_identity"
     },
     {
@@ -540,9 +540,15 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 1570,
+      "bytes": 1629,
+      "path": "contracts/schemas/design_dispositions_v1.json",
+      "sha256": "3e1b7fd026706a6e292465ba25b60099b943eb4f18afb9a645bd6e847b38fca5",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 1764,
       "path": "contracts/schemas/design_lock_v1.json",
-      "sha256": "aaef990608a00f2fabb5b458c400b24fcf18a544d5153f840fd72dbc33bb1142",
+      "sha256": "07db4c6f858d4d57d8b3b9d40dc4311d24028389bc339df08b3611f7e1a766b8",
       "verification_bar": "byte_identity"
     },
     {
@@ -1218,9 +1224,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 22269,
+      "bytes": 28291,
       "path": "docs/design_stage.md",
-      "sha256": "63c4c57da8ec237d08a4605f61df067b4dd62a5bc6f07688ab78e68771b44a5b",
+      "sha256": "6475778384149532726cf9dcc9b621fbeae2081e1ae455603a80e61a7ae05900",
       "verification_bar": "byte_identity"
     },
     {
@@ -2264,9 +2270,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 44916,
+      "bytes": 60970,
       "path": "scripts/design_stage.py",
-      "sha256": "4fd40da300a9a8abddab15c69815af202efff1feeb77cce3f72d5bcdc5da2e54",
+      "sha256": "3100519e706966feea36980ff7a7cb9c9a1f3b6eb9b6a47bec1a7b31bc042666",
       "verification_bar": "byte_identity"
     },
     {
@@ -2474,9 +2480,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 56729,
+      "bytes": 56824,
       "path": "scripts/venue_panel.py",
-      "sha256": "91817c442cbd2826ccb638ecc2a4cd83e6d79221f7b9a07504922edfd6e1399f",
+      "sha256": "e3cf2d6c50bc23df35c89ee7cffe050586117e8f97bec430a26a7a28b18e71a2",
       "verification_bar": "byte_identity"
     },
     {

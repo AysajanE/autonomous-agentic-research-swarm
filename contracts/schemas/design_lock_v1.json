@@ -47,6 +47,11 @@
     "live_run": {
       "type": "boolean"
     },
+    "dispositions_sha256": {
+      "description": "Required when dispositions.json exists; also bound in the sha256 inventory.",
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
     "schema_version": {
       "const": "research_swarm.design_lock.v1"
     },

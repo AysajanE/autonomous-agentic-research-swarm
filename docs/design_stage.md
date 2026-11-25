@@ -26,6 +26,7 @@ design/
   ranking.json
   recommendation.json
   decision.md
+  dispositions.json  # required when the chosen memo has any fatal concern
   lock.json
   derived/*.lock.md
 ```
@@ -38,7 +39,8 @@ ids must be unique path-safe names. The brief
 supplies `question` or `topic`, `mode`, `target_venues` (profile basenames),
 `constraints` (`data_access`, `compute`, `time`), and the `must_have` and `must_not`
 text lists. The latter lists may be empty. Candidates must use the brief's mode and
-one of its venues. Substantive compliance with the owner's constraints remains a
+all target the same venue from its list. See the one-venue decision below.
+Substantive compliance with the owner's constraints remains a
 panel and owner judgment; the validator checks their presence and structure.
 
 Use the following sequence, replacing the directory and input names:
@@ -49,15 +51,16 @@ python3.11 scripts/design_stage.py render --design-dir /tmp/design --candidate c
 python3.11 scripts/design_stage.py review --design-dir /tmp/design --plan-template /tmp/panel-template.json
 python3.11 scripts/design_stage.py rank --design-dir /tmp/design
 # The planning agent now writes /tmp/design/recommendation.json.
+# Write dispositions.json for every fatal concern on the chosen memo.
 python3.11 scripts/design_stage.py decide --design-dir /tmp/design
-# Only after the owner approves this exact decision and chosen memo:
+# Only after the owner approves this exact decision, chosen memo and dispositions:
 python3.11 scripts/design_stage.py lock --design-dir /tmp/design --approved-by 'Owner name'
 python3.11 scripts/design_stage.py derive-prereg --design-dir /tmp/design
 python3.11 scripts/design_stage.py check --design-dir /tmp/design
 ```
 
-`validate` and `check` do not write. The script uses the standard library and never
-imports the panel implementation. `review` invokes the existing panel's `run`,
+`validate` and `check` do not write. The script uses the standard library and reuses
+the panel's plan validation, alias defaults and pinned-text checks. `review` invokes the existing panel's `run`,
 `validate` and `summarize` commands, stopping on failure and retaining failed-run
 records. It inherits the template's seats, backends, aliases, timeouts and explicit
 provider allowlists, replacing only the venue, document and output location. A
@@ -81,14 +84,44 @@ and skipped; a failing record is moved before rerunning that candidate. The arch
 is a sibling of `panel/`, named `<candidate>-failed-<UTC timestamp>` (including
 microseconds and a trailing `Z`). An existing failed external staging copy is also
 moved beside its output root. A passing external copy is preserved and requires a
-fresh `--out-dir` for the retry. Each move is appended to `design/journal.md` if that file
-exists; otherwise it is printed to standard output. For example:
+fresh `--out-dir` for the retry. Both move paths must resolve to themselves and any
+existing path must be a directory; these checks precede recording intent.
+The intended move is durably appended to
+`design/retry-moves.jsonl` before renaming, followed by its completion. On the next
+`review`, an incomplete move is finished before seats run, or refused with
+`retry_move_incomplete` if the paths are ambiguous or need the original `--out-dir`.
+It is never silently repeated. The optional `design/journal.md` is checked before
+any rename; completed moves are appended there, or printed when it is absent.
+For example:
 
 ```bash
 python3.11 scripts/design_stage.py review --design-dir /tmp/design --plan-template /tmp/panel-template.json --candidate candidate_name --retry-failed
 ```
 
+If a pending move cannot finish (for example, both paths exist, neither exists, or
+a path is unsafe), the operator can clear that exact intent without moving either
+path. Copy the resolved source and archive paths from `retry_move_incomplete`
+verbatim into `--source` and `--archive`. Replace the quoted placeholders below
+with those paths and your design directory:
+
+```bash
+python3.11 scripts/design_stage.py clear-retry-intent --design-dir '<design directory>' --source '<resolved source from error>' --archive '<resolved archive from error>' --cleared-by 'Operator name' --reason 'Inspected the archive collision; preserve both paths.'
+```
+
+This appends a `cleared` event with the operator's trimmed name and reason to
+`retry-moves.jsonl`; it never edits journal history. Names and reasons must be
+nonblank single lines. A move that can finish is refused with `retry_move_can_finish`;
+repeat `review` with the original `--out-dir` to recover it. After clearing, repair
+the failed record or choose a fresh staging directory before retrying it.
+
 Without the flag, stale, invalid and failed records retain the existing refusal.
+An unreadable or structurally invalid recorded plan is omitted from comparison;
+inspection refuses it with `panel_plan_unreadable` and its path, or
+`--retry-failed` archives and reruns it.
+For an older saved summary missing instruction-version or profile fields, refresh
+only the summary with `python3.11 scripts/venue_panel.py summarize --run-dir <dir>`,
+where `<dir>` is `design/panel/<candidate>/run`. No seat needs rerunning for this
+summary-format refresh. Then repeat `review` or `rank`.
 The rendered document starts with `contracts/design/REVIEW_HEADER.md`, verified
 against its SHA-256 in `contracts/design/manifest.json`. The same manifest pins
 `contracts/design/FORECAST_NOTE.md`, the fixed interpretation sentence included
@@ -194,6 +227,19 @@ annotation is honest. Panel and owner review remain necessary.
 
 ### Decision record: ranking rule
 
+Decision, 2026-11-25: one design round is one venue. Panel results under different
+venue profiles are not comparable. `validate` refuses mixed candidate venues with
+`candidates_target_different_venues`, naming the candidates and venues. `review`
+checks this before any seat runs, including venues in earlier records in the same
+design directory. A brief may list several `target_venues`: prepare a separate
+design directory and round per venue, then let the owner compare the rounds.
+The profile comparison at `rank` remains the final check.
+Before any seat runs, `review` also compares the new template with earlier recorded
+plans on instruction version and hash, venue profile hash, and the same roster
+fields listed below, using sorted provider allowlists and defaulted model aliases.
+Differences use the ranking refusal names and identify the candidates. A changed
+instruction set, profile or roster requires a separate design round.
+
 The original specification ranked candidates by forecast first. On 2026-11-24,
 the owner changed the order after the venue panel was tested against real editorial
 decisions on cases it had not been developed on. In that test, the panel's list of
@@ -276,7 +322,10 @@ Its physical page count depends on the supplied prose and candidate count.
 
 ## Approval, locks and preregistration
 
-The owner approves the specific chosen memo, decision, confirmation reservation and
+### Decision record: owner approval
+
+The owner approves what the owner was shown. The owner approves the specific chosen
+memo, decision, every fatal-concern disposition, confirmation reservation and
 initial preregistration content. This stage does not generate a program graph or
 change the existing supervisor or scientific-contract approval machinery. The
 approver argument records an asserted approval; it is not an authentication system.
@@ -285,7 +334,51 @@ feasibility, diagnostics, comparators and stopping rules; and the chosen design'
 confirmation reservation and derived scientific content.
 
 `lock` verifies ranking provenance and that the decision still matches the current
-recommendation. It records exact-byte SHA-256 hashes of the brief, every candidate,
+recommendation. Every concern that any seat rated fatal on the chosen memo requires
+an entry in `design/dispositions.json`, using `design_dispositions_v1.json`, before
+`decide` renders the decision for approval:
+
+```json
+{
+  "schema_version": "research_swarm.design_dispositions.v1",
+  "chosen_candidate": "candidate_name",
+  "dispositions": [
+    {
+      "seat_id": "editor_a",
+      "concern_id": "C1",
+      "concern_sha256": "<sha256 of the exact UTF-8 claim text in report.json>",
+      "disposition": "addressed_in_memo",
+      "memo_section": "threats"
+    }
+  ]
+}
+```
+
+The other dispositions are `rebutted` with a nonblank `argument`, or `accepted_risk`
+with a nonblank `reason` and `accepted_by`. The hash uses the concern's `claim`
+string exactly, without whitespace normalization. Each seat/id pair needs its own
+entry even when seats repeat a concern or its vendor median is zero. Missing,
+duplicate, stale or unsigned entries refuse with `fatal_concern_without_disposition`.
+`memo_section` must match a top-level key in the chosen JSON memo or a Markdown
+heading in one of its text fields. Seat ids, concern ids, section references and
+signer names must be single lines without control characters or line separators.
+At `lock`, every `accepted_by`, after trimming, must equal the trimmed
+`--approved-by` name: only the person approving the lock can accept its risks.
+The section reference, rebuttal and risk acceptance are assertions for owner
+review, not an automated judgment of scientific adequacy. Editing a memo requires
+another panel review. A chosen memo with no fatal concerns needs no file.
+
+`decide` includes a chosen-memo dispositions section with every fatal concern's
+full claim, seat and concern id, disposition kind, memo section or rebuttal argument,
+and risk reason and signer where supplied. Free text is escaped and indented under
+its label, so multiline arguments and reasons cannot forge decision headings.
+The section also records the exact-byte dispositions-file hash. Any change to
+that file after `decide`, including whitespace, makes `lock` refuse the stale
+decision. Rerun `decide` and obtain approval for the revised decision and dispositions.
+
+The lock records the file's hash in `dispositions_sha256` and in its file inventory
+when present; `check` verifies both the hash and fatal-concern coverage again.
+It records exact-byte SHA-256 hashes of the brief, every candidate,
 every panel file (including raw records), ranking, recommendation and decision,
 along with the chosen id, approver, UTC timestamp and mock/live flags. An existing
 lock is never overwritten by selection commands. Hashes bind content against
@@ -328,8 +421,14 @@ body slots:
   level where the placeholder defines keys, including the outer object. Duplicate
   keys are refused. Everything outside the fence contents remains byte-exact.
 - Phase `lock_a`: only the experiment-specification path and the two SHA-256
-  values. The path must be nonblank and relative, with no `..` component or line
-  break; each hash must be 64 lowercase hexadecimal characters. `pending` hashes
+  values. The path must be nonblank and relative, with no whitespace, backslash,
+  `..` component or leading `~` (including after `./` prefixes), matching the
+  kernel's binding-path checks. After normalization there must be exactly one
+  experiment binding under `contracts/experiments/` ending in `.json` or `.yaml`,
+  and no duplicate binding (including the fixed `contracts/model_spec.md` path);
+  this includes bindings parsed from memo text anywhere in the body.
+  Each hash must be 64 lowercase hexadecimal
+  characters. `pending` hashes
   fail equality. Everything else, including the model-specification path, remains
   byte-exact. Decision, 2026-11-24: the original specification asked the helper to
   accept the untouched derived body in every mode. The owner narrowed that for

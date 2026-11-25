@@ -1315,6 +1315,19 @@ class VenuePanelTest(unittest.TestCase):
             panel.write_json(path, record)
         self.assert_instruction_hash_refused()
 
+    def test_non_object_inputs_is_a_named_refusal(self):
+        self.assertEqual(self.run_plan(), 0)
+        for value in ([], None, 'inputs', 7, True):
+            panel.write_json(self.out / 'inputs.json', value)
+            for command, extra in (('validate', []), ('summarize', []), ('summarize', ['--strict'])):
+                with self.subTest(value=value, command=command, extra=extra):
+                    result = subprocess.run([panel.sys.executable, str(ROOT / 'scripts/venue_panel.py'),
+                                             command, '--run-dir', str(self.out), *extra],
+                                            capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('run inputs: instruction_record_not_object', result.stdout + result.stderr)
+                    self.assertNotIn('Traceback', result.stderr)
+
     def test_failed_seat_instruction_hash_mismatch_is_a_run_refusal(self):
         self.assertEqual(self.run_plan(), 0)
         path = self.out / "editor/meta.json"

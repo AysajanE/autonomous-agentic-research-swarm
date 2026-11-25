@@ -795,6 +795,8 @@ def manifest_drift(inputs: dict) -> dict:
 
 
 def check_instruction_hash(record: dict) -> None:
+    if not isinstance(record, dict):
+        raise ValueError("instruction_record_not_object")
     version = record.get("instructions_version", "v1")
     name = INSTRUCTION_FILES.get(version)
     pins = read_json(VENUES / "manifest.json")["sha256"]
