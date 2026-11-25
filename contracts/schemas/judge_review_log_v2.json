@@ -2,8 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "research_swarm.judge_review_log.v2.schema",
   "type": "object",
-  "required": ["schema_version", "review_id", "generated_at_utc", "reviewer", "task", "checks", "decision"],
+  "required": ["schema_version", "review_id", "generated_at_utc", "reviewer", "task", "checks", "decision", "backend"],
   "properties": {
+    "backend": {"enum": ["live", "mock"]},
+    "contains_mock_science": {"type": "boolean"},
     "schema_version": {"const": "research_swarm.judge_review_log.v2"},
     "review_id": {"type": "string", "minLength": 1},
     "generated_at_utc": {"type": "string", "format": "date-time"},

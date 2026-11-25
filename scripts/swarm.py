@@ -34,6 +34,7 @@ import contextlib
 import dataclasses
 import datetime as dt
 import hashlib
+from functools import wraps
 import io
 import json
 import os
@@ -109,6 +110,7 @@ EXECUTOR_FORBIDDEN_CONTROL_PLANE_PATHS = (
     "reports/status/referee_calibration.json",
     "reports/status/referee_calibration_runs/",
     "reports/status/events/",
+    "reports/status/binding/",
     "reports/status/integrity_audit/",
     "reports/status/recall_audit/",
 )
@@ -241,6 +243,7 @@ class PlannerOutcome:
     returncode: int
     stdout: str
     proposals: list[dict[str, object]]
+    binding: dict[str, object] | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -249,6 +252,7 @@ class RefereeOutcome:
     stdout: str
     referee_family: str
     payload: dict[str, object]
+    binding: dict[str, object] | None = None
 
 
 def _utc_now_iso() -> str:
@@ -300,6 +304,39 @@ def _record_swarm_event(
             file=sys.stderr,
         )
         return None
+
+
+def _science_event_repo(repo: Path) -> Path:
+    raw = os.environ.get("SWARM_EVENT_REPO_ROOT", "").strip()
+    return Path(raw).expanduser().resolve() if raw else repo
+
+
+def _science_run(command):
+    """Validate mixed runs before side effects and scope their provenance marker."""
+    @wraps(command)
+    def run(args: argparse.Namespace):
+        mixed = (
+            getattr(args, "executor_backend", "codex") != "mock"
+            and any(getattr(args, role + "_backend", "mock") == "mock" for role in ("planner", "referee"))
+        )
+        if mixed and not getattr(args, "allow_mock_science", False):
+            raise SystemExit("mock_science_refused:live_executor_requires_live_planner_and_referee:use_--allow-mock-science")
+        with swarm_events.mock_science_scope(bool(getattr(args, "allow_mock_science", False))):
+            return command(args)
+    return run
+
+
+def cmd_accept_binding(args: argparse.Namespace) -> int:
+    if args.restore:
+        if not args.digest or args.pending_digest:
+            raise ValueError("binding_restore_requires_digest_only")
+        binding = swarm_events.restore_binding(_repo_root(), args.role, args.reason, args.accepted_by, args.digest)
+    else:
+        if not args.pending_digest or args.digest:
+            raise ValueError("binding_acceptance_requires_pending_digest")
+        binding = swarm_events.accept_binding(_repo_root(), args.role, args.reason, args.accepted_by, args.pending_digest)
+    print(json.dumps({"role": args.role, "binding": binding}, indent=2, sort_keys=True))
+    return 0
 
 
 def _run(
@@ -656,36 +693,23 @@ def _invoke_planner(
         prompt = _render_planner_prompt(
             mode=research_mode, context={**context, "pass_kind": pass_kind}, repo=repo
         )
-        started = time.perf_counter()
-        planner_env = {**_gate_environment(), **_planner_passthrough_env()}
         try:
-            cp = subprocess.run(
-                argv,
-                cwd=str(repo),
-                capture_output=True,
-                text=True,
-                env=planner_env,
+            response, binding = swarm_events.invoke_claude(
+                repo=_science_event_repo(repo), cwd=repo, role="planner", argv=argv, prompt=prompt,
+                env={**_gate_environment(), **_planner_passthrough_env()},
                 timeout=int(getattr(args, "planner_timeout_seconds", 0) or 900),
-                input=prompt,
+                instruction_sha256s={path.resolve().relative_to(repo.resolve()).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                                    for path in (load_framework_contract(repo).prompt_charters["planner"],
+                                                 repo / "contracts/program_templates" / f"{research_mode}.yaml")},
             )
         except subprocess.TimeoutExpired:
-            return PlannerOutcome(returncode=1, stdout="planner_timeout", proposals=[])
-        wall_clock = round(time.perf_counter() - started, 3)
-        stdout = (cp.stdout or "") + (("\n" + cp.stderr) if cp.stderr else "")
-        if cp.returncode != 0:
-            return PlannerOutcome(
-                returncode=cp.returncode,
-                stdout=f"planner_cli_failed({wall_clock}s):{stdout[-2000:]}",
-                proposals=[],
-            )
-        proposals = _extract_planner_proposals(cp.stdout or "")
+            return PlannerOutcome(1, "planner_timeout", [])
+        except (OSError, ValueError) as exc:
+            return PlannerOutcome(1, str(exc), [])
+        proposals = _extract_planner_proposals(response)
         if proposals is None:
-            return PlannerOutcome(
-                returncode=1,
-                stdout=f"planner_output_unparseable({wall_clock}s):{stdout[-2000:]}",
-                proposals=[],
-            )
-        return PlannerOutcome(returncode=0, stdout=stdout[-4000:], proposals=proposals)
+            return PlannerOutcome(1, "planner_output_unparseable", [], binding)
+        return PlannerOutcome(0, response[-4000:], proposals, binding)
 
     raise ValueError(f"unsupported_planner_backend:{backend}")
 
@@ -716,8 +740,7 @@ def _claude_planner_argv(repo: Path) -> list[str]:
     return [
         executable.strip(),
         "-p",
-        "--model",
-        model.strip(),
+        *swarm_events.claude_model_args(framework, config),
         # --tools RESTRICTS the toolset (read-only); --allowedTools alone only
         # suppresses permission prompts and would leave Write/Bash reachable
         # via project settings (M2 review C1). Defense-in-depth only: the
@@ -729,7 +752,7 @@ def _claude_planner_argv(repo: Path) -> list[str]:
         "--mcp-config",
         EMPTY_MCP_CONFIG,
         "--output-format",
-        "text",
+        "json",
     ]
 
 
@@ -1302,7 +1325,7 @@ def _referee_required_verdicts(
     return required
 
 
-def _render_referee_prompt(repo: Path, context: dict[str, object]) -> str:
+def _render_referee_prompt(repo: Path, context: dict[str, object], referee_family: str = "claude") -> str:
     try:
         load_framework_contract(repo)
         framework = json.loads(_read_text(repo / "contracts/framework.json"))
@@ -1333,6 +1356,7 @@ def _render_referee_prompt(repo: Path, context: dict[str, object]) -> str:
             "CONTEXT:",
             json.dumps(context, indent=2, sort_keys=True, default=str),
             "",
+            f"Return referee_family exactly as {json.dumps(referee_family)}.",
             "Return no edits. End with exactly one fenced JSON object containing:",
             "```json",
             '{"referee_family":"...","verdicts":[{"success_criterion_id":"SC1","verdict":"supported|not_supported|cannot_verify","evidence_pointer":"path:line","note":"..."},{"check_id":"...","verdict":"...","evidence_pointer":"...","note":"..."}],"opened_artifacts":[{"path":"...","quoted_span":"exact contents of the challenged line"}],"overall":"supported|not_supported|cannot_verify"}',
@@ -1382,15 +1406,14 @@ def _claude_referee_argv(repo: Path, referee_family: str = "claude") -> list[str
     return [
         executable.strip(),
         "-p",
-        "--model",
-        model.strip(),
+        *swarm_events.claude_model_args(framework, config),
         "--tools",
         "Read,Glob,Grep",
         "--strict-mcp-config",
         "--mcp-config",
         EMPTY_MCP_CONFIG,
         "--output-format",
-        "text",
+        "json",
     ]
 
 
@@ -1435,7 +1458,7 @@ def _invoke_referee(
     if backend == "claude":
         family = referee_family or "claude"
         try:
-            prompt = _render_referee_prompt(repo, context)
+            prompt = _render_referee_prompt(repo, context, family)
         except ValueError as exc:
             return RefereeOutcome(1, str(exc), family, {})
         argv = _claude_referee_argv(repo, family)
@@ -1446,27 +1469,27 @@ def _invoke_referee(
                 1, f"referee_backend_unavailable:missing_cli:{argv[0] if argv else 'claude'}", family, {}
             )
         try:
-            cp = subprocess.run(
-                argv,
-                cwd=str(repo),
-                capture_output=True,
-                text=True,
-                env={**_gate_environment(), **_planner_passthrough_env()},
-                timeout=timeout_seconds,
-                input=prompt,
+            response, binding = swarm_events.invoke_claude(
+                repo=_science_event_repo(repo), cwd=repo, role="referee", argv=argv, prompt=prompt,
+                env={**_gate_environment(), **_planner_passthrough_env()}, timeout=timeout_seconds,
+                instruction_sha256s={path.resolve().relative_to(repo.resolve()).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                                    for path in (load_framework_contract(repo).prompt_charters["referee"],
+                                                 *sorted((repo / "contracts/rubrics").glob("*.yaml")))},
+                rubric_sha256s={path.relative_to(repo).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                                for path in sorted((repo / "contracts/rubrics").glob("*.yaml"))},
             )
         except subprocess.TimeoutExpired:
             return RefereeOutcome(1, "referee_timeout", family, {})
-        stdout = (cp.stdout or "") + (("\n" + cp.stderr) if cp.stderr else "")
-        if cp.returncode != 0:
-            return RefereeOutcome(cp.returncode, f"referee_cli_failed:{stdout[-2000:]}", family, {})
-        payload = _extract_referee_payload(cp.stdout or "")
+        except (OSError, ValueError) as exc:
+            return RefereeOutcome(1, str(exc), family, {})
+        payload = _extract_referee_payload(response)
         if payload is None:
-            return RefereeOutcome(1, f"referee_output_unparseable:{stdout[-2000:]}", family, {})
+            return RefereeOutcome(1, "referee_output_unparseable", family, {}, binding)
         returned_family = payload.get("referee_family")
         if returned_family != family:
-            return RefereeOutcome(1, f"referee_family_mismatch:{returned_family}!={family}", family, payload)
-        return RefereeOutcome(0, stdout[-4000:], family, payload)
+            return RefereeOutcome(1, f"referee_family_mismatch:{returned_family}!={family}", family, payload, binding)
+        return RefereeOutcome(0, response[-4000:], family, payload, binding)
+
     raise ValueError(f"unsupported_referee_backend:{backend}")
 
 
@@ -2867,6 +2890,8 @@ def _require_git_push_access(*, cwd: Path, remote: str, reason: str, timeout_sec
         raise SystemExit(f"preflight_failed:{reason}:missing_remote:{remote}")
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
+    if swarm_events.contains_mock_science():
+        env[swarm_events.MOCK_SCIENCE_ENV] = "1"
     cp = _run(
         ["git", "push", "--dry-run", remote, "HEAD"],
         cwd=cwd,
@@ -2919,6 +2944,8 @@ def _git_push(*, cwd: Path, remote: str, ref: str, set_upstream: bool, strict: b
     env = dict(os.environ)
     if strict:
         env["GIT_TERMINAL_PROMPT"] = "0"
+    if swarm_events.contains_mock_science():
+        env[swarm_events.MOCK_SCIENCE_ENV] = "1"
     cmd = ["git", "push"]
     if set_upstream:
         cmd.append("-u")
@@ -3127,19 +3154,6 @@ def _git_untracked_files(cwd: Path) -> list[str]:
     return [line.strip() for line in (cp.stdout or "").splitlines() if line.strip()]
 
 
-def _runtime_event_paths(repo: Path) -> set[str]:
-    paths = {swarm_events.EVENT_JOURNAL_PATH.as_posix()}
-    sink = swarm_events.escalation_sink_config(repo)
-    if sink.get("type") != "file":
-        return paths
-    try:
-        target = (repo / str(sink["target"])).resolve().relative_to(repo.resolve())
-    except (KeyError, ValueError):
-        return paths
-    paths.add(target.as_posix())
-    return paths
-
-
 def _executor_control_plane_snapshot(repo: Path) -> dict[str, bytes]:
     """Capture task-visible control-plane bytes immediately around execution."""
     snapshot: dict[str, bytes] = {}
@@ -3196,12 +3210,14 @@ def _executor_control_plane_changes(
 ) -> list[str]:
     after = _executor_control_plane_snapshot(repo)
     changed: list[str] = []
-    event_paths = _runtime_event_paths(repo)
     for path in sorted(set(before) | set(after)):
         if before.get(path) == after.get(path):
             continue
         if (
-            path in event_paths
+            swarm_events.is_kernel_runtime_path(repo, path)
+            # Only heartbeat journal appends are permitted during execution;
+            # binding files remain protected even in the primary checkout.
+            and not _path_matches_prefix(path, swarm_events.BINDING_DIRECTORY.as_posix() + "/")
             and path in after
             and _kernel_heartbeat_only_journal_append(
                 before.get(path, b""),
@@ -3243,7 +3259,12 @@ def _git_unstage_path(cwd: Path, path: str) -> None:
 def _collect_changed_paths_with_sources(*, repo: Path, base_ref: str | None) -> tuple[dict[str, set[str]], list[dict[str, str]]]:
     path_sources: dict[str, set[str]] = {}
     ops: list[dict[str, str]] = []
-    runtime_event_paths = _runtime_event_paths(repo)
+
+    def journal_path(path: str) -> bool:
+        # This is an ownership check, not primary-checkout cleanliness. Never
+        # hide a task branch's binding files, committed or uncommitted.
+        return (swarm_events.is_kernel_runtime_path(repo, path)
+                and not _path_matches_prefix(path, swarm_events.BINDING_DIRECTORY.as_posix() + "/"))
 
     def add_entries(source: str, entries: list[dict[str, str]]) -> None:
         for entry in entries:
@@ -3251,7 +3272,7 @@ def _collect_changed_paths_with_sources(*, repo: Path, base_ref: str | None) -> 
             record["source"] = source
             ops.append(record)
             for candidate in (entry.get("path", ""), entry.get("old_path", "")):
-                if not candidate or candidate in runtime_event_paths:
+                if not candidate or journal_path(candidate):
                     continue
                 path_sources.setdefault(candidate, set()).add(source)
 
@@ -3260,7 +3281,7 @@ def _collect_changed_paths_with_sources(*, repo: Path, base_ref: str | None) -> 
     add_entries("staged", _git_diff_name_status_entries(repo, ["--cached"]))
     add_entries("unstaged", _git_diff_name_status_entries(repo, []))
     for path in _git_untracked_files(repo):
-        if path in runtime_event_paths:
+        if journal_path(path):
             continue
         path_sources.setdefault(path, set()).add("untracked")
         ops.append(
@@ -3309,6 +3330,8 @@ def _path_is_allowed(
         return False, "referee_calibration_runs_kernel_only"
     if norm.startswith("reports/status/events/"):
         return False, "events_kernel_only"
+    if _path_matches_prefix(norm, swarm_events.BINDING_DIRECTORY.as_posix() + "/"):
+        return False, "binding_kernel_only"
 
     if norm == task_file_path:
         return True, None
@@ -3722,6 +3745,8 @@ def _is_valid_review_log(path: Path, task_id: str, scientific_review_role: str) 
         return False
     if data.get("schema_version") != JUDGE_REVIEW_LOG_SCHEMA_VERSION:
         return False
+    if data.get("backend") not in {"live", "mock"}:
+        return False
     reviewer = data.get("reviewer")
     task = data.get("task")
     decision = data.get("decision")
@@ -3798,6 +3823,8 @@ def _network_deny_wrapper() -> tuple[str, ...] | None:
 def _gate_environment() -> dict[str, str]:
     env = {key: os.environ[key] for key in GATE_ENV_ALLOWLIST if key in os.environ}
     env["GIT_TERMINAL_PROMPT"] = "0"
+    if swarm_events.contains_mock_science():
+        env[swarm_events.MOCK_SCIENCE_ENV] = "1"
     return env
 
 
@@ -4453,11 +4480,17 @@ def cmd_status(args: argparse.Namespace) -> int:
             "last_event_timestamp": events[-1].get("ts_utc") if events else None,
         },
         "spend": _run_manifest_spend(contract.run_manifest_dir),
+        "pending_bindings": swarm_events.pending_bindings(repo),
+        "missing_bindings": swarm_events.missing_bindings(repo),
     }
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
         print(_render_status_text(payload))
+        for role, pending in payload["pending_bindings"].items():
+            print(f"pending_binding role={role} digest={pending['digest']}")
+        for role, missing in payload["missing_bindings"].items():
+            print(f"missing_binding role={role} digest={missing['digest']} binding={json.dumps(missing['binding'], sort_keys=True)}")
     return 0
 
 
@@ -4860,6 +4893,8 @@ def cmd_referee_task(args: argparse.Namespace) -> int:
     report_relpath = report_path.relative_to(output_repo).as_posix()
     report: dict[str, object] = {
         "schema_version": REFEREE_REPORT_SCHEMA_VERSION,
+        "backend": "mock" if args.referee_backend == "mock" else "live",
+        "contains_mock_science": swarm_events.contains_mock_science() or args.referee_backend == "mock",
         "generated_at_utc": _utc_now_iso(),
         "task_id": task.task_id,
         "actor": "Referee",
@@ -4883,6 +4918,8 @@ def cmd_referee_task(args: argparse.Namespace) -> int:
         "calibrated": _referee_family_calibrated(output_repo, outcome.referee_family),
         "invocation_journaled": isinstance(invocation_event, dict),
     }
+    if outcome.binding is not None:
+        report["binding"] = outcome.binding
     _write_json(report_path, report)
 
     if validation_failures:
@@ -5246,7 +5283,14 @@ def _referee_review_failures(
         return ["referee_required_missing"]
     failures: list[str] = []
     authoring_families: set[str] = set()
+    manifest = json.loads(run_manifest_path.read_text()) if run_manifest_path is not None and run_manifest_path.is_file() else {}
+    executor = manifest.get("executor", {})
+    live_run = executor.get("tool") != "mock" and manifest.get("contains_mock_science") is not True
     for family, (_, report) in sorted(votes.items()):
+        if report.get("backend") not in {"live", "mock"}:
+            failures.append(f"referee_backend_kind_invalid:{family}")
+        if live_run and (report.get("backend") == "mock" or report.get("contains_mock_science") is True):
+            failures.append(f"referee_mock_report_for_live_run:{family}")
         if not _referee_family_calibrated(evidence_repo, family):
             failures.append(f"referee_panel_uncalibrated:{family}")
         if report.get("valid") is not True:
@@ -6404,6 +6448,7 @@ def _supervisor_run_namespace(args: argparse.Namespace, task_id: str, repair_con
         create_pr=False,
         final_state="ready_for_review",
         supervisor_managed=True,
+        contains_mock_science=swarm_events.contains_mock_science(),
     )
 
 
@@ -6457,6 +6502,7 @@ def _usage_records(repo: Path) -> tuple[float | None, int]:
     return (sum(values), len(values)) if values else (None, 0)
 
 
+@_science_run
 def cmd_tick(args: argparse.Namespace) -> int:
     repo = _repo_root()
     contract = load_framework_contract(repo)
@@ -6503,6 +6549,7 @@ def cmd_tick(args: argparse.Namespace) -> int:
         "selected": [task.task_id for task in selected],
         "skipped": plan_skipped,
         "dry_run": bool(args.dry_run),
+        "contains_mock_science": swarm_events.contains_mock_science(),
     }
 
     if args.dry_run or not selected:
@@ -6637,6 +6684,8 @@ def cmd_tick(args: argparse.Namespace) -> int:
         ]
         if args.unattended:
             command.append("--unattended")
+        if swarm_events.contains_mock_science():
+            command.append("--contains-mock-science")
         if args.codex_model:
             command.extend(["--codex-model", args.codex_model])
         if args.max_worker_seconds:
@@ -7851,7 +7900,10 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             )
             and not _kernel_namespaced_run_path(task_id, path)
         )
-        if protected and branch_task.role != "Operator":
+        if protected and (branch_task.role != "Operator" or any(
+            _path_matches_prefix(path, swarm_events.BINDING_DIRECTORY.as_posix() + "/")
+            for path in protected
+        )):
             _record_swarm_event(
                 repo,
                 {
@@ -7882,12 +7934,11 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
         status_cp = _run(
             ["git", "status", "--porcelain", "-uall"], cwd=repo, capture=True, check=True
         )
-        event_paths = _runtime_event_paths(repo)
         dirty = [
             line
             for line in (status_cp.stdout or "").splitlines()
             if line.strip()
-            and line[3:].strip() not in event_paths
+            and not swarm_events.is_kernel_runtime_path(repo, line[3:].strip())
             # machine-local attestations are operator state, never merge content
             and not line[3:].strip().startswith(".swarm/")
         ]
@@ -8408,18 +8459,19 @@ def _step_sweep(args: argparse.Namespace) -> dict[str, object]:
 
 def _worktree_dirty_paths(worktree: Path) -> list[str]:
     cp = _run(
-        ["git", "status", "--porcelain"],
+        ["git", "status", "--porcelain", "-uall"],
         cwd=worktree,
         capture=True,
         check=True,
     )
-    ignored = _runtime_event_paths(worktree)
+    primary = worktree.resolve() == swarm_events.primary_checkout(worktree)
     dirty: list[str] = []
     for line in (cp.stdout or "").splitlines():
         path = line[3:].strip()
         if " -> " in path:
             path = path.split(" -> ", 1)[1]
-        if path in ignored:
+        if (swarm_events.is_kernel_runtime_path(worktree, path)
+                and (primary or not _path_matches_prefix(path, swarm_events.BINDING_DIRECTORY.as_posix() + "/"))):
             continue
         dirty.append(line)
     return dirty
@@ -8952,6 +9004,7 @@ def _step_account(args: argparse.Namespace) -> dict[str, object]:
 def _supervise_cycle(args: argparse.Namespace) -> dict[str, object]:
     repo = _repo_root()
     summary: dict[str, object] = {
+        "contains_mock_science": swarm_events.contains_mock_science(),
         "cycle_started_at_utc": _utc_now_iso(),
         "actor_session": _ACTOR_SESSION_ID,
     }
@@ -8992,6 +9045,7 @@ def _supervise_cycle(args: argparse.Namespace) -> dict[str, object]:
     run_step("ESCALATE", _step_escalate, args)
     run_step("ACCOUNT", _step_account, args)
     summary["cycle_finished_at_utc"] = _utc_now_iso()
+    _record_swarm_event(repo, {"event": "supervisor_cycle_completed", "summary": summary})
     return summary
 
 
@@ -9018,6 +9072,7 @@ def _attempt_supervise_iteration(
     return 0, 0
 
 
+@_science_run
 def cmd_supervise(args: argparse.Namespace) -> int:
     repo = _repo_root()
     if args.runner != "local":
@@ -9115,6 +9170,7 @@ def _attempt_loop_iteration(
     return 0, 0
 
 
+@_science_run
 def cmd_loop(args: argparse.Namespace) -> int:
     repo = _repo_root()
 
@@ -9154,6 +9210,7 @@ def cmd_loop(args: argparse.Namespace) -> int:
             return 0
 
 
+@_science_run
 def cmd_tmux_start(args: argparse.Namespace) -> int:
     repo = _repo_root()
 
@@ -9198,6 +9255,11 @@ def cmd_tmux_start(args: argparse.Namespace) -> int:
         "--final-state",
         args.final_state,
     ]
+    command.extend(["--executor-backend", args.executor_backend,
+                    "--planner-backend", args.planner_backend,
+                    "--referee-backend", args.referee_backend])
+    if args.allow_mock_science:
+        command.append("--allow-mock-science")
     if args.worktree_parent:
         command.extend(["--worktree-parent", args.worktree_parent])
     if args.unattended:
@@ -9333,6 +9395,15 @@ def _renew_runtime_claim(
     }
 
 
+def _run_task_provenance(command):
+    @wraps(command)
+    def run(args):
+        with swarm_events.mock_science_scope(bool(getattr(args, "contains_mock_science", False))):
+            return command(args)
+    return run
+
+
+@_run_task_provenance
 def cmd_run_task(args: argparse.Namespace) -> int:
     repo = _repo_root()
     contract = load_framework_contract(repo)
@@ -9738,6 +9809,7 @@ def cmd_run_task(args: argparse.Namespace) -> int:
 
     run_manifest = {
         "schema_version": SWARM_RUN_MANIFEST_SCHEMA_VERSION,
+        "contains_mock_science": bool(getattr(args, "contains_mock_science", False)) or swarm_events.contains_mock_science(),
         "run_id": run_id,
         "generated_at_utc": _utc_now_iso(),
         "provenance_class": "manual_operator" if args.skip_executor else "executor_run",
@@ -10135,6 +10207,12 @@ def cmd_judge_task(args: argparse.Namespace) -> int:
     )
     review_log = {
         "schema_version": JUDGE_REVIEW_LOG_SCHEMA_VERSION,
+        "backend": "mock" if (swarm_events.contains_mock_science()
+                               or selected_manifest_data.get("contains_mock_science") is True
+                               or selected_manifest_data.get("executor", {}).get("tool") == "mock") else "live",
+        "contains_mock_science": (swarm_events.contains_mock_science()
+                                  or selected_manifest_data.get("contains_mock_science") is True
+                                  or selected_manifest_data.get("executor", {}).get("tool") == "mock"),
         "review_id": f"{task.task_id}_{_utc_timestamp_compact()}",
         "generated_at_utc": _utc_now_iso(),
         "reviewed_branch_sha": reviewed_branch_sha,
@@ -10348,6 +10426,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     lock_prereg.set_defaults(func=cmd_lock_prereg)
 
+    accept_binding = subparsers.add_parser("accept-binding", help="Accept a pending live role binding change")
+    accept_binding.add_argument("--role", required=True, choices=swarm_events.BINDING_ROLES)
+    accept_binding.add_argument("--pending-digest")
+    accept_binding.add_argument("--restore", action="store_true", help="Restore a missing record from a successful journaled invocation")
+    accept_binding.add_argument("--digest", help="Digest of the journaled binding shown by status")
+    accept_binding.add_argument("--reason", required=True)
+    accept_binding.add_argument("--accepted-by", required=True)
+    accept_binding.set_defaults(func=cmd_accept_binding)
+
     tick = subparsers.add_parser("tick", help="Start ready tasks")
     tick.add_argument("--planner", choices=["heuristic"], default="heuristic")
     tick.add_argument("--runner", choices=["tmux", "local"], default="tmux")
@@ -10365,7 +10452,10 @@ def build_parser() -> argparse.ArgumentParser:
     tick.add_argument("--create-pr", action="store_true")
     tick.add_argument("--final-state", choices=["integration_ready", "ready_for_review"], default="ready_for_review")
     tick.add_argument("--dry-run", action="store_true")
+    tick.add_argument("--allow-mock-science", action="store_true")
     tick.set_defaults(func=cmd_tick)
+    tick.add_argument("--planner-backend", choices=["mock", "claude"], default="mock")
+    tick.add_argument("--referee-backend", choices=["mock", "claude"], default="mock")
 
     supervise = subparsers.add_parser(
         "supervise",
@@ -10391,6 +10481,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     supervise.add_argument("--unattended", action="store_true")
     supervise.add_argument("--max-worker-seconds", type=int, default=0)
+    supervise.add_argument("--allow-mock-science", action="store_true")
     supervise.set_defaults(func=cmd_supervise)
 
     loop = subparsers.add_parser("loop", help="Run tick repeatedly")
@@ -10402,6 +10493,9 @@ def build_parser() -> argparse.ArgumentParser:
     loop.add_argument("--worktree-parent", default=None)
     loop.add_argument("--remote", default="origin")
     loop.add_argument("--base-branch", default="main")
+    loop.add_argument("--executor-backend", choices=["codex", "mock"], default="codex")
+    loop.add_argument("--planner-backend", choices=["mock", "claude"], default="mock")
+    loop.add_argument("--referee-backend", choices=["mock", "claude"], default="mock")
     loop.add_argument("--codex-model", default=None)
     loop.add_argument("--codex-sandbox", choices=["read-only", "workspace-write", "danger-full-access"], default="workspace-write")
     loop.add_argument("--i-accept-full-access", action="store_true", dest="i_accept_full_access")
@@ -10410,6 +10504,7 @@ def build_parser() -> argparse.ArgumentParser:
     loop.add_argument("--create-pr", action="store_true")
     loop.add_argument("--final-state", choices=["integration_ready", "ready_for_review"], default="ready_for_review")
     loop.add_argument("--dry-run", action="store_true")
+    loop.add_argument("--allow-mock-science", action="store_true")
     loop.set_defaults(func=cmd_loop)
 
     tmux_start = subparsers.add_parser("tmux-start", help="Create a tmux session and launch the supervisor loop")
@@ -10421,6 +10516,9 @@ def build_parser() -> argparse.ArgumentParser:
     tmux_start.add_argument("--worktree-parent", default=None)
     tmux_start.add_argument("--remote", default="origin")
     tmux_start.add_argument("--base-branch", default="main")
+    tmux_start.add_argument("--executor-backend", choices=["codex", "mock"], default="codex")
+    tmux_start.add_argument("--planner-backend", choices=["mock", "claude"], default="mock")
+    tmux_start.add_argument("--referee-backend", choices=["mock", "claude"], default="mock")
     tmux_start.add_argument("--codex-model", default=None)
     tmux_start.add_argument("--codex-sandbox", choices=["read-only", "workspace-write", "danger-full-access"], default="workspace-write")
     tmux_start.add_argument("--i-accept-full-access", action="store_true", dest="i_accept_full_access")
@@ -10428,10 +10526,12 @@ def build_parser() -> argparse.ArgumentParser:
     tmux_start.add_argument("--max-worker-seconds", type=int, default=0)
     tmux_start.add_argument("--create-pr", action="store_true")
     tmux_start.add_argument("--final-state", choices=["integration_ready", "ready_for_review"], default="ready_for_review")
+    tmux_start.add_argument("--allow-mock-science", action="store_true")
     tmux_start.set_defaults(func=cmd_tmux_start)
 
     run_task = subparsers.add_parser("run-task", help="Execute one Worker/Operator task in the current worktree")
     run_task.add_argument("--task-id", required=True)
+    run_task.add_argument("--contains-mock-science", action="store_true", help=argparse.SUPPRESS)
     run_task.add_argument("--remote", default="origin")
     run_task.add_argument("--base-branch", default="main")
     run_task.add_argument("--executor-backend", choices=["codex", "mock"], default="codex")

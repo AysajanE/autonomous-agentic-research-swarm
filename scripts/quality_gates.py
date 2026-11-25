@@ -48,7 +48,7 @@ from swarm_taskfile import parse_task_frontmatter as _parse_task_frontmatter
 from sweep_tasks import plan_sweep as _plan_sweep
 from falsify_claims import evaluate_falsification_spec
 from sweep_harness import enumerate_cells
-from swarm_events import ESCALATION_CLASSES
+from swarm_events import ESCALATION_CLASSES, model_config_failures
 from swarm_events import read_events as _read_swarm_events
 from calibrate_referee import calibration_report_failures
 import literature
@@ -2078,6 +2078,13 @@ def gate_framework_contract() -> GateResult:
         if not isinstance(path, str) or not Path(path).is_file():
             failures.append(f"missing_prompt_charter:{role}:{path}")
     executors = raw_framework.get("executors", {})
+    for role, value in executors.items() if isinstance(executors, dict) else []:
+        configs = value if isinstance(value, list) else [value]
+        for index, config in enumerate(configs):
+            if isinstance(config, dict):
+                failures.extend(f"executors:{role}:{index}:{failure}" for failure in model_config_failures(raw_framework, config))
+    if "reports/status/binding/" not in contract.operator_owned_shared_surfaces:
+        failures.append("binding_surface_not_operator_owned")
     panel = executors.get("referee_panel", []) if isinstance(executors, dict) else []
     for index, member in enumerate(panel if isinstance(panel, list) else []):
         if isinstance(member, dict) and member.get("prompt_path") != charters.get("referee"):
@@ -2911,8 +2918,7 @@ def gate_referee_rubrics() -> GateResult:
                 failures.append(f"contracts/framework.json:referee_panel_{index}:profile_not_read_only")
             if not isinstance(item.get("model"), str) or not item["model"].strip():
                 failures.append(f"contracts/framework.json:referee_panel_{index}:model_invalid")
-            if not isinstance(item.get("cli_version"), str) or not item["cli_version"].strip():
-                failures.append(f"contracts/framework.json:referee_panel_{index}:cli_version_invalid")
+            failures.extend(f"contracts/framework.json:referee_panel_{index}:{failure}" for failure in model_config_failures(framework, item))
             prompt_path = item.get("prompt_path")
             if not isinstance(prompt_path, str) or not Path(prompt_path).is_file():
                 failures.append(f"contracts/framework.json:referee_panel_{index}:prompt_path_invalid")
@@ -3161,7 +3167,7 @@ def gate_referee_report_validity() -> GateResult:
         required_fields = {
             "schema_version", "task_id", "actor", "session_id", "referee_family",
             "rubric_version", "run_manifest_sha256", "verdicts", "opened_artifacts",
-            "overall",
+            "overall", "backend",
         }
         missing = sorted(required_fields - set(report))
         if missing:
@@ -3177,6 +3183,8 @@ def gate_referee_report_validity() -> GateResult:
             failures.append(f"{prefix}:referee_report_unjournaled")
         if report.get("valid") is not True:
             failures.append(f"{prefix}:report_marked_invalid")
+        if report.get("backend") not in {"live", "mock"}:
+            failures.append(f"{prefix}:referee_backend_kind_invalid")
         family = report.get("referee_family")
         authoring = report.get("authoring_family")
         if not isinstance(family, str) or not family.strip():
@@ -3196,6 +3204,9 @@ def gate_referee_report_validity() -> GateResult:
                 failures.append(f"{prefix}:run_manifest_unreadable:{manifest_rel}")
             else:
                 executor = manifest.get("executor") if isinstance(manifest.get("executor"), dict) else {}
+                if (executor.get("tool") != "mock" and manifest.get("contains_mock_science") is not True
+                        and (report.get("backend") == "mock" or report.get("contains_mock_science") is True)):
+                    failures.append(f"{prefix}:referee_mock_report_for_live_run")
                 derived_author = _referee_family(executor.get("tool"))
                 if derived_author != authoring:
                     failures.append(f"{prefix}:authoring_family_mismatch:{authoring}!={derived_author}")
@@ -3442,6 +3453,12 @@ def gate_referee_release_evidence() -> GateResult:
         valid_calibrated_non_authoring: set[str] = set()
         for family, (path, report) in sorted(non_authoring.items()):
             report_valid = report.get("valid") is True and _referee_report_journaled(report)
+            if report.get("backend") not in {"live", "mock"}:
+                report_valid = False
+            if (executor.get("tool") != "mock" and manifest.get("contains_mock_science") is not True
+                    and (report.get("backend") == "mock" or report.get("contains_mock_science") is True)):
+                report_valid = False
+                failures.append(f"{task.task_id}:referee_mock_report_for_live_run:{family}")
             if not report_valid:
                 failures.append(f"{task.task_id}:referee_release_report_invalid:{family}")
             calibration_failures = (

@@ -1,6 +1,6 @@
 {
   "schema_version": "research_swarm.pack.v1",
-  "kernel_requires": ">=1.0.0,<2.0.0",
+  "kernel_requires": ">=2.0.0,<3.0.0",
   "scaffold": false,
   "project": {
     "mode": "empirical",

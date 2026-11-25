@@ -1,6 +1,6 @@
 {
   "schema_version": "research_swarm.kernel_interface.v1",
-  "kernel_version": "1.2.0",
+  "kernel_version": "2.0.0",
   "task_schema_version": "research_swarm.task.v2",
   "manifest_schema_versions": {
     "claims": "research_swarm.claims.v1",
@@ -17,7 +17,7 @@
     "run": "research_swarm.runtime_run_manifest.v2"
   },
   "gate_registration_api_version": "1.0.0",
-  "executor_config_version": "1.0.0",
+  "executor_config_version": "2.0.0",
   "reserved_claim_ref_namespaces": [
     "refs/swarm/claims/<program>/T###"
   ],

@@ -87,6 +87,7 @@ def _planner_args(*, backend: str = "mock", no_push: bool = True) -> argparse.Na
 
 def _tick_args() -> argparse.Namespace:
     return argparse.Namespace(
+        allow_mock_science=True,
         planner="heuristic",
         runner="local",
         tmux_session="swarm",

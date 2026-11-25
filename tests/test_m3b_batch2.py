@@ -229,6 +229,8 @@ class IntegrityAuditTest(unittest.TestCase):
             root,
             "contracts/framework.json",
             {
+                "model_families": {"claude": ["fixture-auditor"]},
+                "effort_levels": ["xhigh"],
                 "executors": {
                     "integrity_audit": {
                         "backend": "claude",

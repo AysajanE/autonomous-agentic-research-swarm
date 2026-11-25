@@ -90,19 +90,23 @@ def _evaluated_binding(
     backend = transcript.get("backend", "mock")
     family = transcript.get("family", "mock")
     model = transcript.get("model", "mock-referee-v1")
-    cli_version = transcript.get("cli_version", "mock-1")
+    cli_version = transcript.get("cli_version")
     profile = transcript.get("profile", "read-only")
     prompt_path = transcript.get("prompt_path", REFEREE_PROMPT_PATH)
     for field, value in (
         ("backend", backend),
         ("family", family),
         ("model", model),
-        ("cli_version", cli_version),
         ("profile", profile),
         ("prompt_path", prompt_path),
     ):
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"calibration_binding_{field}_invalid")
+    resolved = transcript.get("resolved_models")
+    if resolved is None and isinstance(transcript.get("binding"), dict):
+        resolved = transcript["binding"].get("resolved_models")
+    if resolved is not None and (not isinstance(resolved, list) or not all(isinstance(value, str) and value for value in resolved)):
+        raise ValueError("calibration_binding_resolved_models_invalid")
     prompt = (repo / str(prompt_path)).resolve()
     try:
         prompt.relative_to(repo.resolve())
@@ -111,10 +115,11 @@ def _evaluated_binding(
     if not prompt.is_file():
         raise ValueError(f"calibration_prompt_missing:{prompt_path}")
     return {
+        **({"resolved_models": resolved} if resolved is not None else {}),
         "backend": str(backend),
         "family": str(family),
         "model": str(model),
-        "cli_version": str(cli_version),
+        "cli_version": cli_version,
         "profile": str(profile),
         "prompt_path": str(prompt_path),
         "prompt_sha256": _sha256(prompt),
@@ -795,7 +800,6 @@ def calibration_report_failures(
         "backend": member.get("backend"),
         "family": member.get("family", member.get("backend")),
         "model": member.get("model"),
-        "cli_version": member.get("cli_version"),
         "profile": member.get("profile"),
         "prompt_path": member.get("prompt_path", REFEREE_PROMPT_PATH),
     }

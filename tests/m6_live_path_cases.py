@@ -38,8 +38,9 @@ class PlannerPassCases:
                 template = root / relative_template
                 template.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPO_ROOT / relative_template, template)
-                completed = subprocess.CompletedProcess(["claude"], 0, '```json\n{"proposals": []}\n```', "")
+                completed = subprocess.CompletedProcess(["claude"], 0, json.dumps({"result": '```json\n{"proposals": []}\n```', "modelUsage": {"fixture-resolved": {}}}), "")
                 with (
+                    mock.patch.dict(swarm.swarm_events._CLI_VERSIONS, {"claude": "fixture-cli"}),
                     mock.patch.object(swarm, "_which_or_none", return_value="claude"),
                     mock.patch.object(swarm.subprocess, "run", return_value=completed) as run,
                 ):

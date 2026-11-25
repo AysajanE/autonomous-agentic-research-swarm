@@ -38,7 +38,8 @@ swarm-plan:
 .PHONY: swarm-tick
 
 swarm-tick:
-	$(PYTHON) scripts/swarm.py tick
+	# Mock demonstration run.
+	$(PYTHON) scripts/swarm.py tick --executor-backend mock --allow-mock-science
 
 .PHONY: sweep
 

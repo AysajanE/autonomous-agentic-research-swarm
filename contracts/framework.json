@@ -1,5 +1,5 @@
 {
-  "framework_version": "v4",
+  "framework_version": "v5",
   "features": {
     "registry": true,
     "etl": true,
@@ -214,7 +214,8 @@
     "reports/status/referee_calibration_runs/",
     "reports/status/events/",
     "reports/status/integrity_audit/",
-    "reports/status/recall_audit/"
+    "reports/status/recall_audit/",
+    "reports/status/binding/"
   ],
   "referee_panel": {
     "required_non_authoring_families": 2,
@@ -240,32 +241,52 @@
       "backend": "claude",
       "family": "claude",
       "command": "claude",
-      "model": "claude-opus-4-8",
+      "model": "opus",
       "profile": "scratch-worktree",
       "network": "off",
       "prompt_path": "contracts/prompts/integrity_auditor.md",
       "commit_push_allowed": false,
-      "output_prefix": "reports/status/integrity_audit/"
+      "output_prefix": "reports/status/integrity_audit/",
+      "effort": "xhigh"
     },
     "planner": {
       "backend": "claude",
       "command": "claude",
-      "model": "claude-opus-4-8",
+      "model": "fable",
       "profile": "read-only+backlog-write",
-      "note": "top-tier Claude planner per plan \u00a74.3; read-only toolset enforced at CLI, writes kernel-bounded"
+      "note": "top-tier Claude planner per plan \u00a74.3; read-only toolset enforced at CLI, writes kernel-bounded",
+      "effort": "xhigh"
     },
     "referee_panel": [
       {
         "backend": "claude",
         "family": "claude",
         "command": "claude",
-        "model": "claude-opus-4-8",
-        "cli_version": "2.1.206 (Claude Code)",
+        "model": "fable",
         "profile": "read-only",
         "prompt_path": "contracts/prompts/referee.md",
-        "tools": ["Read", "Glob", "Grep"],
-        "note": "task-level non-authoring-family referee; manuscript release additionally requires a separately configured third family"
+        "tools": [
+          "Read",
+          "Glob",
+          "Grep"
+        ],
+        "note": "task-level non-authoring-family referee; manuscript release additionally requires a separately configured third family",
+        "effort": "xhigh"
       }
     ]
-  }
+  },
+  "model_families": {
+    "claude": [
+      "fable",
+      "opus",
+      "sonnet"
+    ]
+  },
+  "effort_levels": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ]
 }

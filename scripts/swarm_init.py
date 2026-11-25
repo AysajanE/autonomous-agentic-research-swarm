@@ -32,6 +32,8 @@ def _copy_kernel_contract(root: Path, relpath: str) -> None:
 
 def _scaffold_pack(mode: str) -> dict[str, object]:
     base = json.loads((KERNEL_ROOT / "contracts" / "pack.json").read_text(encoding="utf-8"))
+    major = json.loads((KERNEL_ROOT / "contracts/kernel_interface.json").read_text())["kernel_version"].split(".")[0]
+    base["kernel_requires"] = f">={major}.0.0,<{int(major) + 1}.0.0"
     base["scaffold"] = True
     base["project"] = {
         "package_name": f"new-{mode}-research-pack",
@@ -183,6 +185,7 @@ def create_scaffold(output: Path, mode: str) -> Path:
         "docs/prompts/operator.md",
     ):
         _copy_kernel_contract(output, relpath)
+    shutil.copytree(KERNEL_ROOT / "contracts/rubrics", output / "contracts/rubrics")
     _write_json(output, "contracts/pack.json", _scaffold_pack(mode))
     _write_text(
         output,

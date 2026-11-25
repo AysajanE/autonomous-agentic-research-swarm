@@ -244,6 +244,9 @@ class RefereeFixture:
             state_after="ready_for_review",
         )
         _set_executor_tool(self.manifest, "codex")
+        manifest_data = json.loads(self.manifest.read_text())
+        manifest_data["contains_mock_science"] = True
+        write_json(root, self.manifest.relative_to(root).as_posix(), manifest_data)
         _write_bound_calibration(root)
 
     def required_ids(self) -> dict[str, str]:

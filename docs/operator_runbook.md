@@ -100,6 +100,59 @@ hypothesis, all runs, and the reason work cannot continue. A null or difficult
 result must remain a terminal reported outcome, not be relabeled as an
 operationally failed task.
 
+### Model binding change
+
+- escalation_class: binding_change
+
+A live science role blocks with `binding_drift` when its alias, effort,
+installed CLI version, fixed instruction-file hashes, or primary resolved model
+changes. The fixed files are the planner charter and mode template, the referee
+charter and rubrics, and the integrity auditor charter. Known fields are checked
+before invocation; the primary model is checked afterward. The primary model is
+the entry with the most output tokens, then greatest cost, then first name.
+Auxiliary models and each call's full prompt hash are recorded but never compared.
+
+Bindings live in the primary checkout's `reports/status/binding/<role>.json`,
+including when invoked from a linked worktree. These Operator-owned records are
+machine-local runtime state binding the installed CLI version. The kernel never
+commits them; the merge queue ignores every file under `reports/status/binding/`
+when checking the primary checkout's cleanliness. Worker writes and merge
+candidates carrying binding changes remain forbidden.
+
+A baseline exists only after a successful invocation with every bound field, or
+a journaled `binding_accepted`, `binding_drift`, or `binding_restored` event.
+Failed calls never establish a baseline, so a failed first call may be retried.
+A missing record after baseline evidence blocks before invocation rather than
+establishing another baseline. Inspect the pending
+binding and usage/cost journal, then copy the digest printed by the drift error
+or `swarm.py status` into the acceptance command:
+
+`python scripts/swarm.py accept-binding --role <role> --pending-digest <sha256> --reason <text> --accepted-by <name>`
+
+Roles are `planner`, `referee`, and `integrity_audit`. Acceptance refuses a stale
+digest, journals both bindings and the reason, and replaces the record with that
+pending binding. A later matching invocation clears an obsolete pending binding.
+
+For a lost record, `swarm.py status` (also `--json`) shows the most recent
+successful journaled invocation's complete binding and digest. Restore exactly
+those inspected bytes with:
+
+`python scripts/swarm.py accept-binding --role <role> --restore --digest <sha256> --reason <text> --accepted-by <name>`
+
+Restoration refuses a mismatched digest, an existing record, or incomplete
+journal evidence (`binding_restore_unavailable`). It journals `binding_restored`
+with the operator, reason, binding, and digest before rewriting the record.
+Partial or failed invocation events can never supply restoration bytes.
+
+Live dispatch (`supervise`, `loop`, `tmux-start`, `tick`) requires live Planner
+and referee selections. Fixture runs may explicitly use `--allow-mock-science`;
+every event and run manifest then carries `contains_mock_science: true`, across
+subprocesses and heartbeat threads. Referee reports and Judge review logs require
+a `backend` kind (`live` or `mock`); mock science cannot authorize a live run.
+Codex uses its installed defaults unless `--codex-model` is explicitly supplied;
+the run manifest records that override. `cli_version` in configuration is
+informational; invocation records capture the installed version.
+
 ## L3 human attestation
 
 The four release-blocking attestations are: research-program plan approval;

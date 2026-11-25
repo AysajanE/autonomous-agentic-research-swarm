@@ -4,6 +4,7 @@
   "type": "object",
   "required": ["schema_version", "provenance_class", "run_id", "generated_at_utc", "task", "repo", "executor", "commands", "gates", "ownership", "artifacts", "result"],
   "properties": {
+    "contains_mock_science": {"type": "boolean"},
     "schema_version": {"const": "research_swarm.runtime_run_manifest.v2"},
     "provenance_class": {"enum": ["executor_run", "manual_operator", "backfill"]},
     "run_id": {"type": "string", "minLength": 1},

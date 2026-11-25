@@ -238,6 +238,7 @@ def _default_framework_json(mode: str) -> dict[str, Any]:
             "reports/status/referee_calibration.json",
             "reports/status/referee_calibration_runs/",
             "reports/status/events/",
+            "reports/status/binding/",
             "reports/status/integrity_audit/",
             "reports/status/recall_audit/",
         ],
@@ -265,6 +266,8 @@ def _default_framework_json(mode: str) -> dict[str, Any]:
                 "reports/paper/",
             ],
         },
+        "model_families": {"claude": ["fable", "opus", "sonnet", "fixture-auditor", "fixture-planner", "fixture-referee", "fixture-top-tier"]},
+        "effort_levels": ["low", "medium", "high", "xhigh", "max"],
         "executors": {
             "integrity_audit": {
                 "backend": "claude",
@@ -306,6 +309,8 @@ def write_framework_json(
         for key, value in overrides.items():
             payload[key] = value
     pack = json.loads((REPO_ROOT / "contracts/pack.json").read_text(encoding="utf-8"))
+    major = json.loads((REPO_ROOT / "contracts/kernel_interface.json").read_text())["kernel_version"].split(".")[0]
+    pack["kernel_requires"] = f">={major}.0.0,<{int(major)+1}.0.0"
     pack["project"]["mode"] = mode
     pack["project"]["package_name"] = "test-project"
     pack["project"]["primary_metric_label"] = "Fixture metric"
@@ -1023,6 +1028,7 @@ def write_review_log(
     }
     if schema_version == JUDGE_REVIEW_LOG_SCHEMA_VERSION:
         payload["operator_attestation"] = None
+        payload["backend"] = "live"
     return write_json(root, rel, payload)
 
 
