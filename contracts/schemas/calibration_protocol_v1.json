@@ -1,0 +1,309 @@
+{
+  "$id": "calibration_protocol_v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "base_rates": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "probabilities": {
+            "additionalProperties": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "type": "object"
+          },
+          "source_note": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "probabilities",
+          "source_note"
+        ],
+        "type": "object"
+      },
+      "minProperties": 1,
+      "type": "object"
+    },
+    "calibration": {
+      "additionalProperties": false,
+      "properties": {
+        "min_cases": {
+          "minimum": 3,
+          "type": "integer"
+        },
+        "penalty": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "venue_groups": {
+          "additionalProperties": {
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "minProperties": 1,
+          "type": "object"
+        }
+      },
+      "required": [
+        "min_cases",
+        "penalty",
+        "venue_groups"
+      ],
+      "type": "object"
+    },
+    "cases": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+            "type": "string"
+          },
+          "split": {
+            "enum": [
+              "development",
+              "test"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id",
+          "split"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "changelog": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+            "type": "string"
+          },
+          "entry": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "entry"
+        ],
+        "type": "object"
+      },
+      "minItems": 0,
+      "type": "array"
+    },
+    "harness_binding": {
+      "additionalProperties": false,
+      "properties": {
+        "instruction_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "models_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "profiles": {
+          "additionalProperties": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "minProperties": 1,
+          "type": "object"
+        },
+        "report_schema_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instruction_sha256",
+        "profiles",
+        "report_schema_sha256",
+        "models_sha256"
+      ],
+      "type": "object"
+    },
+    "id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+      "type": "string"
+    },
+    "measures": {
+      "additionalProperties": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "minProperties": 1,
+      "type": "object"
+    },
+    "outcome_groups": {
+      "additionalProperties": {
+        "items": {
+          "enum": [
+            "desk_reject",
+            "reject_after_review",
+            "major_revision",
+            "minor_revision",
+            "accept"
+          ],
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "minProperties": 2,
+      "type": "object"
+    },
+    "pass_bar": {
+      "additionalProperties": false,
+      "properties": {
+        "across_cases": {
+          "additionalProperties": false,
+          "properties": {
+            "brier_skill_min": {
+              "minimum": 0,
+              "type": "number"
+            },
+            "decisive_recall_min": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "log_skill_min": {
+              "minimum": 0,
+              "type": "number"
+            },
+            "min_case_pass_fraction": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "min_cases": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "min_cases",
+            "min_case_pass_fraction",
+            "decisive_recall_min",
+            "brier_skill_min",
+            "log_skill_min"
+          ],
+          "type": "object"
+        },
+        "per_case": {
+          "additionalProperties": false,
+          "properties": {
+            "all_recall_min": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "brier_skill_min": {
+              "minimum": 0,
+              "type": "number"
+            },
+            "decisive_recall_min": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "focus_min": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "group_probability_min": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "log_skill_min": {
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "decisive_recall_min",
+            "all_recall_min",
+            "focus_min",
+            "group_probability_min",
+            "brier_skill_min",
+            "log_skill_min"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "per_case",
+        "across_cases"
+      ],
+      "type": "object"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "seat_roster": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "enum": [
+              "department_editor",
+              "associate_editor",
+              "referee_methods",
+              "referee_domain"
+            ],
+            "type": "string"
+          },
+          "vendor": {
+            "enum": [
+              "anthropic",
+              "openai",
+              "xai",
+              "google"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "vendor"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "harness_binding",
+    "cases",
+    "seat_roster",
+    "measures",
+    "pass_bar",
+    "outcome_groups",
+    "base_rates",
+    "calibration",
+    "changelog"
+  ],
+  "type": "object"
+}

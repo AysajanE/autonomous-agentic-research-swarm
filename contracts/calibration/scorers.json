@@ -1,0 +1,30 @@
+{
+  "claude": {
+    "argv": [
+      "claude",
+      "-p",
+      "--model",
+      "sonnet",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{\"mcpServers\":{}}",
+      "--output-format",
+      "json"
+    ],
+    "fixture": false,
+    "model_alias": "sonnet",
+    "provider": "anthropic",
+    "timeout_seconds": 3600
+  },
+  "mock": {
+    "argv": [
+      "{python}",
+      "{repo}/tests/fixtures/m7_calibration/mock_scorer.py"
+    ],
+    "fixture": true,
+    "provider": "openai",
+    "timeout_seconds": 10
+  }
+}

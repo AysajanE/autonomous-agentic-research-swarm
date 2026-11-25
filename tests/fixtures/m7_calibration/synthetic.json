@@ -1,0 +1,166 @@
+{
+  "cases": [
+    {
+      "id": "invented_empirical",
+      "mode": "empirical",
+      "outcome": "desk_reject"
+    },
+    {
+      "id": "invented_modeling",
+      "mode": "modeling",
+      "outcome": "major_revision"
+    },
+    {
+      "id": "invented_hybrid",
+      "mode": "hybrid",
+      "outcome": "accept"
+    }
+  ],
+  "decision": "Unresolved synthetic identification restriction. Synthetic proof omits boundary condition. Synthetic explanation is incomplete.\n",
+  "grounds": [
+    "Unresolved synthetic identification restriction.",
+    "Synthetic proof omits boundary condition.",
+    "Synthetic explanation is incomplete."
+  ],
+  "manuscript": "An invented manuscript for offline plumbing tests. No real study is represented.\n",
+  "reports": [
+    {
+      "central_claim": "An invented research claim for offline calibration fixtures.",
+      "claim_type": "theoretical",
+      "concerns": [
+        {
+          "category": "other",
+          "claim": "Synthetic concern [G1] requires a demonstrated boundary argument.",
+          "id": "C1",
+          "severity": "major",
+          "what_would_resolve": "Supply the missing synthetic argument and verify every boundary.",
+          "where_in_manuscript": "Synthetic section A"
+        },
+        {
+          "category": "other",
+          "claim": "Synthetic concern [G3] requires a demonstrated boundary argument.",
+          "id": "C2",
+          "severity": "minor",
+          "what_would_resolve": "Supply the missing synthetic argument and verify every boundary.",
+          "where_in_manuscript": "Synthetic section A"
+        },
+        {
+          "category": "other",
+          "claim": "Synthetic concern [X] requires a demonstrated boundary argument.",
+          "id": "C3",
+          "severity": "major",
+          "what_would_resolve": "Supply the missing synthetic argument and verify every boundary.",
+          "where_in_manuscript": "Synthetic section A"
+        }
+      ],
+      "decision": "desk_reject",
+      "decision_probabilities": {
+        "accept": 0.05,
+        "desk_reject": 0.5,
+        "major_revision": 0.2,
+        "minor_revision": 0.05,
+        "reject_after_review": 0.2
+      },
+      "role": "department_editor",
+      "strengths": [],
+      "summary_for_authors": "This invented report raises synthetic weaknesses and requests the missing arguments before a new decision.",
+      "top_three_concern_ids": [
+        "C1",
+        "C2",
+        "C3"
+      ]
+    },
+    {
+      "central_claim": "An invented research claim for offline calibration fixtures.",
+      "claim_type": "theoretical",
+      "concerns": [
+        {
+          "category": "other",
+          "claim": "Synthetic concern [G2] requires a demonstrated boundary argument.",
+          "id": "C1",
+          "severity": "major",
+          "what_would_resolve": "Supply the missing synthetic argument and verify every boundary.",
+          "where_in_manuscript": "Synthetic section A"
+        },
+        {
+          "category": "other",
+          "claim": "Synthetic concern [X] requires a demonstrated boundary argument.",
+          "id": "C2",
+          "severity": "major",
+          "what_would_resolve": "Supply the missing synthetic argument and verify every boundary.",
+          "where_in_manuscript": "Synthetic section A"
+        },
+        {
+          "category": "other",
+          "claim": "Synthetic concern [Y] requires a demonstrated boundary argument.",
+          "id": "C3",
+          "severity": "major",
+          "what_would_resolve": "Supply the missing synthetic argument and verify every boundary.",
+          "where_in_manuscript": "Synthetic section A"
+        }
+      ],
+      "decision": "major_revision",
+      "decision_probabilities": {
+        "accept": 0.1,
+        "desk_reject": 0.3,
+        "major_revision": 0.4,
+        "minor_revision": 0.1,
+        "reject_after_review": 0.1
+      },
+      "role": "referee_methods",
+      "strengths": [],
+      "summary_for_authors": "This invented report raises synthetic weaknesses and requests the missing arguments before a new decision.",
+      "top_three_concern_ids": [
+        "C1",
+        "C2",
+        "C3"
+      ]
+    },
+    {
+      "central_claim": "An invented research claim for offline calibration fixtures.",
+      "claim_type": "theoretical",
+      "concerns": [
+        {
+          "category": "other",
+          "claim": "Synthetic concern [G1] requires a demonstrated boundary argument.",
+          "id": "C1",
+          "severity": "minor",
+          "what_would_resolve": "Supply the missing synthetic argument and verify every boundary.",
+          "where_in_manuscript": "Synthetic section A"
+        },
+        {
+          "category": "other",
+          "claim": "Synthetic concern [X] requires a demonstrated boundary argument.",
+          "id": "C2",
+          "severity": "major",
+          "what_would_resolve": "Supply the missing synthetic argument and verify every boundary.",
+          "where_in_manuscript": "Synthetic section A"
+        },
+        {
+          "category": "other",
+          "claim": "Synthetic concern [Y] requires a demonstrated boundary argument.",
+          "id": "C3",
+          "severity": "major",
+          "what_would_resolve": "Supply the missing synthetic argument and verify every boundary.",
+          "where_in_manuscript": "Synthetic section A"
+        }
+      ],
+      "decision": "major_revision",
+      "decision_probabilities": {
+        "accept": 0.1,
+        "desk_reject": 0.1,
+        "major_revision": 0.5,
+        "minor_revision": 0.1,
+        "reject_after_review": 0.2
+      },
+      "role": "department_editor",
+      "strengths": [],
+      "summary_for_authors": "This invented report raises synthetic weaknesses and requests the missing arguments before a new decision.",
+      "top_three_concern_ids": [
+        "C1",
+        "C2",
+        "C3"
+      ]
+    }
+  ]
+}

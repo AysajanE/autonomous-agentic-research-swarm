@@ -1,0 +1,815 @@
+{
+  "$defs": {
+    "aggregate": {
+      "additionalProperties": false,
+      "properties": {
+        "decision_forecast": {
+          "$ref": "#/$defs/verdict"
+        },
+        "decisive_recall": {
+          "$ref": "#/$defs/probability"
+        },
+        "fault_case_pass_fraction": {
+          "$ref": "#/$defs/probability"
+        },
+        "fault_finding": {
+          "$ref": "#/$defs/verdict"
+        },
+        "forecast_case_pass_fraction": {
+          "$ref": "#/$defs/probability"
+        },
+        "mean_brier_skill": {
+          "type": "number"
+        },
+        "mean_logarithmic_skill": {
+          "type": "number"
+        },
+        "n_cases": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "overall": {
+          "$ref": "#/$defs/verdict"
+        },
+        "overall_case_pass_fraction": {
+          "$ref": "#/$defs/probability"
+        }
+      },
+      "required": [
+        "n_cases",
+        "decisive_recall",
+        "fault_case_pass_fraction",
+        "forecast_case_pass_fraction",
+        "overall_case_pass_fraction",
+        "mean_brier_skill",
+        "mean_logarithmic_skill",
+        "fault_finding",
+        "decision_forecast",
+        "overall"
+      ],
+      "type": "object"
+    },
+    "bar": {
+      "additionalProperties": false,
+      "properties": {
+        "across_cases": {
+          "additionalProperties": false,
+          "properties": {
+            "brier_skill_min": {
+              "minimum": 0,
+              "type": "number"
+            },
+            "decisive_recall_min": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "log_skill_min": {
+              "minimum": 0,
+              "type": "number"
+            },
+            "min_case_pass_fraction": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "min_cases": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "min_cases",
+            "min_case_pass_fraction",
+            "decisive_recall_min",
+            "brier_skill_min",
+            "log_skill_min"
+          ],
+          "type": "object"
+        },
+        "per_case": {
+          "additionalProperties": false,
+          "properties": {
+            "all_recall_min": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "brier_skill_min": {
+              "minimum": 0,
+              "type": "number"
+            },
+            "decisive_recall_min": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "focus_min": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "group_probability_min": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "log_skill_min": {
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "decisive_recall_min",
+            "all_recall_min",
+            "focus_min",
+            "group_probability_min",
+            "brier_skill_min",
+            "log_skill_min"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "per_case",
+        "across_cases"
+      ],
+      "type": "object"
+    },
+    "base_rate": {
+      "additionalProperties": false,
+      "properties": {
+        "probabilities": {
+          "additionalProperties": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "type": "object"
+        },
+        "source_note": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "probabilities",
+        "source_note"
+      ],
+      "type": "object"
+    },
+    "binding": {
+      "additionalProperties": false,
+      "properties": {
+        "instruction_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "models_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "profiles": {
+          "additionalProperties": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "minProperties": 1,
+          "type": "object"
+        },
+        "report_schema_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instruction_sha256",
+        "profiles",
+        "report_schema_sha256",
+        "models_sha256"
+      ],
+      "type": "object"
+    },
+    "case": {
+      "additionalProperties": false,
+      "properties": {
+        "agreement": {
+          "additionalProperties": false,
+          "properties": {
+            "contested_grounds": {
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "minItems": 0,
+              "type": "array"
+            },
+            "fraction": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "passes": {
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "passes",
+            "fraction",
+            "contested_grounds"
+          ],
+          "type": "object"
+        },
+        "base_rate": {
+          "$ref": "#/$defs/base_rate"
+        },
+        "base_rate_scores": {
+          "$ref": "#/$defs/proper"
+        },
+        "case_id": {
+          "$ref": "#/$defs/id"
+        },
+        "contains_mock": {
+          "type": "boolean"
+        },
+        "counted_seats": {
+          "items": {
+            "$ref": "#/$defs/seat"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "decision": {
+          "additionalProperties": false,
+          "properties": {
+            "group_probabilities": {
+              "additionalProperties": {
+                "$ref": "#/$defs/probability"
+              },
+              "type": "object"
+            },
+            "outcome_probabilities": {
+              "additionalProperties": false,
+              "properties": {
+                "accept": {
+                  "$ref": "#/$defs/probability"
+                },
+                "desk_reject": {
+                  "$ref": "#/$defs/probability"
+                },
+                "major_revision": {
+                  "$ref": "#/$defs/probability"
+                },
+                "minor_revision": {
+                  "$ref": "#/$defs/probability"
+                },
+                "reject_after_review": {
+                  "$ref": "#/$defs/probability"
+                }
+              },
+              "required": [
+                "desk_reject",
+                "reject_after_review",
+                "major_revision",
+                "minor_revision",
+                "accept"
+              ],
+              "type": "object"
+            },
+            "per_vendor": {
+              "additionalProperties": {
+                "additionalProperties": false,
+                "properties": {
+                  "outcome_probabilities": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "accept": {
+                        "$ref": "#/$defs/probability"
+                      },
+                      "desk_reject": {
+                        "$ref": "#/$defs/probability"
+                      },
+                      "major_revision": {
+                        "$ref": "#/$defs/probability"
+                      },
+                      "minor_revision": {
+                        "$ref": "#/$defs/probability"
+                      },
+                      "reject_after_review": {
+                        "$ref": "#/$defs/probability"
+                      }
+                    },
+                    "required": [
+                      "desk_reject",
+                      "reject_after_review",
+                      "major_revision",
+                      "minor_revision",
+                      "accept"
+                    ],
+                    "type": "object"
+                  },
+                  "realised_group_probability": {
+                    "$ref": "#/$defs/probability"
+                  },
+                  "realised_outcome_probability": {
+                    "$ref": "#/$defs/probability"
+                  }
+                },
+                "required": [
+                  "outcome_probabilities",
+                  "realised_group_probability",
+                  "realised_outcome_probability"
+                ],
+                "type": "object"
+              },
+              "type": "object"
+            },
+            "realised_group_probability": {
+              "$ref": "#/$defs/probability"
+            },
+            "realised_outcome_probability": {
+              "$ref": "#/$defs/probability"
+            }
+          },
+          "required": [
+            "outcome_probabilities",
+            "group_probabilities",
+            "realised_group_probability",
+            "realised_outcome_probability",
+            "per_vendor"
+          ],
+          "type": "object"
+        },
+        "excluded_seats": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "details": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 0,
+                "type": "array"
+              },
+              "id": {
+                "$ref": "#/$defs/id"
+              },
+              "reason": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "role": {
+                "$ref": "#/$defs/role"
+              },
+              "vendor": {
+                "$ref": "#/$defs/provider"
+              }
+            },
+            "required": [
+              "id",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "minItems": 0,
+          "type": "array"
+        },
+        "passes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/pass"
+          },
+          "type": "object"
+        },
+        "proper_scores": {
+          "$ref": "#/$defs/proper"
+        },
+        "realised_group": {
+          "$ref": "#/$defs/id"
+        },
+        "realised_outcome": {
+          "$ref": "#/$defs/outcome"
+        },
+        "research_mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "run_sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "skill": {
+          "additionalProperties": false,
+          "properties": {
+            "brier": {
+              "type": "number"
+            },
+            "logarithmic": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "brier",
+            "logarithmic"
+          ],
+          "type": "object"
+        },
+        "split": {
+          "enum": [
+            "development",
+            "test"
+          ],
+          "type": "string"
+        },
+        "split_reason": {
+          "enum": [
+            "development_at_freeze",
+            "bound_test_attempt",
+            "spent_before_freeze",
+            "spent_by_another_protocol",
+            "spent_manually",
+            "content_read_earlier"
+          ],
+          "type": "string"
+        },
+        "venue_group": {
+          "$ref": "#/$defs/id"
+        },
+        "venue_profile_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "case_id",
+        "research_mode",
+        "split",
+        "venue_profile_id",
+        "venue_group",
+        "realised_outcome",
+        "realised_group",
+        "run_sha256",
+        "contains_mock",
+        "counted_seats",
+        "excluded_seats",
+        "decision",
+        "proper_scores",
+        "base_rate",
+        "base_rate_scores",
+        "skill",
+        "passes",
+        "agreement",
+        "split_reason"
+      ],
+      "type": "object"
+    },
+    "hash": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+      "type": "string"
+    },
+    "mode": {
+      "enum": [
+        "empirical",
+        "modeling",
+        "hybrid"
+      ],
+      "type": "string"
+    },
+    "outcome": {
+      "enum": [
+        "desk_reject",
+        "reject_after_review",
+        "major_revision",
+        "minor_revision",
+        "accept"
+      ],
+      "type": "string"
+    },
+    "pass": {
+      "additionalProperties": false,
+      "properties": {
+        "discarded": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "ground_id": {
+                "$ref": "#/$defs/id"
+              },
+              "reason": {
+                "enum": [
+                  "quote_not_found",
+                  "ground_quote_not_found",
+                  "severity_score_mismatch"
+                ],
+                "type": "string"
+              },
+              "seat_id": {
+                "$ref": "#/$defs/id"
+              }
+            },
+            "required": [
+              "ground_id",
+              "seat_id",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "minItems": 0,
+          "type": "array"
+        },
+        "focus": {
+          "additionalProperties": false,
+          "properties": {
+            "per_seat": {
+              "additionalProperties": {
+                "$ref": "#/$defs/probability"
+              },
+              "type": "object"
+            },
+            "per_vendor": {
+              "additionalProperties": {
+                "$ref": "#/$defs/probability"
+              },
+              "type": "object"
+            },
+            "pooled": {
+              "$ref": "#/$defs/probability"
+            }
+          },
+          "required": [
+            "per_seat",
+            "per_vendor",
+            "pooled"
+          ],
+          "type": "object"
+        },
+        "ground_recall": {
+          "additionalProperties": false,
+          "properties": {
+            "per_vendor": {
+              "additionalProperties": {
+                "$ref": "#/$defs/recall"
+              },
+              "type": "object"
+            },
+            "pooled": {
+              "$ref": "#/$defs/recall"
+            }
+          },
+          "required": [
+            "pooled",
+            "per_vendor"
+          ],
+          "type": "object"
+        },
+        "scorer": {
+          "$ref": "#/$defs/id"
+        },
+        "scorer_fixture": {
+          "type": "boolean"
+        },
+        "scorer_provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "scorer_shares_seat_vendor": {
+          "type": "boolean"
+        },
+        "verdict": {
+          "additionalProperties": false,
+          "properties": {
+            "decision_forecast": {
+              "$ref": "#/$defs/verdict"
+            },
+            "fault_finding": {
+              "$ref": "#/$defs/verdict"
+            },
+            "focus": {
+              "$ref": "#/$defs/verdict"
+            },
+            "overall": {
+              "$ref": "#/$defs/verdict"
+            }
+          },
+          "required": [
+            "fault_finding",
+            "focus",
+            "decision_forecast",
+            "overall"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "ground_recall",
+        "focus",
+        "scorer",
+        "scorer_provider",
+        "scorer_shares_seat_vendor",
+        "discarded",
+        "verdict",
+        "scorer_fixture"
+      ],
+      "type": "object"
+    },
+    "probability": {
+      "maximum": 1,
+      "minimum": 0,
+      "type": "number"
+    },
+    "proper": {
+      "additionalProperties": false,
+      "properties": {
+        "brier": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "logarithmic": {
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "brier",
+        "logarithmic"
+      ],
+      "type": "object"
+    },
+    "provider": {
+      "enum": [
+        "anthropic",
+        "openai",
+        "xai",
+        "google"
+      ],
+      "type": "string"
+    },
+    "recall": {
+      "additionalProperties": false,
+      "properties": {
+        "all": {
+          "$ref": "#/$defs/probability"
+        },
+        "by_ground": {
+          "additionalProperties": {
+            "enum": [
+              0,
+              0.5,
+              1
+            ],
+            "type": "number"
+          },
+          "type": "object"
+        },
+        "decisive": {
+          "$ref": "#/$defs/probability"
+        }
+      },
+      "required": [
+        "by_ground",
+        "decisive",
+        "all"
+      ],
+      "type": "object"
+    },
+    "role": {
+      "enum": [
+        "department_editor",
+        "associate_editor",
+        "referee_methods",
+        "referee_domain"
+      ],
+      "type": "string"
+    },
+    "seat": {
+      "additionalProperties": false,
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/outcome"
+        },
+        "decision_probabilities": {
+          "additionalProperties": false,
+          "properties": {
+            "accept": {
+              "$ref": "#/$defs/probability"
+            },
+            "desk_reject": {
+              "$ref": "#/$defs/probability"
+            },
+            "major_revision": {
+              "$ref": "#/$defs/probability"
+            },
+            "minor_revision": {
+              "$ref": "#/$defs/probability"
+            },
+            "reject_after_review": {
+              "$ref": "#/$defs/probability"
+            }
+          },
+          "required": [
+            "desk_reject",
+            "reject_after_review",
+            "major_revision",
+            "minor_revision",
+            "accept"
+          ],
+          "type": "object"
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model_alias": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/role"
+        },
+        "seat": {
+          "$ref": "#/$defs/id"
+        },
+        "vendor": {
+          "$ref": "#/$defs/provider"
+        }
+      },
+      "required": [
+        "seat",
+        "vendor",
+        "model_alias",
+        "effort",
+        "role",
+        "decision",
+        "decision_probabilities"
+      ],
+      "type": "object"
+    },
+    "verdict": {
+      "enum": [
+        "pass",
+        "fail"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "calibration_scores_v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "aggregate": {
+      "additionalProperties": {
+        "$ref": "#/$defs/aggregate"
+      },
+      "type": "object"
+    },
+    "cases": {
+      "items": {
+        "$ref": "#/$defs/case"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "harness_binding": {
+      "$ref": "#/$defs/binding"
+    },
+    "judge_complete_sha256": {
+      "items": {
+        "$ref": "#/$defs/hash"
+      },
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "protocol_id": {
+      "$ref": "#/$defs/id"
+    },
+    "protocol_sha256": {
+      "$ref": "#/$defs/hash"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "verdict": {
+      "$ref": "#/$defs/verdict"
+    }
+  },
+  "required": [
+    "schema_version",
+    "protocol_id",
+    "protocol_sha256",
+    "harness_binding",
+    "cases",
+    "aggregate",
+    "verdict",
+    "judge_complete_sha256"
+  ],
+  "type": "object"
+}

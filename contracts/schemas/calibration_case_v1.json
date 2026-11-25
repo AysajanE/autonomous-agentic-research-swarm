@@ -1,0 +1,154 @@
+{
+  "$id": "calibration_case_v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "decision_date": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "type": "string"
+    },
+    "decision_documents": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+            "type": "string"
+          },
+          "path": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "path",
+          "sha256"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+      "type": "string"
+    },
+    "manuscript": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "providers_allowed": {
+      "additionalProperties": false,
+      "properties": {
+        "decision": {
+          "items": {
+            "enum": [
+              "anthropic",
+              "openai",
+              "xai",
+              "google"
+            ],
+            "type": "string"
+          },
+          "minItems": 0,
+          "type": "array"
+        },
+        "manuscript": {
+          "items": {
+            "enum": [
+              "anthropic",
+              "openai",
+              "xai",
+              "google"
+            ],
+            "type": "string"
+          },
+          "minItems": 0,
+          "type": "array"
+        }
+      },
+      "required": [
+        "manuscript",
+        "decision"
+      ],
+      "type": "object"
+    },
+    "realised_outcome": {
+      "enum": [
+        "desk_reject",
+        "reject_after_review",
+        "major_revision",
+        "minor_revision",
+        "accept"
+      ],
+      "type": "string"
+    },
+    "research_mode": {
+      "enum": [
+        "empirical",
+        "modeling",
+        "hybrid"
+      ],
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "spent_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "split": {
+      "enum": [
+        "development",
+        "test"
+      ],
+      "type": "string"
+    },
+    "submission_round": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "venue_profile_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "research_mode",
+    "venue_profile_id",
+    "submission_round",
+    "realised_outcome",
+    "decision_date",
+    "split",
+    "spent_at",
+    "providers_allowed",
+    "manuscript",
+    "decision_documents"
+  ],
+  "type": "object"
+}
