@@ -4,7 +4,7 @@
   "title": "Blind venue reviewer panel run plan",
   "type": "object",
   "additionalProperties": false,
-  "required": ["venue", "out_dir", "seats"],
+  "required": ["venue", "seats"],
   "properties": {
     "venue": {"type": "string", "pattern": "^[a-z][a-z_]*$"},
     "out_dir": {"type": "string", "minLength": 1},
@@ -19,33 +19,38 @@
     "seat": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "role", "backend", "model_alias", "document", "document_providers_allowed"],
+      "required": ["id", "role", "backend", "document", "document_providers_allowed"],
       "properties": {
         "id": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$"},
         "role": {"enum": ["department_editor", "associate_editor", "referee_methods", "referee_domain"]},
-        "backend": {"enum": ["claude", "codex", "mock"]},
+        "backend": {"enum": ["claude", "codex", "grok", "gemini_api", "mock"]},
         "model_alias": {
           "type": "string",
-          "pattern": "^[a-z]+(?:[-_][a-z]+)*$",
-          "description": "Unversioned family alias only, e.g. fable, opus, sonnet, or default. Codex receives no model flag."
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$",
+          "description": "Pack-owned alias from contracts/venues/models.json; CLI defaults never become a model flag."
         },
+        "effort": {"type": "string", "minLength": 1},
         "document": {"type": "string", "minLength": 1},
         "document_providers_allowed": {
           "type": "array",
           "uniqueItems": true,
-          "items": {"enum": ["anthropic", "openai"]}
+          "items": {"enum": ["anthropic", "openai", "xai", "google"]}
         },
         "timeout_seconds": {"type": "number", "exclusiveMinimum": 0},
         "fixture": {"type": "string", "minLength": 1},
-        "vendor": {"enum": ["anthropic", "openai"]}
+        "vendor": {"enum": ["anthropic", "openai", "xai", "google"]}
       },
       "oneOf": [
         {
           "properties": {
-            "backend": {"enum": ["claude", "codex"]},
+            "backend": {"enum": ["claude", "codex", "gemini_api"]},
             "fixture": false,
             "vendor": false
           }
+        },
+        {
+          "properties": {"backend": {"const": "grok"}, "fixture": false, "vendor": false},
+          "required": ["effort"]
         },
         {"properties": {"backend": {"const": "mock"}}, "required": ["fixture", "vendor"]}
       ]

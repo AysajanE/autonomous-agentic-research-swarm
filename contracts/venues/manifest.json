@@ -1,5 +1,6 @@
 {
   "sha256": {
+    "models.json": "b82de5e0b33ae5c3863baeb12d3fb2fe3db78263eaad0c8a61b41af966465f5b",
     "profiles/SOURCES.md": "96dd5ca18dc5d7ad0318f570374a9e7c47a8f1a63471b1ca1a2bb419efca019f",
     "profiles/decision_sciences.md": "2ef2a753931c31ec9b5a1838fb5b141af8e1782a068d318a245eea61a06f8283",
     "profiles/european_journal_of_operational_research.md": "733d46747c195cb9bc46693f5cf47f25cd5d97dec6a841a5594cd0ef2d6a573f",

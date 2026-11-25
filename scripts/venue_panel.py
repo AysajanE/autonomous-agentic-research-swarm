@@ -6,6 +6,7 @@ import argparse
 import concurrent.futures
 from datetime import datetime, timezone
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -18,15 +19,23 @@ import sys
 import tempfile
 import threading
 import time
+from urllib import request, error as urlerror, parse as urlparse
 
 
 ROOT = Path(__file__).resolve().parents[1]
 VENUES = ROOT / "contracts/venues"
 SCHEMAS = ROOT / "contracts/schemas"
 DECISIONS = ("desk_reject", "reject_after_review", "major_revision", "minor_revision", "accept")
-PROVIDERS = {"claude": "anthropic", "codex": "openai"}
 DEFAULT_TIMEOUT = 3600
-ISOLATION = {"claude": "enforced_no_tools", "codex": "audited_read_only_sandbox", "mock": "mock_fixture"}
+GROK_KNOWN_TOOLS = (
+    "run_terminal_command", "read_file", "search_replace", "list_dir", "grep",
+    "kill_command_or_subagent", "todo_write", "get_command_or_subagent_output",
+    "scheduler_create", "scheduler_delete", "scheduler_list", "monitor", "search_tool",
+    "use_tool", "workflow", "enter_plan_mode", "exit_plan_mode", "ask_user_question",
+    "send_feedback", "image_gen", "image_edit", "image_to_video", "reference_to_video", "write",
+)
+GROK_PROBES = {}
+GROK_PROBE_LOCK = threading.Lock()
 ROUTING_OVERRIDES = {
     "claude": ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_BASE_URL"),
     "codex": ("OPENAI_BASE_URL", "OPENAI_API_BASE"),
@@ -107,15 +116,27 @@ def schema_errors(value, schema, document=None, path="$") -> list[str]:
     return errors
 
 
-def validate_plan(plan: dict) -> None:
+def validate_plan(plan: dict, models: dict | None = None) -> None:
     errors = schema_errors(plan, read_json(SCHEMAS / "venue_panel_plan_v1.json"))
     if not errors:
         ids = [seat["id"] for seat in plan["seats"]]
         if len(ids) != len(set(ids)):
             errors.append("seat ids must be unique")
         # Python/JSON Schema '$' also matches before a final newline.
-        if any("\n" in value for value in [plan["venue"], *ids, *(s["model_alias"] for s in plan["seats"])]):
+        if any("\n" in value for value in [plan["venue"], *ids, *(s.get("model_alias", "") for s in plan["seats"])]):
             errors.append("venue, ids and model aliases must be single-line names")
+        models = read_json(VENUES / "models.json") if models is None else models
+        for seat in plan["seats"]:
+            allowed = models[seat["backend"]]
+            alias = seat.get("model_alias", default_alias(seat["backend"]))
+            if seat["backend"] in ("codex", "grok") and alias != "default":
+                errors.append(f"{seat['id']}: refused_model_alias_not_default")
+            if seat["backend"] == "codex" and "effort" in seat:
+                errors.append(f"{seat['id']}: refused_effort_unsupported")
+            if alias not in allowed["aliases"]:
+                errors.append(f"{seat['id']}: model_alias outside models allowlist")
+            if "effort" in seat and seat["effort"] not in allowed["efforts"]:
+                errors.append(f"{seat['id']}: effort outside models allowlist")
     if errors:
         raise ValueError("invalid plan: " + "; ".join(errors))
 
@@ -149,6 +170,10 @@ def checked_texts(venue: str) -> tuple[str, str, dict]:
             raise ValueError(f"manifest mismatch: {name}")
         texts.append(data.decode("utf-8"))
         hashes["instruction_sha256" if name == paths[0] else "profile_sha256"] = sha(data)
+    models_data = (VENUES / "models.json").read_bytes()
+    if manifest.get("models.json") != sha(models_data):
+        raise ValueError("manifest mismatch: models.json")
+    hashes["models_sha256"] = sha(models_data)
     return *texts, hashes
 
 
@@ -159,13 +184,15 @@ def build_prompt(instructions: str, profile: str, role: str, document: str) -> s
             + "\n\n===== THE MANUSCRIPT FOLLOWS =====\n\n" + document)
 
 
-def claude_argv(alias: str) -> list[str]:
+def claude_argv(alias: str, effort: str | None = None) -> list[str]:
     return ["claude", "-p", "--model", alias, "--tools", "", "--strict-mcp-config",
-            "--mcp-config", '{"mcpServers":{}}', "--output-format", "json"]
+            "--mcp-config", '{"mcpServers":{}}', "--output-format", "json"] + (["--effort", effort] if effort else [])
 
 
-def codex_argv(cwd: Path, output: Path) -> list[str]:
-    return ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--json",
+def codex_argv(cwd: Path, output: Path, models: dict | None = None) -> list[str]:
+    models = read_json(VENUES / "models.json") if models is None else models
+    disabled = [part for feature in models["codex"]["disable_features"] for part in ("--disable", feature)]
+    return ["codex", "exec", "--ignore-user-config", *disabled, "--sandbox", "read-only", "--skip-git-repo-check", "--json",
             "-o", str(output), "-C", str(cwd), "-"]
 
 
@@ -177,11 +204,14 @@ def extract_report(text: str):
 
 
 def audit_codex(events: str, cwd: Path) -> dict:
-    """Conservative shell-path audit, not a proof of arbitrary program behavior."""
+    """Any command fails blindness; path inspection supplies additional detail."""
     commands, violations, seen = [], [], set()
 
     def outside(raw: str, base: Path) -> bool:
-        path = Path(raw).expanduser()
+        try:
+            path = Path(raw).expanduser()
+        except RuntimeError:
+            return True
         return not (path if path.is_absolute() else base / path).resolve().is_relative_to(cwd.resolve())
 
     def inspect(command: str, base: Path) -> None:
@@ -193,6 +223,7 @@ def audit_codex(events: str, cwd: Path) -> dict:
         try:
             lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|<>()")
             lexer.whitespace_split = True
+            lexer.commenters = ""
             tokens = list(lexer)
         except ValueError:
             violations.append({"command": command, "reason": "unparseable shell command"})
@@ -250,6 +281,7 @@ def audit_codex(events: str, cwd: Path) -> dict:
                 if key not in seen:
                     seen.add(key)
                     commands.append(command)
+                    violations.append({"command": command, "reason": "blind seat ran a command"})
                     base = Path(value.get("cwd") or cwd)
                     inspect(command, base if base.is_absolute() else cwd / base)
             for child in value.values():
@@ -321,114 +353,400 @@ def context_markers(cwd: Path) -> list[str]:
             for name in (".git", "CLAUDE.md", "AGENTS.md") if (parent / name).exists()]
 
 
+
+class Refusal(ValueError):
+    def __init__(self, status: str):
+        super().__init__(status)
+        self.status = status
+
+
+def default_alias(backend: str) -> str:
+    return "sonnet" if backend == "claude" else "default"
+
+
+def grok_argv(binary: str, prompt_path: str, cwd: Path, effort: str,
+              tools: list[str]) -> list[str]:
+    return [binary, "--prompt-file", prompt_path, "--verbatim", "--output-format",
+            "streaming-messages-json", "--reasoning-effort", effort, "--max-turns", "1",
+            "--disable-web-search", "--no-subagents", "--no-plan", "--sandbox", "read-only",
+            "--cwd", str(cwd), "--disallowed-tools", ",".join(sorted(set(tools) | set(GROK_KNOWN_TOOLS)))]
+
+
+def gemini_url(alias: str) -> str:
+    return "https://generativelanguage.googleapis.com/v1beta/models/" + urlparse.quote(alias, safe="") + ":generateContent"
+
+
+def gemini_request(seat: dict, prompt: str, key: str) -> request.Request:
+    body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}]}
+    if seat.get("effort"):
+        body["generationConfig"] = {"thinkingConfig": {"thinkingLevel": seat["effort"].upper()}}
+    return request.Request(gemini_url(seat["model_alias"]), data=json.dumps(body).encode("utf-8"),
+                           headers={"Content-Type": "application/json", "x-goog-api-key": key}, method="POST")
+
+
+def grok_init(event: dict, meta: dict, enforce: bool) -> None:
+    tools = event.get("tools")
+    if not isinstance(tools, list) or any(not isinstance(tool, str) or not tool or "," in tool for tool in tools):
+        raise ValueError("Grok init lacks a valid tools list")
+    servers = event.get("mcp_servers", [])
+    if not isinstance(servers, list) or any(not isinstance(server, dict) for server in servers):
+        raise ValueError("Grok init lacks a valid MCP server list")
+    if not all(isinstance(event.get(key, []), list) for key in ("skills", "slash_commands")):
+        raise ValueError("Grok init lacks valid skill/command lists")
+    meta.update(tools=tools, mcp_servers=servers, skills_count=len(event.get("skills", [])),
+                slash_commands_count=len(event.get("slash_commands", [])))
+    cli_metadata(event, meta)
+    if enforce and tools:
+        meta["tools_present"] = tools
+        raise Refusal("refused_tools_present")
+    # Unknown statuses fail closed as well: a future CLI cannot silently add a connection state.
+    inactive = {"needs-auth", "pending", "disconnected", "disabled", "failed", "error", "unavailable"}
+    if any(str(server.get("status", "")).lower() not in inactive for server in servers):
+        raise Refusal("refused_mcp_connected")
+    if enforce:
+        meta["isolation"] = "enforced_no_tools"
+
+
+def grok_stream(argv: list[str], cwd: Path, env: dict, timeout: float, meta: dict,
+                enforce: bool = True) -> tuple[bytes, bytes, str]:
+    """Inspect init while the child is running, stopping before accepting any report."""
+    chunks, initialized, result = [], False, None
+    expired = threading.Event()
+    with tempfile.TemporaryFile() as errors:
+        with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
+                              cwd=cwd, env=env) as proc:
+            def expire():
+                expired.set()
+                proc.kill()
+            timer = threading.Timer(timeout, expire)
+            timer.start()
+            try:
+                for line in proc.stdout:
+                    chunks.append(line)
+                    try:
+                        event = json.loads(line, parse_constant=reject_constant)
+                    except ValueError:
+                        if b"You are not authenticated." in line:
+                            raise Refusal("refused_not_authenticated") from None
+                        raise
+                    if not isinstance(event, dict):
+                        if b"You are not authenticated." in line:
+                            raise Refusal("refused_not_authenticated")
+                        raise ValueError("Grok event is not an object")
+                    if event.get("type") == "system" and event.get("subtype") == "init":
+                        if initialized:
+                            raise ValueError("duplicate Grok init event")
+                        initialized = True
+                        grok_init(event, meta, enforce)
+                    elif not initialized:
+                        raise Refusal("refused_no_init_event")
+                    elif event.get("type") == "result":
+                        result = event
+                    elif event.get("type") == "assistant":
+                        cli_metadata(event.get("message", {}), meta)
+                meta["exit_status"] = proc.wait()
+                errors.seek(0)
+                stderr = errors.read()
+                if b"You are not authenticated." in stderr:
+                    raise Refusal("refused_not_authenticated")
+                if expired.is_set():
+                    raise subprocess.TimeoutExpired(argv, timeout, b"".join(chunks), stderr)
+                if not initialized:
+                    raise Refusal("refused_no_init_event")
+                if not isinstance(result, dict) or not isinstance(result.get("result"), str):
+                    raise ValueError("Grok result is not text")
+                meta.update(cost_usd=result.get("total_cost_usd"), usage=result.get("usage"))
+                if result.get("is_error") or result.get("subtype") != "success":
+                    raise ValueError("Grok result reported failure")
+                return b"".join(chunks), stderr, result["result"]
+            except BaseException as exc:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                errors.seek(0)
+                # Preserve partial evidence even when init refuses the running child.
+                exc.raw_output = b"".join(chunks)
+                exc.stderr_output = errors.read()
+                meta["exit_status"] = proc.returncode
+                if b"You are not authenticated." in exc.stderr_output:
+                    refusal = Refusal("refused_not_authenticated")
+                    refusal.raw_output, refusal.stderr_output = exc.raw_output, exc.stderr_output
+                    raise refusal from None
+                raise
+            finally:
+                timer.cancel()
+
+
+def prepare_grok(meta: dict, cwd: Path, env: dict, timeout: float) -> None:
+    binary = os.environ.get("GROK_BIN") or shutil.which("grok") or "grok"
+    meta.update(grok_binary=binary, grok_discovered_tools=[])
+    env["GROK_MEMORY"] = "0"
+    deadline = time.monotonic() + timeout
+    with GROK_PROBE_LOCK:
+        remaining = max(.001, deadline - time.monotonic())
+        version = subprocess.run([binary, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
+                                 timeout=remaining, cwd=cwd, env=env, check=False)
+        if b"You are not authenticated." in version.stdout + version.stderr:
+            raise Refusal("refused_not_authenticated")
+        if version.returncode != 0 or not version.stdout.strip():
+            raise ValueError("cannot determine Grok CLI version")
+        cli_version = version.stdout.decode("utf-8").strip()
+        meta["grok_cli_version"] = cli_version
+        cache_key = (binary, cli_version)
+        cached = GROK_PROBES.get(cache_key)
+        if cached is None:
+            probe = {"resolved_models": [], "cost_usd": None}
+            with tempfile.TemporaryDirectory(prefix="") as directory:
+                path = Path(directory).resolve() / "prompt.txt"
+                path.write_text("Reply only OK. Do not use tools.", encoding="utf-8")
+                argv = grok_argv(binary, str(path), cwd, "low", [])
+                probe["argv"] = grok_argv(binary, "<prompt-file>", cwd, "low", [])
+                try:
+                    grok_stream(argv, cwd, env, max(.001, deadline - time.monotonic()), probe, enforce=False)
+                finally:
+                    meta["probe_cost_usd"] = probe.get("cost_usd")
+                    meta["probe_usage"] = probe.get("usage")
+                    meta["grok_probe"] = probe
+            if probe.get("exit_status") != 0:
+                raise ValueError("Grok discovery probe failed")
+            cached = {"tools": probe["tools"], "cost_usd": probe.get("cost_usd"), "usage": probe.get("usage")}
+            GROK_PROBES[cache_key] = cached
+            meta["probe_cache_hit"] = False
+        else:
+            meta.update(probe_cache_hit=True, probe_cost_usd=0, probe_usage=None)
+        meta["grok_discovered_tools"] = cached["tools"]
+
+
+def invoke_mock(seat, prompt, cwd, seat_dir, env, timeout, meta, argv):
+    raw = Path(seat["fixture"]).read_bytes()
+    meta["exit_status"] = 0
+    return raw, b"", "```json\n" + raw.decode("utf-8") + "\n```"
+
+
+def invoke_claude(seat, prompt, cwd, seat_dir, env, timeout, meta, argv):
+    proc = subprocess.run(argv, input=prompt.encode("utf-8"), capture_output=True,
+                          cwd=cwd, timeout=timeout, check=False, env=env)
+    meta["exit_status"] = proc.returncode
+    try:
+        envelope = json.loads(proc.stdout)
+        if not isinstance(envelope.get("result"), str):
+            raise ValueError("Claude result is not text")
+        cli_metadata(envelope, meta)
+        if envelope.get("is_error"):
+            meta["error"] = "CLI reported is_error"
+        return proc.stdout, proc.stderr, envelope["result"]
+    except (ValueError, AttributeError) as exc:
+        exc.raw_output, exc.stderr_output = proc.stdout, proc.stderr
+        raise
+
+
+def invoke_codex(seat, prompt, cwd, seat_dir, env, timeout, meta, argv):
+    proc = subprocess.run(argv, input=prompt.encode("utf-8"), capture_output=True,
+                          cwd=cwd, timeout=timeout, check=False, env=env)
+    meta["exit_status"] = proc.returncode
+    try:
+        for line in proc.stdout.decode("utf-8").splitlines():
+            cli_metadata(json.loads(line), meta)
+        return proc.stdout, proc.stderr, (seat_dir / "last_message.txt").read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        exc.raw_output, exc.stderr_output = proc.stdout, proc.stderr
+        raise
+
+
+def invoke_grok(seat, prompt, cwd, seat_dir, env, timeout, meta, argv):
+    with tempfile.TemporaryDirectory(prefix="") as directory:
+        path = Path(directory).resolve() / "prompt.txt"
+        path.write_text(prompt, encoding="utf-8")
+        launch = list(argv)
+        launch[launch.index("--prompt-file") + 1] = str(path)
+        return grok_stream(launch, cwd, env, timeout, meta)
+
+
+def invoke_gemini(seat, prompt, cwd, seat_dir, env, timeout, meta, argv):
+    key = env.get("GEMINI_API_KEY")
+    if not key:
+        raise Refusal("refused_not_authenticated")
+    try:
+        with request.urlopen(gemini_request(seat, prompt, key), timeout=timeout) as response:
+            raw = response.read()
+    except urlerror.HTTPError as exc:
+        raise ValueError(f"Gemini HTTP error: {exc.code}") from None
+    except http.client.HTTPException as exc:
+        failure = ValueError("provider_response_unusable")
+        failure.raw_output = getattr(exc, "partial", b"").replace(key.encode("utf-8"), b"[redacted]")
+        raise failure from None
+    except (urlerror.URLError, OSError, ValueError):
+        raise ValueError("Gemini request failed") from None
+    # Do not persist credentials even if a provider echoes one in its response.
+    raw = raw.replace(key.encode("utf-8"), b"[redacted]")
+    try:
+        envelope = json.loads(raw, parse_constant=reject_constant)
+        if not isinstance(envelope, dict):
+            raise ValueError("response is not an object")
+        meta.update(usageMetadata=envelope.get("usageMetadata"), modelVersion=envelope.get("modelVersion"), exit_status=0)
+        if isinstance(envelope.get("modelVersion"), str):
+            meta["resolved_models"] = [envelope["modelVersion"]]
+        candidates = envelope.get("candidates", [])
+        if len(candidates) != 1:
+            raise ValueError("expected exactly one Gemini candidate")
+        if isinstance(candidates[0], dict) and isinstance(candidates[0].get("finishReason"), str):
+            meta["finish_reason"] = candidates[0]["finishReason"]
+        parts = candidates[0]["content"]["parts"]
+        text = "".join(part["text"] for part in parts if "text" in part and not part.get("thought"))
+        if not text.strip():
+            raise ValueError("response has no report text")
+        return raw, b"", text
+    except (ValueError, LookupError, TypeError, AttributeError):
+        failure = ValueError("provider_response_unusable" +
+                             (f": finish_reason={meta['finish_reason']}" if "finish_reason" in meta else ""))
+        failure.raw_output = raw
+        raise failure from None
+
+
+BACKENDS = {
+    "claude": {"vendor": "anthropic", "isolation": "enforced_no_tools", "host_configuration": "user_level_loaded",
+               "argv": lambda s, c, d, m, meta: claude_argv(s["model_alias"], s.get("effort")), "invoke": invoke_claude},
+    "codex": {"vendor": "openai", "isolation": "enforced_no_tools", "host_configuration": "user_config_ignored",
+              "argv": lambda s, c, d, m, meta: codex_argv(c, d / "last_message.txt", m), "invoke": invoke_codex},
+    "grok": {"vendor": "xai", "isolation": "enforced_no_tools", "host_configuration": "user_level_loaded",
+             "argv": lambda s, c, d, m, meta: grok_argv(meta.get("grok_binary", "grok"), "<prompt-file>", c,
+                                                       s["effort"], meta.get("grok_discovered_tools", [])),
+             "invoke": invoke_grok},
+    "gemini_api": {"vendor": "google", "isolation": "enforced_no_tools", "host_configuration": "not_loaded",
+                   "argv": lambda s, c, d, m, meta: ["gemini_api", "POST", gemini_url(s["model_alias"])],
+                   "invoke": invoke_gemini},
+    "mock": {"vendor": "mock", "isolation": "mock_fixture",
+             "argv": lambda s, c, d, m, meta: ["mock", "--fixture", s["fixture"]], "invoke": invoke_mock},
+}
+PROVIDERS = {name: backend["vendor"] for name, backend in BACKENDS.items() if name != "mock"}
+ISOLATION = {name: backend["isolation"] for name, backend in BACKENDS.items()}
+
+
+def seat_vendor(seat: dict) -> str:
+    return seat["vendor"] if seat["backend"] == "mock" else BACKENDS[seat["backend"]]["vendor"]
+
 def run_seat(seat: dict, plan: dict, instructions: str, profile: str, hashes: dict,
-             out_dir: Path, lock: threading.Lock) -> dict:
+             out_dir: Path, lock: threading.Lock, models: dict) -> dict:
     seat_dir = out_dir / seat["id"]
     seat_dir.mkdir()
     cwd = Path(tempfile.mkdtemp(prefix="")).resolve()
-    backend = seat["backend"]
-    vendor = seat["vendor"] if backend == "mock" else PROVIDERS[backend]
-    meta = {"seat": seat["id"], "role": seat["role"], "backend": backend, "vendor": vendor,
-            "model_alias": seat["model_alias"], "resolved_models": [], "cost_usd": None,
-            "isolation": ISOLATION[backend], "working_directory": str(cwd),
+    backend = BACKENDS[seat["backend"]]
+    meta = {"seat": seat["id"], "role": seat["role"], "backend": seat["backend"], "vendor": seat_vendor(seat),
+            "model_alias": seat["model_alias"], "effort": seat.get("effort"), "resolved_models": [], "cost_usd": None,
+            "isolation": "mock_fixture" if seat["backend"] == "mock" else "unverified", "working_directory": str(cwd),
             "json_parsed": False, "validated": False, "exit_status": None, **hashes}
-    if backend != "mock":
-        meta["host_configuration"] = "user_level_loaded"
+    if "host_configuration" in backend:
+        meta["host_configuration"] = backend["host_configuration"]
     child_env = os.environ.copy()
     child_env["GIT_CEILING_DIRECTORIES"] = str(cwd.parent)
-    routing_overrides = [name for name in ROUTING_OVERRIDES.get(backend, ()) if name in child_env]
-    contamination = context_markers(cwd)
-    if cwd.is_relative_to(out_dir):
-        contamination.append("working directory is inside run output")
-    output_name = "events.jsonl" if backend == "codex" else "raw.json"
+    output_name = "events.jsonl" if seat["backend"] in ("codex", "grok") else "raw.json"
     meta["raw_output_file"] = output_name
     started = time.monotonic()
+    deadline = started + seat.get("timeout_seconds", plan.get("timeout_seconds", DEFAULT_TIMEOUT))
     raw, stderr, report_text = b"", b"", ""
-    argv = (claude_argv(seat["model_alias"]) if backend == "claude" else
-            codex_argv(cwd, seat_dir / "last_message.txt") if backend == "codex" else
-            ["mock", "--fixture", seat["fixture"]])
+    prompt = ""
+    argv, journal_started = [], False
     try:
-        document = Path(seat["document"]).read_bytes()
-        prompt = build_prompt(instructions, profile, seat["role"], document.decode("utf-8"))
-        meta.update(document_sha256=sha(document), prompt_sha256=sha(prompt.encode("utf-8")))
-        for name in ("prompt", "document", "instruction", "profile"):
-            (seat_dir / f"{name}.sha256").write_text(meta[f"{name}_sha256"] + "\n", encoding="ascii")
-    except (OSError, ValueError) as exc:
-        meta["error"] = str(exc)
-        meta["status"] = "failed_input"
-    # Even a refused/input-failed attempt receives a paired journal record.
-    append_event(out_dir, lock, {"event": "start", "seat": seat["id"], "prompt_sha256": meta.get("prompt_sha256"),
-                                 "argv": argv, "start_time": now()})
-    try:
-        if "error" in meta:
-            pass
-        elif routing_overrides:
-            meta.update(status="refused_provider_routing_override", provider_routing_override_variables=routing_overrides)
-        elif vendor not in seat["document_providers_allowed"]:
-            meta["status"] = "refused_provider_not_allowed"
-        elif contamination:
-            meta.update(status="refused_context_contamination", context_contamination=contamination)
-        else:
-            timeout = seat.get("timeout_seconds", plan.get("timeout_seconds", DEFAULT_TIMEOUT))
-            if backend == "mock":
-                raw = Path(seat["fixture"]).read_bytes()
-                # Fixtures are JSON objects; the report follows the real extraction path.
-                report_text = "```json\n" + raw.decode("utf-8") + "\n```"
-                meta["exit_status"] = 0
-            else:
-                proc = subprocess.run(argv, input=prompt.encode("utf-8"), capture_output=True,
-                                      cwd=cwd, timeout=timeout, check=False, env=child_env)
-                raw, stderr = proc.stdout, proc.stderr
-                meta["exit_status"] = proc.returncode
-                if backend == "claude":
-                    envelope = json.loads(raw)
-                    result = envelope.get("result")
-                    if not isinstance(result, str):
-                        raise ValueError("Claude result is not text")
-                    report_text = result
-                    cli_metadata(envelope, meta)
-                    if envelope.get("is_error"):
-                        meta["error"] = "CLI reported is_error"
-                else:
-                    report_text = (seat_dir / "last_message.txt").read_text(encoding="utf-8")
-                    # Some CLI versions include the resolved model/cost in events.
-                    for line in raw.decode("utf-8").splitlines():
-                        cli_metadata(json.loads(line), meta)
-            report = extract_report(report_text)
-            meta["json_parsed"] = True
-            write_json(seat_dir / "report.json", report)
-            errors = validate_report(report, seat["role"])
-            meta.update(validated=not errors, validation_errors=errors)
-            meta["status"] = "completed" if not errors and not meta.get("error") and meta["exit_status"] == 0 else "failed"
-    except subprocess.TimeoutExpired as exc:
-        raw, stderr = exc.stdout or b"", exc.stderr or b""
-        meta.update(status="timed_out", error=f"timeout after {exc.timeout} seconds")
-    except (OSError, ValueError, TypeError, AttributeError) as exc:
-        meta.update(status="failed", error=str(exc))
+        try:
+            document = Path(seat["document"]).read_bytes()
+            prompt = build_prompt(instructions, profile, seat["role"], document.decode("utf-8"))
+            meta.update(document_sha256=sha(document), prompt_sha256=sha(prompt.encode("utf-8")))
+            for name in ("prompt", "document", "instruction", "profile"):
+                (seat_dir / f"{name}.sha256").write_text(meta[f"{name}_sha256"] + "\n", encoding="ascii")
+            routing = [name for name in ROUTING_OVERRIDES.get(seat["backend"], ()) if name in child_env]
+            contamination = context_markers(cwd)
+            if cwd.is_relative_to(out_dir):
+                contamination.append("working directory is inside run output")
+            if meta["vendor"] not in seat["document_providers_allowed"]:
+                raise Refusal("refused_provider_not_allowed")
+            if routing:
+                meta["provider_routing_override_variables"] = routing
+                raise Refusal("refused_provider_routing_override")
+            if contamination:
+                meta["context_contamination"] = contamination
+                raise Refusal("refused_context_contamination")
+            if seat["backend"] == "grok":
+                prepare_grok(meta, cwd, child_env, max(.001, deadline - time.monotonic()))
+        except (OSError, ValueError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:
+            meta.update(status=exc.status if isinstance(exc, Refusal) else "failed_input", error=str(exc))
+            raw, stderr = getattr(exc, "raw_output", b""), getattr(exc, "stderr_output", b"")
+        argv = backend["argv"](seat, cwd, seat_dir, models, meta)
+        append_event(out_dir, lock, {"event": "start", "seat": seat["id"], "prompt_sha256": meta.get("prompt_sha256"),
+                                     "argv": argv, "backend": seat["backend"], "start_time": now()})
+        journal_started = True
+        try:
+            if "status" not in meta:
+                if seat["backend"] in ("claude", "codex", "grok"):
+                    meta["applied_settings"] = {
+                        "model": argv[argv.index("--model") + 1] if "--model" in argv else None,
+                        "effort": next((argv[i + 1] for i, arg in enumerate(argv)
+                                        if arg in ("--effort", "--reasoning-effort")), None),
+                    }
+                    meta["effort"] = meta["applied_settings"]["effort"]
+                raw, stderr, report_text = backend["invoke"](seat, prompt, cwd, seat_dir, child_env,
+                                                             (max(.001, deadline - time.monotonic()) if seat["backend"] == "grok" else
+                                                              seat.get("timeout_seconds", plan.get("timeout_seconds", DEFAULT_TIMEOUT))), meta, argv)
+                meta["isolation"] = backend["isolation"]
+                report = extract_report(report_text)
+                meta["json_parsed"] = True
+                write_json(seat_dir / "report.json", report)
+                errors = validate_report(report, seat["role"])
+                meta.update(validated=not errors, validation_errors=errors)
+                meta["status"] = "completed" if not errors and not meta.get("error") and meta["exit_status"] == 0 else "failed"
+        except subprocess.TimeoutExpired as exc:
+            raw, stderr = exc.stdout or b"", exc.stderr or b""
+            meta.update(status="timed_out", error=f"timeout after {exc.timeout} seconds")
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            raw, stderr = getattr(exc, "raw_output", raw), getattr(exc, "stderr_output", stderr)
+            meta.update(status=exc.status if isinstance(exc, Refusal) else "failed", error=str(exc))
+    except Exception as exc:
+        raw, stderr = getattr(exc, "raw_output", raw), getattr(exc, "stderr_output", stderr)
+        meta.update(status="failed", error=type(exc).__name__, error_type=type(exc).__name__)
     finally:
-        (seat_dir / output_name).write_bytes(raw)
-        (seat_dir / "stderr.txt").write_bytes(stderr)
-        (seat_dir / "report.md").write_text(report_text, encoding="utf-8")
-        if backend == "codex":
-            meta.update(audit_codex(raw.decode("utf-8", errors="replace"), cwd))
-            if not meta["audit_clean"] and meta["status"] == "completed":
-                meta["status"] = "failed_audit"
-        meta.update(duration_seconds=round(time.monotonic() - started, 6), output_sha256=sha(raw))
-        meta["report_sha256"] = sha((seat_dir / "report.json").read_bytes()) if (seat_dir / "report.json").exists() else None
-        write_json(seat_dir / "meta.json", meta)
-        append_event(out_dir, lock, {"event": "end", "seat": seat["id"], "exit_status": meta["exit_status"],
-                                     "status": meta["status"], "output_sha256": sha(raw), "end_time": now()})
-        shutil.rmtree(cwd)
+        try:
+            if not journal_started:
+                append_event(out_dir, lock, {"event": "start", "seat": seat["id"], "prompt_sha256": meta.get("prompt_sha256"),
+                                             "argv": argv, "backend": seat["backend"], "start_time": now()})
+            meta.setdefault("status", "failed")
+            (seat_dir / output_name).write_bytes(raw)
+            (seat_dir / "stderr.txt").write_bytes(stderr)
+            (seat_dir / "report.md").write_text(report_text, encoding="utf-8")
+            try:
+                if seat["backend"] == "codex":
+                    meta.update(audit_codex(raw.decode("utf-8", errors="replace"), cwd))
+                    if not meta["audit_clean"]:
+                        meta["isolation"] = "audited_read_only_sandbox"
+                        if meta["status"] == "completed":
+                            meta["status"] = "failed_audit"
+            except Exception as exc:
+                meta.update(status="failed_audit", isolation="audited_read_only_sandbox", audit_clean=False, error=f"audit failed: {exc}")
+            finally:
+                meta.update(duration_seconds=round(time.monotonic() - started, 6), output_sha256=sha(raw))
+                meta["report_sha256"] = sha((seat_dir / "report.json").read_bytes()) if (seat_dir / "report.json").exists() else None
+                write_json(seat_dir / "meta.json", meta)
+                append_event(out_dir, lock, {"event": "end", "seat": seat["id"], "exit_status": meta["exit_status"],
+                                             "status": meta["status"], "output_sha256": sha(raw), "end_time": now()})
+        finally:
+            shutil.rmtree(cwd)
     return meta
 
 
 def run_plan(plan_path: Path, max_parallel: int = 6, out_dir: Path | None = None,
              allow_in_repo: bool = False) -> int:
     plan = read_json(plan_path)
-    validate_plan(plan)
+    instructions, profile, hashes = checked_texts(plan["venue"])
+    models_text = (VENUES / "models.json").read_text(encoding="utf-8")
+    models = json.loads(models_text)
+    validate_plan(plan, models)
     if max_parallel < 1:
         raise ValueError("max-parallel must be positive")
-    instructions, profile, hashes = checked_texts(plan["venue"])
+    if out_dir is None and "out_dir" not in plan:
+        raise ValueError("plan requires --out-dir when out_dir is omitted")
+    for seat in plan["seats"]:
+        seat.setdefault("model_alias", default_alias(seat["backend"]))
     # All plan paths are relative to the plan file, never to a child cwd.
     base = plan_path.resolve().parent
     plan["out_dir"] = str(out_dir.resolve() if out_dir is not None else (base / plan["out_dir"]).resolve())
@@ -444,10 +762,10 @@ def run_plan(plan_path: Path, max_parallel: int = 6, out_dir: Path | None = None
         raise FileExistsError(f"run directory already exists: {out_dir}; choose a new --out-dir")
     out_dir.mkdir(parents=True, exist_ok=False)
     write_json(out_dir / "plan.json", plan)
-    write_json(out_dir / "inputs.json", {"venue": plan["venue"], **hashes})
+    write_json(out_dir / "inputs.json", {"venue": plan["venue"], "models_text": models_text, **hashes})
     lock = threading.Lock()
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_parallel) as pool:
-        futures = [pool.submit(run_seat, seat, plan, instructions, profile, hashes, out_dir, lock)
+        futures = [pool.submit(run_seat, seat, plan, instructions, profile, hashes, out_dir, lock, models)
                    for seat in plan["seats"]]
         results = [future.result() for future in futures]
     print(json.dumps({"run_dir": str(out_dir), "seats": results}, indent=2, sort_keys=True))
@@ -460,6 +778,8 @@ def manifest_drift(inputs: dict) -> dict:
     except (OSError, ValueError, KeyError):
         return {"manifest_drift": True, "manifest_drift_files": ["manifest.json"]}
     names = {"reviewer_instructions.md": "instruction_sha256", f"profiles/{inputs['venue']}.md": "profile_sha256"}
+    if "models_sha256" in inputs:
+        names["models.json"] = "models_sha256"
     differing = sorted(name for name, key in names.items() if current.get(name) != inputs.get(key))
     return {"manifest_drift": bool(differing), "manifest_drift_files": differing}
 
@@ -471,7 +791,6 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
         errors.extend(f"{path.relative_to(run_dir)}: unjournaled report" for path in run_dir.rglob("report.json"))
         return [], errors, {}
     plan = read_json(run_dir / "plan.json")
-    validate_plan(plan)
     errors, rows, events = [], [], []
     try:
         events = [json.loads(line) for line in (run_dir / "invocations.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -493,16 +812,35 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
         inputs = read_json(run_dir / "inputs.json")
         if inputs["venue"] != plan["venue"]:
             raise ValueError("input venue differs from run plan")
-        for key in ("instruction_sha256", "profile_sha256"):
+        if "models_text" in inputs:
+            models_snapshot = "present"
+            models_text = inputs["models_text"]
+            if sha(models_text.encode("utf-8")) != inputs.get("models_sha256"):
+                raise ValueError("models snapshot hash mismatch")
+        else:
+            models_snapshot = "absent_used_current"
+            models_text = (VENUES / "models.json").read_text(encoding="utf-8")
+            if sha(models_text.encode("utf-8")) != read_json(VENUES / "manifest.json")["sha256"].get("models.json"):
+                raise ValueError("current models manifest mismatch")
+        models = json.loads(models_text)
+        validate_plan(plan, models)
+        plan["models_snapshot"] = models_snapshot
+        hash_keys = ["instruction_sha256", "profile_sha256"]
+        if "models_sha256" in inputs:
+            hash_keys.append("models_sha256")
+        for key in hash_keys:
             if not isinstance(inputs.get(key), str) or not re.fullmatch(r"[0-9a-f]{64}", inputs[key]):
                 raise ValueError(f"invalid input hash: {key}")
             hashes[key] = inputs[key]
         plan.update(manifest_drift(inputs))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         errors.append(f"run inputs: {exc}")
+        models = read_json(VENUES / "models.json")
+    plan["run_errors"] = list(errors)
+    plan["excluded_seats"] = []
     for seat in plan["seats"]:
         sid, seat_dir = seat["id"], run_dir / seat["id"]
-        problems = []
+        problems, status = [], None
         seat_events = [event for event in events if event.get("seat") == sid]
         if [event.get("event") for event in seat_events] != ["start", "end"]:
             problems.append("unjournaled: expected exactly one start then one end")
@@ -510,39 +848,39 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
             meta = read_json(seat_dir / "meta.json")
             if not isinstance(meta, dict):
                 raise ValueError("metadata must be an object")
-            report = read_json(seat_dir / "report.json")
-            problems.extend(validate_report(report, seat["role"]))
-            vendor = seat["vendor"] if seat["backend"] == "mock" else PROVIDERS[seat["backend"]]
+            status = meta.get("status")
+            vendor = seat_vendor(seat)
             for key, value in {"seat": sid, "role": seat["role"], "backend": seat["backend"],
-                               "vendor": vendor, "model_alias": seat["model_alias"],
+                               "vendor": vendor, "model_alias": seat["model_alias"], "effort": seat.get("effort"),
                                "isolation": ISOLATION[seat["backend"]], **hashes}.items():
                 if meta.get(key) != value:
                     problems.append(f"metadata mismatch: {key}")
             cwd = Path(meta["working_directory"])
             if not cwd.is_absolute():
                 problems.append("working directory must be absolute")
-            if seat["backend"] != "mock" and meta.get("host_configuration") != "user_level_loaded":
+            if (seat["backend"] != "mock" and meta.get("host_configuration")
+                    != BACKENDS[seat["backend"]]["host_configuration"]):
                 problems.append("metadata mismatch: host_configuration")
             for key in ("prompt", "document", "instruction", "profile"):
                 if (seat_dir / f"{key}.sha256").read_text().strip() != meta.get(f"{key}_sha256"):
                     problems.append(f"hash record mismatch: {key}")
-            raw_file = "events.jsonl" if seat["backend"] == "codex" else "raw.json"
+            raw_file = "events.jsonl" if seat["backend"] in ("codex", "grok") else "raw.json"
             output_sha = sha((seat_dir / raw_file).read_bytes())
-            if output_sha != meta.get("output_sha256") or sha((seat_dir / "report.json").read_bytes()) != meta.get("report_sha256"):
-                problems.append("output/report hash mismatch")
+            if output_sha != meta.get("output_sha256"):
+                problems.append("output_hash_mismatch: output/report hash mismatch")
             if len(seat_events) == 2:
                 start, end = seat_events
                 argv = start.get("argv")
                 if (start.get("prompt_sha256") != meta.get("prompt_sha256") or not start.get("start_time")
-                        or not isinstance(argv, list) or not argv or argv[0] != seat["backend"] or not end.get("end_time")
+                        or not isinstance(argv, list) or not argv or start.get("backend", seat["backend"]) != seat["backend"] or not end.get("end_time")
                         or end.get("output_sha256") != output_sha or end.get("exit_status") != meta.get("exit_status")
                         or end.get("status") != meta.get("status")):
-                    problems.append("journal evidence mismatch")
+                    problems.append("journal_binding_mismatch: journal evidence mismatch")
                 if seat["backend"] != "mock":
-                    expected_argv = (claude_argv(seat["model_alias"]) if seat["backend"] == "claude" else
-                                     codex_argv(cwd, Path(plan["out_dir"]) / sid / "last_message.txt"))
+                    expected_argv = BACKENDS[seat["backend"]]["argv"](
+                        seat, cwd, Path(plan["out_dir"]) / sid, models, meta)
                     if argv != expected_argv:
-                        problems.append("journal argv differs from backend launch builder")
+                        problems.append("journal_binding_mismatch: journal argv differs from backend launch builder")
             if (meta.get("status") != "completed" or meta.get("exit_status") != 0
                     or meta.get("json_parsed") is not True or meta.get("validated") is not True
                     or vendor not in seat["document_providers_allowed"]):
@@ -551,19 +889,44 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
                 audit = audit_codex((seat_dir / raw_file).read_text(), cwd)
                 if not audit["audit_clean"] or meta.get("audit_clean") is not True:
                     problems.append("Codex audit not clean")
-            rows.append({"seat": sid, "vendor": vendor, "model_alias": seat["model_alias"],
-                         "role": seat["role"], "decision": report["decision"],
-                         "decision_probabilities": report["decision_probabilities"]})
+            if seat["backend"] == "grok":
+                audit_meta = {"resolved_models": [], "cost_usd": None}
+                stream = [json.loads(line) for line in (seat_dir / raw_file).read_text().splitlines()]
+                if not all(isinstance(event, dict) for event in stream):
+                    raise ValueError("Grok invalid_event: JSON event must be an object")
+                init = [event for event in stream if event.get("type") == "system" and event.get("subtype") == "init"]
+                if len(init) != 1:
+                    problems.append("Grok audit: expected exactly one init event")
+                else:
+                    grok_init(init[0], audit_meta, True)
+                    for key in ("tools", "mcp_servers", "skills_count", "slash_commands_count"):
+                        if meta.get(key) != audit_meta.get(key):
+                            problems.append(f"Grok audit metadata mismatch: {key}")
+            report = read_json(seat_dir / "report.json")
+            problems.extend(validate_report(report, seat["role"]))
+            if sha((seat_dir / "report.json").read_bytes()) != meta.get("report_sha256"):
+                problems.append("report_hash_mismatch: report hash mismatch")
+            if not problems:
+                rows.append({"seat": sid, "vendor": vendor, "model_alias": seat["model_alias"],
+                             "effort": seat.get("effort"), "role": seat["role"], "decision": report["decision"],
+                             "decision_probabilities": report["decision_probabilities"]})
         except (OSError, ValueError, KeyError, TypeError) as exc:
             problems.append(str(exc))
+        if problems:
+            if status == "completed" or not isinstance(status, str) or not status:
+                reason = "completed_seat_evidence_invalid" if status == "completed" else "seat_status_unavailable"
+                plan["run_errors"].append(f"{reason}: {sid}: " + "; ".join(problems))
+            else:
+                plan["excluded_seats"].append({"id": sid, "vendor": seat_vendor(seat), "role": seat["role"],
+                                               "reason": status, "details": problems})
         errors.extend(f"{sid}: {problem}" for problem in problems)
     return rows, errors, plan
 
 
-def summarize(run_dir: Path) -> dict:
+def summarize(run_dir: Path, strict: bool = False) -> dict:
     rows, errors, plan = inspect_run(run_dir)
-    if errors:
-        raise ValueError("cannot summarize invalid run: " + "; ".join(errors))
+    if (strict and errors) or plan.get("run_errors") or not plan:
+        raise ValueError("cannot summarize invalid run: " + "; ".join(plan.get("run_errors") or errors))
     vendors = {}
     for vendor in sorted({row["vendor"] for row in rows}):
         members = [row for row in rows if row["vendor"] == vendor]
@@ -572,8 +935,13 @@ def summarize(run_dir: Path) -> dict:
     contains_mock = any(seat["backend"] == "mock" for seat in plan["seats"])
     summary = {"venue": plan["venue"], "contains_mock": contains_mock, "live_run": not contains_mock,
                "manifest_drift": plan["manifest_drift"], "manifest_drift_files": plan["manifest_drift_files"],
-               "seats": rows, "vendor_probabilities": vendors,
-               "panel_probabilities": {decision: math.fsum(v[decision] for v in vendors.values()) / len(vendors)
+               "models_snapshot": plan["models_snapshot"],
+               "seats": rows, "excluded_seats": plan["excluded_seats"], "vendor_probabilities": vendors,
+               "vendor_seat_counts": {vendor: sum(row["vendor"] == vendor for row in rows)
+                                      for vendor in sorted({seat_vendor(seat) for seat in plan["seats"]})},
+               "missing_vote": sorted({seat_vendor(seat) for seat in plan["seats"]} - vendors.keys()),
+               "insufficient_vendors": len(vendors) < 2,
+               "panel_probabilities": {decision: math.fsum(v[decision] for v in vendors.values()) / len(vendors) if vendors else None
                                        for decision in DECISIONS}}
     write_json(run_dir / "summary.json", summary)
     return summary
@@ -588,7 +956,10 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--out-dir", type=Path, help="override plan out_dir (relative to the current directory)")
     run.add_argument("--allow-in-repo", action="store_true", help="allow run output inside a git work tree")
     for name in ("validate", "summarize"):
-        commands.add_parser(name).add_argument("--run-dir", type=Path, required=True)
+        sub = commands.add_parser(name)
+        sub.add_argument("--run-dir", type=Path, required=True)
+        if name == "summarize":
+            sub.add_argument("--strict", action="store_true", help="refuse any failed or invalid seat")
     args = parser.parse_args(argv)
     try:
         if args.command == "run":
@@ -596,10 +967,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "validate":
             _, errors, plan = inspect_run(args.run_dir.resolve())
             print(json.dumps({"valid": not errors, "errors": errors,
+                              "models_snapshot": plan.get("models_snapshot"),
                               "manifest_drift": plan.get("manifest_drift", False),
                               "manifest_drift_files": plan.get("manifest_drift_files", [])}, indent=2))
             return int(bool(errors))
-        print(json.dumps(summarize(args.run_dir.resolve()), indent=2, sort_keys=True))
+        print(json.dumps(summarize(args.run_dir.resolve(), strict=args.strict), indent=2, sort_keys=True))
         return 0
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"venue_panel: {exc}", file=sys.stderr)

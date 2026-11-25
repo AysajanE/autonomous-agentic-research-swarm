@@ -82,7 +82,10 @@ class VenuePanelTest(unittest.TestCase):
         self.plan["seats"] = self.plan["seats"][:1]
         seat = self.plan["seats"][0]
         seat["backend"] = backend
+        seat["model_alias"] = panel.default_alias(backend)
         seat["document_providers_allowed"] = [panel.PROVIDERS[backend]]
+        if backend == "grok":
+            seat["effort"] = "low"
         del seat["vendor"], seat["fixture"]
         return seat
 
@@ -92,6 +95,7 @@ class VenuePanelTest(unittest.TestCase):
                 if self.plan["seats"][0]["backend"] == "mock":
                     self.make_live(backend)
                 self.plan["seats"][0]["backend"] = backend
+                self.plan["seats"][0]["model_alias"] = panel.default_alias(backend)
                 self.plan["seats"][0]["document_providers_allowed"] = [panel.PROVIDERS[backend]]
                 self.plan["out_dir"] = str(self.base / backend)
                 self.out = Path(self.plan["out_dir"])
@@ -124,7 +128,7 @@ class VenuePanelTest(unittest.TestCase):
                 self.assertEqual(panel.inspect_run(self.out)[1], [])
                 meta = panel.read_json(self.out / "editor/meta.json")
                 self.assertEqual(meta["resolved_models"], ["resolved-test-model"])
-                self.assertEqual(meta["host_configuration"], "user_level_loaded")
+                self.assertEqual(meta["host_configuration"], "user_config_ignored" if backend == "codex" else "user_level_loaded")
                 self.assertFalse(Path(meta["working_directory"]).exists())
                 self.assertTrue(meta["json_parsed"] and meta["validated"])
                 if backend == "codex":
@@ -134,7 +138,7 @@ class VenuePanelTest(unittest.TestCase):
 
     def test_provider_refused_before_launch_other_seats_continue(self):
         seat = self.plan["seats"][0]
-        seat.update(backend="codex", document_providers_allowed=["anthropic"])
+        seat.update(backend="codex", model_alias="default", document_providers_allowed=["anthropic"])
         del seat["vendor"], seat["fixture"]
         with mock.patch.object(panel.subprocess, "run", side_effect=AssertionError("must not launch")):
             self.assertEqual(self.run_plan(), 1)
@@ -144,12 +148,12 @@ class VenuePanelTest(unittest.TestCase):
         self.assertEqual(panel.read_json(self.out / "methods/meta.json")["status"], "completed")
         self.assertTrue(panel.inspect_run(self.out)[1])
         with self.assertRaisesRegex(ValueError, "invalid run"):
-            panel.summarize(self.out)
+            panel.summarize(self.out, strict=True)
 
     def test_manifest_tampering_refuses_before_launch(self):
         venues = self.base / "venues"
         shutil.copytree(panel.VENUES, venues)
-        for path in (venues / "reviewer_instructions.md", venues / "profiles/management_science.md"):
+        for path in (venues / "reviewer_instructions.md", venues / "profiles/management_science.md", venues / "models.json"):
             with self.subTest(path=path.name):
                 original = path.read_bytes()
                 path.write_bytes(original + b"changed")
@@ -161,7 +165,7 @@ class VenuePanelTest(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_plan_rejects_versions_duplicate_ids_traversal_and_bad_timeouts(self):
-        for alias in ("claude-sonnet-4-5", "opus-20261124", "gpt-5.1", "sonnet@latest", "--opus"):
+        for alias in ("example-model", "unlisted_alias", "example.model", "sonnet@latest", "--opus"):
             plan = copy.deepcopy(self.plan)
             plan["seats"][0]["model_alias"] = alias
             with self.subTest(alias=alias), self.assertRaisesRegex(ValueError, "invalid plan"):
@@ -233,7 +237,7 @@ class VenuePanelTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertFalse(panel.audit_codex(self.command_event(command), cwd)["audit_clean"])
         inside = self.command_event("cat ./draft.txt", cwd=str(cwd))
-        self.assertTrue(panel.audit_codex(inside, cwd)["audit_clean"])
+        self.assertFalse(panel.audit_codex(inside, cwd)["audit_clean"])
         self.assertFalse(panel.audit_codex("not JSON", cwd)["audit_clean"])
 
     @staticmethod
@@ -262,7 +266,7 @@ class VenuePanelTest(unittest.TestCase):
         for command in ("ls", "/bin/ls -la", "cat ./draft.txt && /bin/ls .", "ls; cat draft.txt",
                         "cat draft.txt | wc -l", "./local-tool ./draft.txt", "cat draft.txt > copy.txt"):
             with self.subTest(benign=command):
-                self.assertTrue(panel.audit_codex(self.command_event(command), cwd)["audit_clean"])
+                self.assertFalse(panel.audit_codex(self.command_event(command), cwd)["audit_clean"])
 
     def test_codex_command_deduplication_binds_id_and_command(self):
         first = self.command_event("ls")
@@ -288,7 +292,7 @@ class VenuePanelTest(unittest.TestCase):
                 self.assertEqual(meta["status"], "failed_audit")
                 self.assertTrue(any(v.get("item_type") == kind and v.get("excerpt") for v in meta["audit_violations"]))
                 with self.assertRaisesRegex(ValueError, "audit"):
-                    panel.summarize(self.out)
+                    panel.summarize(self.out, strict=True)
         allowed = '\n'.join(json.dumps({"type": "item.completed", "item": {"type": kind, "text": "review"}})
                             for kind in ("agent_message", "reasoning"))
         self.assertTrue(panel.audit_codex(allowed, self.base)["audit_clean"])
@@ -364,6 +368,7 @@ class VenuePanelTest(unittest.TestCase):
                 self.assertEqual(meta["provider_routing_override_variables"], [name])
         # An override for the other backend has no effect on a Claude seat.
         self.plan["seats"][0]["backend"] = "claude"
+        self.plan["seats"][0]["model_alias"] = "sonnet"
         self.plan["seats"][0]["document_providers_allowed"] = ["anthropic"]
         self.plan["out_dir"] = str(self.base / "unaffected")
         raw = json.dumps({"result": "```json\n" + json.dumps(self.report()) + "\n```"}).encode()
@@ -409,7 +414,7 @@ class VenuePanelTest(unittest.TestCase):
         self.assertFalse(meta["audit_clean"])
         self.assertTrue(meta["validated"])
         with self.assertRaisesRegex(ValueError, "audit"):
-            panel.summarize(self.out)
+            panel.summarize(self.out, strict=True)
 
     def test_existing_directory_is_never_reused(self):
         self.assertEqual(self.run_plan(), 0)
@@ -446,7 +451,7 @@ class VenuePanelTest(unittest.TestCase):
             self.assertEqual(panel.inspect_run(out)[1], [])
             saved = panel.read_json(out / "plan.json")
             self.assertEqual(saved["seats"][0]["document"], str(copied / "manuscript.txt"))
-        self.assertTrue(Path(panel.read_json(FIXTURES / "plan_mock.json")["out_dir"]).is_absolute())
+        self.assertNotIn("out_dir", panel.read_json(FIXTURES / "plan_mock.json"))
 
     def test_documented_example_leaves_clean_checkout(self):
         repo = self.base / "checkout"
@@ -470,13 +475,14 @@ class VenuePanelTest(unittest.TestCase):
         self.assertEqual(git("status", "--porcelain"), b"")
         before = {str(p.relative_to(repo)): p.read_bytes() for p in repo.rglob("*")
                   if p.is_file() and ".git" not in p.relative_to(repo).parts}
-        out = self.base / "example-run"
-        commands = (["run", "--plan", "tests/fixtures/m7_venue_panel/plan_mock.json", "--out-dir", str(out)],
-                    ["validate", "--run-dir", str(out)], ["summarize", "--run-dir", str(out)])
-        for args in commands:
-            proc = subprocess.run(["python3.11", "scripts/venue_panel.py", *args], cwd=repo,
-                                  input=b"", capture_output=True, timeout=30)
-            self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        for iteration in range(2):
+            out = self.base / f"example-run-{iteration}"
+            commands = (["run", "--plan", "tests/fixtures/m7_venue_panel/plan_mock.json", "--out-dir", str(out)],
+                        ["validate", "--run-dir", str(out)], ["summarize", "--run-dir", str(out)])
+            for args in commands:
+                proc = subprocess.run(["python3.11", "scripts/venue_panel.py", *args], cwd=repo,
+                                      input=b"", capture_output=True, timeout=30)
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode())
         self.assertEqual(git("status", "--porcelain"), b"")
         after = {str(p.relative_to(repo)): p.read_bytes() for p in repo.rglob("*")
                  if p.is_file() and ".git" not in p.relative_to(repo).parts}
@@ -547,6 +553,656 @@ class VenuePanelTest(unittest.TestCase):
                                   input=b"", capture_output=True, timeout=30)
             self.assertEqual(proc.returncode, 0, proc.stderr.decode() + proc.stdout.decode())
             json.loads(proc.stdout)
+
+    @contextlib.contextmanager
+    def stub_grok(self, seat_fixture="grok_clean.jsonl", probe_fixture="grok_probe.jsonl", *, seat_output=None, stderr=b""):
+        panel.GROK_PROBES.clear()
+        calls = []
+        owner = self
+
+        class Process:
+            def __init__(self, argv, **kwargs):
+                self.returncode = 0
+                self.terminated = False
+                output = seat_output if calls and seat_output is not None else (FIXTURES / (probe_fixture if not calls else seat_fixture)).read_bytes()
+                self.stdout = io.BytesIO(output)
+                if calls:
+                    kwargs["stderr"].write(stderr)
+                calls.append((argv, kwargs, self))
+                owner.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+                owner.assertEqual(kwargs["env"]["GROK_MEMORY"], "0")
+                owner.assertEqual(list(Path(kwargs["cwd"]).iterdir()), [])
+                path = Path(argv[argv.index("--prompt-file") + 1])
+                owner.assertTrue(path.is_absolute() and path.is_file())
+                owner.assertFalse(path.is_relative_to(kwargs["cwd"]))
+                owner.assertFalse(path.is_relative_to(owner.out))
+                self.prompt_path = path
+                self.prompt = path.read_text()
+                if "Queue signals" in self.prompt:
+                    events = [json.loads(line) for line in (owner.out / "invocations.jsonl").read_text().splitlines()]
+                    owner.assertEqual([e["event"] for e in events], ["start"])
+                    normalized = list(argv)
+                    normalized[normalized.index("--prompt-file") + 1] = "<prompt-file>"
+                    owner.assertEqual(events[0]["argv"], normalized)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def wait(self, **kwargs):
+                return self.returncode
+
+            def terminate(self):
+                self.terminated = True
+                self.returncode = -15
+
+            def kill(self):
+                self.returncode = -9
+
+        version = subprocess.CompletedProcess([], 0, b"fixture-cli\n", b"")
+        with mock.patch.dict(panel.os.environ, {"GROK_BIN": "/fixture/grok"}), \
+                mock.patch.object(panel.subprocess, "run", return_value=version), \
+                mock.patch.object(panel.subprocess, "Popen", side_effect=Process):
+            yield calls
+
+    def enable_gemini(self):
+        seat = self.make_live("gemini_api")
+        seat.update(model_alias="example-model", effort="high")
+        venues = self.base / "venues"
+        shutil.copytree(panel.VENUES, venues)
+        models = panel.read_json(venues / "models.json")
+        models["gemini_api"]["aliases"] = ["example-model"]
+        panel.write_json(venues / "models.json", models)
+        manifest = panel.read_json(venues / "manifest.json")
+        manifest["sha256"]["models.json"] = panel.sha((venues / "models.json").read_bytes())
+        panel.write_json(venues / "manifest.json", manifest)
+        return venues
+
+    def test_new_builders_and_effort_mapping(self):
+        models = panel.read_json(panel.VENUES / "models.json")
+        codex = panel.codex_argv(self.base, self.base / "last.txt")
+        self.assertIn("--ignore-user-config", codex)
+        self.assertEqual([codex[i + 1] for i, arg in enumerate(codex) if arg == "--disable"],
+                         models["codex"]["disable_features"])
+        self.assertNotIn("--model", codex)
+        self.assertNotIn("--effort", codex)
+        self.assertEqual(panel.claude_argv("sonnet", "high")[-2:], ["--effort", "high"])
+        grok = panel.grok_argv("fixture-grok", "/temporary/prompt", self.base, "medium", ["new_tool"])
+        for flag in ("--verbatim", "--disable-web-search", "--no-subagents", "--no-plan"):
+            self.assertIn(flag, grok)
+        self.assertEqual(grok[grok.index("--sandbox") + 1], "read-only")
+        self.assertEqual(grok[grok.index("--max-turns") + 1], "1")
+        self.assertEqual(grok[grok.index("--reasoning-effort") + 1], "medium")
+        self.assertNotIn("--model", grok)
+        request = panel.gemini_request({"model_alias": "example-model", "effort": "xhigh"}, "prompt", "secret")
+        self.assertEqual(request.get_method(), "POST")
+        body = json.loads(request.data)
+        self.assertNotIn("tools", body)
+        self.assertEqual(body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "XHIGH")
+        self.assertNotIn("secret", request.full_url)
+        self.assertNotIn("secret", request.data.decode())
+
+    def test_plan_models_effort_and_optional_defaults(self):
+        for backend in ("claude", "codex", "grok", "gemini_api"):
+            plan = copy.deepcopy(self.plan)
+            seat = plan["seats"][0]
+            seat.update(backend=backend, model_alias=panel.default_alias(backend))
+            del seat["fixture"], seat["vendor"]
+            if backend == "grok":
+                seat["effort"] = "low"
+            if backend == "gemini_api":
+                with self.assertRaisesRegex(ValueError, "model_alias outside"):
+                    panel.validate_plan(plan)
+                continue
+            panel.validate_plan(plan)
+            seat["effort"] = "unlisted"
+            with self.assertRaisesRegex(ValueError, "effort outside"):
+                panel.validate_plan(plan)
+            del seat["effort"], seat["model_alias"]
+            if backend == "grok":
+                with self.assertRaisesRegex(ValueError, "invalid plan"):
+                    panel.validate_plan(plan)
+                seat["effort"] = "medium"
+            panel.validate_plan(plan)
+        self.plan["seats"][0].pop("model_alias")
+        self.assertEqual(self.run_plan(), 0)
+        self.assertEqual(panel.inspect_run(self.out)[1], [])
+
+    def test_models_snapshot_binds_extended_codex_flags(self):
+        self.make_live("codex")
+        venues = self.base / "venues"
+        shutil.copytree(panel.VENUES, venues)
+        models = panel.read_json(venues / "models.json")
+        models["codex"]["disable_features"].append("future_feature")
+        panel.write_json(venues / "models.json", models)
+        manifest = panel.read_json(venues / "manifest.json")
+        manifest["sha256"]["models.json"] = panel.sha((venues / "models.json").read_bytes())
+        panel.write_json(venues / "manifest.json", manifest)
+
+        def child(argv, **kwargs):
+            self.assertIn("future_feature", argv)
+            Path(argv[argv.index("-o") + 1]).write_text("```json\n" + json.dumps(self.report()) + "\n```")
+            return subprocess.CompletedProcess(argv, 0, b'{"type":"turn.completed"}\n', b"")
+
+        with mock.patch.object(panel, "VENUES", venues), mock.patch.object(panel.subprocess, "run", side_effect=child):
+            self.assertEqual(self.run_plan(), 0)
+        # Current pack differs, but invocation validation uses the pinned run snapshot.
+        self.assertEqual(panel.inspect_run(self.out)[1], [])
+        self.assertIn("models.json", panel.summarize(self.out)["manifest_drift_files"])
+
+    def test_grok_discovery_stream_metadata_and_journal(self):
+        seat = self.make_live("grok")
+        seat["effort"] = "high"
+        with self.stub_grok() as calls:
+            self.assertEqual(self.run_plan(), 0)
+        self.assertEqual(len(calls), 2)
+        argv = calls[1][0]
+        tools = argv[argv.index("--disallowed-tools") + 1].split(",")
+        self.assertIn("future_tool", tools)
+        self.assertTrue(set(panel.GROK_KNOWN_TOOLS).issubset(tools))
+        self.assertEqual(argv[argv.index("--reasoning-effort") + 1], "high")
+        self.assertIn("Queue signals", calls[1][2].prompt)
+        for _, _, proc in calls:
+            self.assertFalse(proc.prompt_path.exists())
+        meta = panel.read_json(self.out / "editor/meta.json")
+        self.assertEqual(meta["isolation"], "enforced_no_tools")
+        self.assertEqual(meta["host_configuration"], "user_level_loaded")
+        self.assertEqual(meta["skills_count"], 2)
+        self.assertEqual(meta["slash_commands_count"], 1)
+        self.assertEqual(meta["mcp_servers"][0]["status"], "needs-auth")
+        self.assertEqual(meta["resolved_models"], ["example-model"])
+        self.assertEqual(meta["cost_usd"], .03)
+        self.assertEqual(meta["probe_cost_usd"], .001)
+        self.assertEqual(meta["usage"], {"input_tokens": 12, "output_tokens": 34})
+        self.assertEqual(meta["effort"], "high")
+        self.assertEqual(meta["applied_settings"], {"model": None, "effort": "high"})
+        self.assertEqual(panel.read_json(self.out / "editor/report.json"), self.report())
+        events = [json.loads(line) for line in (self.out / "invocations.jsonl").read_text().splitlines()]
+        expected = list(argv)
+        expected[expected.index("--prompt-file") + 1] = "<prompt-file>"
+        self.assertEqual(events[0]["argv"], expected)
+        self.assertEqual(panel.inspect_run(self.out)[1], [])
+        events[0]["argv"].remove("--no-plan")
+        (self.out / "invocations.jsonl").write_text("\n".join(json.dumps(e) for e in events))
+        self.assertIn("launch builder", "; ".join(panel.inspect_run(self.out)[1]))
+
+    def test_grok_refuses_unsafe_or_missing_init_and_unauthenticated(self):
+        self.make_live("grok")
+        cases = (("grok_tools_present.jsonl", "refused_tools_present"),
+                 ("grok_mcp_connected.jsonl", "refused_mcp_connected"),
+                 ("grok_no_init.jsonl", "refused_no_init_event"),
+                 ("grok_not_authenticated.txt", "refused_not_authenticated"))
+        for fixture, status in cases:
+            self.plan["out_dir"] = str(self.base / status)
+            self.out = Path(self.plan["out_dir"])
+            with self.subTest(status=status), self.stub_grok(fixture) as calls:
+                self.assertEqual(self.run_plan(), 1)
+                self.assertEqual(len(calls), 2)
+            meta = panel.read_json(self.out / "editor/meta.json")
+            self.assertEqual(meta["status"], status)
+            self.assertFalse((self.out / "editor/report.json").exists())
+            self.assertEqual((self.out / "editor/report.md").read_text(), "")
+            self.assertEqual(len((self.out / "invocations.jsonl").read_text().splitlines()), 2)
+            if status in ("refused_tools_present", "refused_mcp_connected"):
+                proc = calls[-1][2]
+                self.assertTrue(proc.terminated)
+                self.assertNotIn(b'"type": "result"', proc.stdout.getvalue()[:proc.stdout.tell()])
+            if status == "refused_tools_present":
+                self.assertEqual(meta["tools_present"], ["future_tool"])
+
+    def test_grok_probe_not_authenticated_does_not_retry(self):
+        self.make_live("grok")
+        with self.stub_grok(probe_fixture="grok_not_authenticated.txt") as calls:
+            self.assertEqual(self.run_plan(), 1)
+            self.assertEqual(len(calls), 1)
+        self.assertEqual(panel.read_json(self.out / "editor/meta.json")["status"], "refused_not_authenticated")
+
+    def test_grok_probe_cached_per_binary_and_version(self):
+        self.make_live("grok")
+        with self.stub_grok() as calls:
+            self.assertEqual(self.run_plan(), 0)
+            self.plan["out_dir"] = str(self.base / "cached")
+            self.out = Path(self.plan["out_dir"])
+            self.assertEqual(self.run_plan(), 0)
+            self.assertEqual(len(calls), 3)
+            self.assertTrue(panel.read_json(self.out / "editor/meta.json")["probe_cache_hit"])
+            self.assertEqual(panel.read_json(self.out / "editor/meta.json")["probe_cost_usd"], 0)
+            with mock.patch.object(panel.subprocess, "run", return_value=
+                                   subprocess.CompletedProcess([], 0, b"different-fixture-cli", b"")):
+                # The fixture selector supplies a clean (empty-tool) probe on subsequent launches.
+                self.plan["out_dir"] = str(self.base / "new-version")
+                self.out = Path(self.plan["out_dir"])
+                self.assertEqual(self.run_plan(), 0)
+            self.assertEqual(len(calls), 5)
+            self.assertFalse(panel.read_json(self.out / "editor/meta.json")["probe_cache_hit"])
+            with mock.patch.dict(panel.os.environ, {"GROK_BIN": "/another/fixture-grok"}):
+                self.plan["out_dir"] = str(self.base / "another-binary")
+                self.out = Path(self.plan["out_dir"])
+                self.assertEqual(self.run_plan(), 0)
+            self.assertEqual(len(calls), 7)
+            self.assertFalse(panel.read_json(self.out / "editor/meta.json")["probe_cache_hit"])
+
+    def test_gemini_stubbed_response_and_key_never_recorded(self):
+        venues = self.enable_gemini()
+        secret = "fixture-secret-api-key"
+
+        def urlopen(req, **kwargs):
+            self.assertEqual(req.headers["X-goog-api-key"], secret)
+            self.assertEqual(json.loads(req.data)["generationConfig"]["thinkingConfig"]["thinkingLevel"], "HIGH")
+            self.assertNotIn("tools", json.loads(req.data))
+            return io.BytesIO((FIXTURES / "gemini_response.json").read_bytes())
+
+        with mock.patch.object(panel, "VENUES", venues), \
+                mock.patch.dict(panel.os.environ, {"GEMINI_API_KEY": secret}), \
+                mock.patch.object(panel.request, "urlopen", side_effect=urlopen) as call, \
+                mock.patch.object(panel.subprocess, "run", side_effect=AssertionError("no CLI")):
+            self.assertEqual(self.run_plan(), 0)
+            call.assert_called_once()
+            self.assertEqual(panel.inspect_run(self.out)[1], [])
+        meta = panel.read_json(self.out / "editor/meta.json")
+        self.assertEqual(meta["modelVersion"], "example-model")
+        self.assertEqual(meta["usageMetadata"]["totalTokenCount"], 46)
+        self.assertEqual(meta["isolation"], "enforced_no_tools")
+        self.assertEqual(panel.read_json(self.out / "editor/report.json"), self.report())
+        for path in self.out.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(secret.encode(), path.read_bytes())
+        journal = self.out / "invocations.jsonl"
+        events = [json.loads(line) for line in journal.read_text().splitlines()]
+        self.assertEqual(events[0]["argv"], ["gemini_api", "POST", panel.gemini_url("example-model")])
+        events[0]["argv"][-1] = panel.gemini_url("another-example")
+        journal.write_text("\n".join(json.dumps(e) for e in events))
+        self.assertIn("launch builder", "; ".join(panel.inspect_run(self.out)[1]))
+
+    def test_gemini_missing_key_and_http_error_are_recorded(self):
+        venues = self.enable_gemini()
+        with mock.patch.object(panel, "VENUES", venues):
+            with mock.patch.dict(panel.os.environ, {}, clear=True), mock.patch.object(panel.request, "urlopen") as call:
+                self.assertEqual(self.run_plan(), 1)
+                call.assert_not_called()
+            self.assertEqual(panel.read_json(self.out / "editor/meta.json")["status"], "refused_not_authenticated")
+            self.plan["out_dir"] = str(self.base / "http-error")
+            self.out = Path(self.plan["out_dir"])
+            failure = panel.urlerror.HTTPError("https://example.invalid", 403, "secret must not be logged", {}, None)
+            with mock.patch.dict(panel.os.environ, {"GEMINI_API_KEY": "secret"}), \
+                    mock.patch.object(panel.request, "urlopen", side_effect=failure):
+                panel.write_json(self.path, self.plan)
+                stderr = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+                    self.assertEqual(panel.main(["run", "--plan", str(self.path)]), 1)
+                self.assertNotIn("Traceback", stderr.getvalue())
+            meta = panel.read_json(self.out / "editor/meta.json")
+            self.assertEqual(meta["status"], "failed")
+            self.assertEqual(meta["error"], "Gemini HTTP error: 403")
+            self.assertEqual(len((self.out / "invocations.jsonl").read_text().splitlines()), 2)
+            self.assertFalse(Path(meta["working_directory"]).exists())
+
+    def test_gemini_header_error_cannot_log_key(self):
+        venues = self.enable_gemini()
+        secret = "fixture-secret-with-invalid-header"
+        with mock.patch.object(panel, "VENUES", venues), \
+                mock.patch.dict(panel.os.environ, {"GEMINI_API_KEY": secret}), \
+                mock.patch.object(panel.request, "urlopen", side_effect=ValueError(f"invalid header: {secret}")):
+            self.assertEqual(self.run_plan(), 1)
+        for path in self.out.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(secret.encode(), path.read_bytes())
+        self.assertEqual(panel.read_json(self.out / "editor/meta.json")["error"], "Gemini request failed")
+
+    def test_provider_precedes_routing_and_new_vendors_are_checked(self):
+        original = copy.deepcopy(self.plan)
+        for backend in ("claude", "codex", "grok", "gemini_api"):
+            self.plan = copy.deepcopy(original)
+            if backend == "gemini_api":
+                venues = self.enable_gemini()
+            else:
+                self.make_live(backend)
+                venues = panel.VENUES
+            self.plan["seats"][0]["document_providers_allowed"] = []
+            self.plan["out_dir"] = str(self.base / backend)
+            self.out = Path(self.plan["out_dir"])
+            with self.subTest(backend=backend), mock.patch.object(panel, "VENUES", venues), \
+                    mock.patch.dict(panel.os.environ,
+                        {name: "override" for name in panel.ROUTING_OVERRIDES.get(backend, ())}), \
+                    mock.patch.object(panel.subprocess, "run", side_effect=AssertionError("no CLI")), \
+                    mock.patch.object(panel.request, "urlopen", side_effect=AssertionError("no network")):
+                self.assertEqual(self.run_plan(), 1)
+            self.assertEqual(panel.read_json(self.out / "editor/meta.json")["status"], "refused_provider_not_allowed")
+
+    def test_four_vendors_each_have_one_vote_and_missing_vote(self):
+        for vendor in ("xai", "google"):
+            seat = copy.deepcopy(self.plan["seats"][0])
+            seat.update(id=vendor, vendor=vendor, document_providers_allowed=[vendor])
+            self.plan["seats"].append(seat)
+        self.assertEqual(self.run_plan(), 0)
+        summary = panel.summarize(self.out)
+        self.assertEqual(summary["vendor_seat_counts"], {"anthropic": 2, "openai": 1, "xai": 1, "google": 1})
+        self.assertEqual(summary["missing_vote"], [])
+        for decision in panel.DECISIONS:
+            self.assertAlmostEqual(summary["panel_probabilities"][decision],
+                                   sum(row[decision] for row in summary["vendor_probabilities"].values()) / 4)
+        self.plan["out_dir"] = str(self.base / "refused")
+        self.out = Path(self.plan["out_dir"])
+        self.plan["seats"][-1]["document_providers_allowed"] = []
+        self.assertEqual(self.run_plan(), 1)
+        summary = panel.summarize(self.out)
+        self.assertEqual(summary["missing_vote"], ["google"])
+        self.assertEqual(summary["vendor_seat_counts"]["google"], 0)
+        self.assertFalse(summary["insufficient_vendors"])
+
+    def test_partial_audit_failure_summary_and_strict_cli(self):
+        seat = self.plan["seats"][0]
+        seat.update(backend="codex", model_alias="default", document_providers_allowed=["openai"])
+        del seat["fixture"], seat["vendor"]
+
+        def child(argv, **kwargs):
+            Path(argv[argv.index("-o") + 1]).write_text("```json\n" + json.dumps(self.report()) + "\n```")
+            return subprocess.CompletedProcess(argv, 0, (FIXTURES / "codex_bash_wrapped.jsonl").read_bytes(), b"")
+
+        with mock.patch.object(panel.subprocess, "run", side_effect=child):
+            self.assertEqual(self.run_plan(), 1)
+        summary = panel.summarize(self.out)
+        self.assertEqual(len(summary["seats"]), 2)
+        excluded = summary["excluded_seats"][0]
+        self.assertEqual({key: excluded[key] for key in ("id", "vendor", "role", "reason")},
+                         {"id": "editor", "vendor": "openai", "role": "department_editor", "reason": "failed_audit"})
+        self.assertFalse(summary["insufficient_vendors"])
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(panel.main(["validate", "--run-dir", str(self.out)]), 1)
+            self.assertEqual(panel.main(["summarize", "--run-dir", str(self.out)]), 0)
+            self.assertEqual(panel.main(["summarize", "--run-dir", str(self.out), "--strict"]), 1)
+
+    def test_single_vendor_and_zero_valid_votes(self):
+        self.plan["seats"] = self.plan["seats"][:2]
+        self.assertEqual(self.run_plan(), 0)
+        self.assertTrue(panel.summarize(self.out)["insufficient_vendors"])
+        self.plan["out_dir"] = str(self.base / "none-valid")
+        self.out = Path(self.plan["out_dir"])
+        for seat in self.plan["seats"]:
+            seat["document_providers_allowed"] = []
+        self.assertEqual(self.run_plan(), 1)
+        summary = panel.summarize(self.out)
+        self.assertTrue(summary["insufficient_vendors"])
+        self.assertEqual(summary["missing_vote"], ["anthropic"])
+        self.assertTrue(all(value is None for value in summary["panel_probabilities"].values()))
+
+    def test_no_commands_shell_wrappers_hash_detail_and_unknown_user(self):
+        for name in ("codex_bash_wrapped.jsonl", "codex_zsh_wrapped.jsonl"):
+            self.assertFalse(panel.audit_codex((FIXTURES / name).read_text(), self.base)["audit_clean"])
+        audit = panel.audit_codex(self.command_event("cat x#y /etc/passwd"), self.base)
+        self.assertTrue(any(v.get("path") == "/etc/passwd" for v in audit["audit_violations"]))
+        audit = panel.audit_codex(self.command_event("cat ~nosuchuser/x"), self.base)
+        self.assertFalse(audit["audit_clean"])
+        self.assertTrue(any(v.get("path") == "~nosuchuser/x" for v in audit["audit_violations"]))
+        self.make_live("codex")
+
+        def child(argv, **kwargs):
+            Path(argv[argv.index("-o") + 1]).write_text("```json\n" + json.dumps(self.report()) + "\n```")
+            return subprocess.CompletedProcess(argv, 0, self.command_event("cat ~nosuchuser/x").encode(), b"")
+
+        with mock.patch.object(panel.subprocess, "run", side_effect=child):
+            self.assertEqual(self.run_plan(), 1)
+        meta = panel.read_json(self.out / "editor/meta.json")
+        self.assertEqual(meta["status"], "failed_audit")
+        self.assertEqual(len((self.out / "invocations.jsonl").read_text().splitlines()), 2)
+        self.assertFalse(Path(meta["working_directory"]).exists())
+        self.plan["out_dir"] = str(self.base / "audit-error")
+        self.out = Path(self.plan["out_dir"])
+        with mock.patch.object(panel.subprocess, "run", side_effect=child), \
+                mock.patch.object(panel, "audit_codex", side_effect=RuntimeError("fixture audit error")):
+            self.assertEqual(self.run_plan(), 1)
+        meta = panel.read_json(self.out / "editor/meta.json")
+        self.assertEqual(meta["status"], "failed_audit")
+        self.assertFalse(Path(meta["working_directory"]).exists())
+        self.assertEqual(len((self.out / "invocations.jsonl").read_text().splitlines()), 2)
+
+    def test_fixture_requires_out_dir(self):
+        with self.assertRaisesRegex(ValueError, "requires --out-dir"):
+            panel.run_plan(FIXTURES / "plan_mock.json")
+
+    def test_gemini_unusable_responses_keep_raw_and_print_run_result(self):
+        venues = self.enable_gemini()
+        secret = "fixture-secret"
+        partial = b'{"partial":"fixture-secret"'
+
+        class IncompleteResponse(io.BytesIO):
+            def read(self):
+                raise panel.http.client.IncompleteRead(partial, 100)
+
+        cases = [(name, io.BytesIO((FIXTURES / name).read_bytes()), (FIXTURES / name).read_bytes(), finish)
+                 for name, finish in (("gemini_no_parts.json", "MAX_TOKENS"),
+                                      ("gemini_no_content.json", "SAFETY"),
+                                      ("gemini_non_object.json", None))]
+        cases.append(("incomplete", IncompleteResponse(), partial.replace(secret.encode(), b"[redacted]"), None))
+        for name, response, expected_raw, finish in cases:
+            self.plan["out_dir"] = str(self.base / name)
+            self.out = Path(self.plan["out_dir"])
+            panel.write_json(self.path, self.plan)
+            output, errors = io.StringIO(), io.StringIO()
+            with self.subTest(response=name), mock.patch.object(panel, "VENUES", venues), \
+                    mock.patch.dict(panel.os.environ, {"GEMINI_API_KEY": secret}), \
+                    mock.patch.object(panel.request, "urlopen", return_value=response), \
+                    contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                self.assertEqual(panel.main(["run", "--plan", str(self.path)]), 1)
+            self.assertEqual(errors.getvalue(), "")
+            result = json.loads(output.getvalue())
+            self.assertEqual(result["seats"][0]["status"], "failed")
+            meta = panel.read_json(self.out / "editor/meta.json")
+            self.assertIn("provider_response_unusable", meta["error"])
+            self.assertEqual(meta.get("finish_reason"), finish)
+            if finish:
+                self.assertIn(finish, meta["error"])
+                self.assertEqual(meta["usageMetadata"], {"totalTokenCount": 12})
+            self.assertEqual((self.out / "editor/raw.json").read_bytes(), expected_raw)
+            self.assertFalse((self.out / "editor/report.json").exists())
+            self.assertFalse(Path(meta["working_directory"]).exists())
+            self.assertEqual(len((self.out / "invocations.jsonl").read_text().splitlines()), 2)
+
+    def test_unexpected_backend_error_fails_only_its_seat_and_keeps_raw(self):
+        original = panel.BACKENDS["mock"]["invoke"]
+        failure = RuntimeError("fixture backend failure")
+        failure.raw_output, failure.stderr_output = b"partial output", b"partial error"
+
+        def invoke(seat, *args):
+            if seat["id"] == "editor":
+                raise failure
+            return original(seat, *args)
+
+        with mock.patch.dict(panel.BACKENDS["mock"], {"invoke": invoke}):
+            self.assertEqual(self.run_plan(), 1)
+        meta = panel.read_json(self.out / "editor/meta.json")
+        self.assertEqual(meta["status"], "failed")
+        self.assertEqual(meta["error"], "RuntimeError")
+        self.assertEqual(meta["error_type"], "RuntimeError")
+        self.assertEqual((self.out / "editor/raw.json").read_bytes(), b"partial output")
+        self.assertEqual((self.out / "editor/stderr.txt").read_bytes(), b"partial error")
+        self.assertEqual(panel.read_json(self.out / "methods/meta.json")["status"], "completed")
+        self.assertEqual(len(panel.summarize(self.out)["seats"]), 2)
+        self.assertFalse(Path(meta["working_directory"]).exists())
+        events = [json.loads(line) for line in (self.out / "invocations.jsonl").read_text().splitlines()]
+        self.assertEqual([e["event"] for e in events if e["seat"] == "editor"], ["start", "end"])
+
+    def test_grok_authentication_phrase_in_json_is_report_text(self):
+        self.make_live("grok")
+        stream = [json.loads(line) for line in (FIXTURES / "grok_clean.jsonl").read_text().splitlines()]
+        report = self.report()
+        report["central_claim"] += ' The manuscript quotes "You are not authenticated." as a message.'
+        result = next(event for event in stream if event["type"] == "result")
+        result["result"] = "```json\n" + json.dumps(report) + "\n```"
+        for failure in (False, True):
+            result["is_error"] = failure
+            self.plan["out_dir"] = str(self.base / f"quoted-{failure}")
+            self.out = Path(self.plan["out_dir"])
+            output = b"\n".join(json.dumps(event).encode() for event in stream)
+            with self.subTest(failure=failure), self.stub_grok(seat_output=output):
+                self.assertEqual(self.run_plan(), int(failure))
+            meta = panel.read_json(self.out / "editor/meta.json")
+            self.assertEqual(meta["status"], "failed" if failure else "completed")
+            self.assertEqual((self.out / "editor/events.jsonl").read_bytes(), output)
+            if not failure:
+                self.assertEqual(panel.read_json(self.out / "editor/report.json"), report)
+                self.assertEqual(panel.inspect_run(self.out)[1], [])
+
+    def test_grok_authentication_phrase_on_stderr_refuses(self):
+        self.make_live("grok")
+        with self.stub_grok(stderr=b"You are not authenticated.\n"):
+            self.assertEqual(self.run_plan(), 1)
+        self.assertEqual(panel.read_json(self.out / "editor/meta.json")["status"], "refused_not_authenticated")
+
+    def test_non_object_grok_event_is_invalid_without_crashing_cli(self):
+        seat = self.plan["seats"][0]
+        seat.update(backend="grok", model_alias="default", effort="high", document_providers_allowed=["xai"])
+        del seat["fixture"], seat["vendor"]
+        with self.stub_grok():
+            self.assertEqual(self.run_plan(parallel=1), 0)
+        raw_path, meta_path = self.out / "editor/events.jsonl", self.out / "editor/meta.json"
+        raw_path.write_bytes(raw_path.read_bytes().rstrip() + b"\n[]\n")
+        meta = panel.read_json(meta_path)
+        meta["output_sha256"] = panel.sha(raw_path.read_bytes())
+        panel.write_json(meta_path, meta)
+        journal = self.out / "invocations.jsonl"
+        events = [json.loads(line) for line in journal.read_text().splitlines()]
+        end = next(e for e in events if e["seat"] == "editor" and e["event"] == "end")
+        end["output_sha256"] = meta["output_sha256"]
+        journal.write_text("\n".join(json.dumps(event) for event in events))
+        for command in ("validate", "summarize"):
+            output, errors = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                self.assertEqual(panel.main([command, "--run-dir", str(self.out)]), 1)
+            self.assertIn("Grok invalid_event", output.getvalue() + errors.getvalue())
+            self.assertNotIn("Traceback", errors.getvalue())
+        meta["status"], end["status"] = "failed", "failed"
+        panel.write_json(meta_path, meta)
+        journal.write_text("\n".join(json.dumps(event) for event in events))
+        summary = panel.summarize(self.out)
+        self.assertEqual(len(summary["seats"]), 2)
+        self.assertEqual(summary["excluded_seats"][0]["reason"], "failed")
+        self.assertIn("Grok invalid_event", "; ".join(summary["excluded_seats"][0]["details"]))
+
+    def test_cli_default_aliases_and_codex_effort_cannot_be_allowlisted(self):
+        models = panel.read_json(panel.VENUES / "models.json")
+        self.assertEqual(models["codex"]["efforts"], [])
+        for backend in ("codex", "grok"):
+            plan = copy.deepcopy(self.plan)
+            seat = plan["seats"][0]
+            seat.update(backend=backend, model_alias="example-alias")
+            del seat["fixture"], seat["vendor"]
+            if backend == "grok":
+                seat["effort"] = "high"
+            models[backend]["aliases"].append("example-alias")
+            with self.subTest(backend=backend), self.assertRaisesRegex(ValueError, "refused_model_alias_not_default"):
+                panel.validate_plan(plan, models)
+            if backend == "codex":
+                seat.update(model_alias="default", effort="high")
+                models[backend]["efforts"] = ["high"]
+                with self.assertRaisesRegex(ValueError, "refused_effort_unsupported"):
+                    panel.validate_plan(plan, models)
+
+    def test_cli_applied_settings_are_taken_from_argv(self):
+        original = copy.deepcopy(self.plan)
+        for backend in ("claude", "codex"):
+            self.plan = copy.deepcopy(original)
+            seat = self.make_live(backend)
+            if backend == "claude":
+                seat["effort"] = "high"
+            self.plan["out_dir"] = str(self.base / backend)
+            self.out = Path(self.plan["out_dir"])
+            calls = []
+
+            def child(argv, **kwargs):
+                calls.append(argv)
+                report = "```json\n" + json.dumps(self.report()) + "\n```"
+                if backend == "claude":
+                    raw = json.dumps({"result": report}).encode()
+                else:
+                    Path(argv[argv.index("-o") + 1]).write_text(report)
+                    raw = b'{"type":"turn.completed"}\n'
+                return subprocess.CompletedProcess(argv, 0, raw, b"")
+
+            with self.subTest(backend=backend), mock.patch.object(panel.subprocess, "run", side_effect=child):
+                self.assertEqual(self.run_plan(), 0)
+            meta, argv = panel.read_json(self.out / "editor/meta.json"), calls[0]
+            self.assertEqual(meta["applied_settings"]["model"], argv[argv.index("--model") + 1] if "--model" in argv else None)
+            self.assertEqual(meta["applied_settings"]["effort"], argv[argv.index("--effort") + 1] if "--effort" in argv else None)
+            self.assertEqual(meta["effort"], "high" if backend == "claude" else None)
+
+    def test_failed_codex_seats_with_commands_have_audited_isolation(self):
+        self.make_live("codex")
+        raw = self.command_event("bash -lc ls").encode()
+
+        def child(argv, **kwargs):
+            Path(argv[argv.index("-o") + 1]).write_text("```json\n" + json.dumps(self.report()) + "\n```")
+            return subprocess.CompletedProcess(argv, 1, raw, b"fixture failure")
+
+        for status in ("failed", "timed_out"):
+            self.plan["out_dir"] = str(self.base / status)
+            self.out = Path(self.plan["out_dir"])
+            effect = child if status == "failed" else subprocess.TimeoutExpired("codex", 5, raw, b"timeout")
+            with self.subTest(status=status), mock.patch.object(panel.subprocess, "run", side_effect=effect):
+                self.assertEqual(self.run_plan(), 1)
+            meta = panel.read_json(self.out / "editor/meta.json")
+            self.assertEqual(meta["status"], status)
+            self.assertFalse(meta["audit_clean"])
+            self.assertEqual(meta["isolation"], "audited_read_only_sandbox")
+
+    def test_completed_seat_integrity_mismatches_refuse_all_summaries(self):
+        for mismatch in ("output_hash_mismatch", "report_hash_mismatch", "journal_binding_mismatch"):
+            self.plan["out_dir"] = str(self.base / mismatch)
+            self.out = Path(self.plan["out_dir"])
+            self.assertEqual(self.run_plan(), 0)
+            if mismatch != "journal_binding_mismatch":
+                target = self.out / "editor" / ("raw.json" if mismatch == "output_hash_mismatch" else "report.json")
+                target.write_bytes(target.read_bytes() + b" ")
+            else:
+                journal = self.out / "invocations.jsonl"
+                events = [json.loads(line) for line in journal.read_text().splitlines()]
+                next(e for e in events if e["seat"] == "editor" and e["event"] == "start")["prompt_sha256"] = "0" * 64
+                journal.write_text("\n".join(json.dumps(event) for event in events))
+            _, errors, evidence = panel.inspect_run(self.out)
+            self.assertIn(mismatch, "; ".join(errors))
+            self.assertEqual(evidence["excluded_seats"], [])
+            for strict in (False, True):
+                with self.subTest(mismatch=mismatch, strict=strict), \
+                        self.assertRaisesRegex(ValueError, f"completed_seat_evidence_invalid.*{mismatch}"):
+                    panel.summarize(self.out, strict=strict)
+                output = io.StringIO()
+                with contextlib.redirect_stderr(output):
+                    self.assertEqual(panel.main(["summarize", "--run-dir", str(self.out), *(["--strict"] if strict else [])]), 1)
+                self.assertIn(mismatch, output.getvalue())
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(panel.main(["validate", "--run-dir", str(self.out)]), 1)
+            self.assertFalse((self.out / "summary.json").exists())
+
+    def test_legacy_fixture_run_without_models_snapshot_uses_pinned_current(self):
+        self.assertEqual(self.run_plan(), 0)
+        inputs = panel.read_json(self.out / "inputs.json")
+        del inputs["models_text"], inputs["models_sha256"]
+        panel.write_json(self.out / "inputs.json", inputs)
+        for seat in self.plan["seats"]:
+            path = self.out / seat["id"] / "meta.json"
+            meta = panel.read_json(path)
+            del meta["models_sha256"]
+            meta.pop("effort", None)
+            panel.write_json(path, meta)
+        for command in ("validate", "summarize"):
+            output = io.StringIO()
+            with self.subTest(command=command), contextlib.redirect_stdout(output):
+                self.assertEqual(panel.main([command, "--run-dir", str(self.out)]), 0)
+            result = json.loads(output.getvalue())
+            self.assertEqual(result["models_snapshot"], "absent_used_current")
+            self.assertFalse(result["manifest_drift"])
+        self.assertEqual(len(panel.summarize(self.out)["seats"]), 3)
+        venues = self.base / "venues"
+        shutil.copytree(panel.VENUES, venues)
+        path = venues / "models.json"
+        path.write_bytes(path.read_bytes() + b" ")
+        with mock.patch.object(panel, "VENUES", venues):
+            self.assertIn("current models manifest mismatch", "; ".join(panel.inspect_run(self.out)[1]))
+            with self.assertRaisesRegex(ValueError, "current models manifest mismatch"):
+                panel.summarize(self.out)
+
 
 
 if __name__ == "__main__":

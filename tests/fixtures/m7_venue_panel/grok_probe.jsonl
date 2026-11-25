@@ -1,0 +1,2 @@
+{"type": "system", "subtype": "init", "session_id": "fixture-session", "model": "example-model", "cwd": "/fixture-cwd", "permissionMode": "read-only", "tools": ["future_tool", "read_file"], "mcp_servers": [{"name": "fixture-server", "status": "needs-auth"}], "skills": ["one", "two"], "slash_commands": ["help"]}
+{"type": "result", "subtype": "success", "is_error": false, "duration_ms": 10, "num_turns": 1, "result": "OK", "stop_reason": "end_turn", "total_cost_usd": 0.001, "usage": {"input_tokens": 1, "output_tokens": 1}}

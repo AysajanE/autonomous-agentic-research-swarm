@@ -1,0 +1,1 @@
+{"type": "item.completed", "item": {"type": "command_execution", "id": "fixture", "command": "bash -lc ls"}}

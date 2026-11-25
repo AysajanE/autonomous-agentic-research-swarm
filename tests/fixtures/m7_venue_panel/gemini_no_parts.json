@@ -1,0 +1,5 @@
+{
+  "candidates": [{"content": {"role": "model"}, "finishReason": "MAX_TOKENS"}],
+  "usageMetadata": {"totalTokenCount": 12},
+  "modelVersion": "example-model"
+}

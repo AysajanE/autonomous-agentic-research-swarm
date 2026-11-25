@@ -1,6 +1,5 @@
 {
   "venue": "management_science",
-  "out_dir": "/tmp/venue-panel-mock",
   "timeout_seconds": 5,
   "seats": [
     {
