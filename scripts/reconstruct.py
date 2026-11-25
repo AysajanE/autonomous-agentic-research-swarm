@@ -294,8 +294,14 @@ def shell_tokens(raw):
     return tokens
 
 
-def command_violations(raw, workspace, interpreter):
-    """Allow only saved Python scripts, bounded file utilities, and literal writes."""
+def command_violations(raw, workspace, interpreter, *, harness_wrapper=False):
+    """Allow only saved Python scripts, bounded file utilities, and literal writes.
+
+    harness_wrapper is true only for Codex command_execution events: that harness runs an
+    argument list, so its one shell wrapper is a faithful quoting and may be unwrapped. A
+    wrapper typed into a Claude Bash call goes through a real shell, which expands the
+    wrapper's argument before the inner shell runs, so it is always refused there.
+    """
     try:
         wrapper = shlex.split(raw)
     except ValueError:
@@ -303,7 +309,7 @@ def command_violations(raw, workspace, interpreter):
         wrapper = []
     if wrapper and wrapper[0] in ("sh", "bash", "zsh", "/bin/sh", "/bin/bash", "/bin/zsh",
                                   "/usr/bin/sh", "/usr/bin/bash", "/usr/bin/zsh"):
-        if len(wrapper) != 3 or wrapper[1] not in ("-c", "-lc"):
+        if not harness_wrapper or len(wrapper) != 3 or wrapper[1] not in ("-c", "-lc"):
             return [f"unapproved shell wrapper: {raw}"]
         # Unwrap exactly the harness layer. A nested wrapper fails the grammar below.
         raw = wrapper[2]
@@ -454,7 +460,7 @@ def audit_log(text, workspace, interpreter=None, *, require_work=False):
     interpreter = interpreter or str(Path(sys.executable).resolve())
     violations, commands, file_events = [], [], []
 
-    def command(raw, cwd=None):
+    def command(raw, cwd=None, harness_wrapper=False):
         if isinstance(raw, list) and all(isinstance(t, str) for t in raw):
             raw = shlex.join(raw)
         if not isinstance(raw, str) or not raw.strip():
@@ -464,7 +470,7 @@ def audit_log(text, workspace, interpreter=None, *, require_work=False):
         base = resolve(workspace, cwd or ".")
         if not base.is_relative_to(workspace) or (cwd and ".." in str(cwd)):
             violations.append(f"outside command cwd: {base}: {raw}")
-        violations.extend(command_violations(raw, base, interpreter))
+        violations.extend(command_violations(raw, base, interpreter, harness_wrapper=harness_wrapper))
 
     def content(block):
         if not isinstance(block, dict):
@@ -502,7 +508,7 @@ def audit_log(text, workspace, interpreter=None, *, require_work=False):
             else:
                 event(child)
         elif kind == "command_execution":
-            command(item.get("command"), item.get("cwd"))
+            command(item.get("command"), item.get("cwd"), harness_wrapper=True)
         elif kind in ("agent_message", "reasoning", "message"):
             if isinstance(item.get("content"), list):
                 for block in item["content"]:

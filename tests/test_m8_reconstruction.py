@@ -183,6 +183,26 @@ class ReconstructionTest(unittest.TestCase):
                 self.assertEqual(record["overall"], "fail")
                 self.assertFalse(rec.audit_log((self.pack / "mock/events.jsonl").read_text(), workspace)["audit_clean"])
 
+    def test_shell_wrapper_is_refused_in_claude_bash_input(self):
+        # The Codex harness adds one wrapper round an argument list. The Claude harness adds
+        # none, and a real shell expands a typed wrapper's argument before the inner shell runs.
+        workspace = self.base / "workspace"
+        workspace.mkdir()
+
+        def claude(command):
+            return json.dumps([{"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": command}}]}}])
+
+        hidden = ("bash -c \"cat > notes.txt <<'EOF'\n$(cat /etc/passwd)\nEOF\"",
+                  "bash -c \"cat > notes.txt <<'EOF'\n`cat /etc/passwd`\nEOF\"",
+                  "/bin/zsh -lc \"cat > notes.txt <<'EOF'\n$HOME\nEOF\"",
+                  "bash -lc 'python3.11 compute.py'", "/bin/zsh -lc 'cat BRIEF.md'")
+        for command in hidden:
+            with self.subTest(command=command):
+                self.assertFalse(rec.audit_log(claude(command), workspace)["audit_clean"])
+        self.assertTrue(rec.audit_log(claude("python3.11 compute.py"), workspace)["audit_clean"])
+        self.assertTrue(rec.audit_log(self.event("/bin/zsh -lc 'python3.11 compute.py'"), workspace)["audit_clean"])
+
     def test_audit_checks_shell_wrappers_nested_paths_tools_and_unknown_items(self):
         workspace = self.base / "workspace"
         workspace.mkdir()
