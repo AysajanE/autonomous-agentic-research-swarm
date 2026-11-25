@@ -102,6 +102,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 4969,
+      "path": "contracts/defects/detectors.json",
+      "sha256": "1daf5812c77ea90ee7518c63c9517b9cded1dd93ca29d4bb341b0aa41ecf20e2",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 153,
       "path": "contracts/design/FORECAST_NOTE.md",
       "sha256": "abfc8a0aafc668217e311c775d094e53f4f008f9dcc7bbd5c7c5af753d9998a7",
@@ -363,6 +369,30 @@
       "bytes": 1721,
       "path": "contracts/schemas/confinement_profile_v1.json",
       "sha256": "f8ff951fa2a526edeaf363e97456845a91dd3409e90ea50a634e513cc3e1a3f1",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 1585,
+      "path": "contracts/schemas/defect_bar_v1.json",
+      "sha256": "95b2df012465c1936bceadba0d9851cb8abdf55bbfd1ed1c25fb09ff76ffde4e",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 2092,
+      "path": "contracts/schemas/defect_case_v1.json",
+      "sha256": "666638bb8c0b319f53da9ea4eae9b7f7febc0a0aca4879b12e89a72fc3316678",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 3431,
+      "path": "contracts/schemas/defect_detectors_v1.json",
+      "sha256": "b1dae4fc7cc016f2754ed11f7215095539a30d4df84c8580aa7c8b2a3183de12",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 7034,
+      "path": "contracts/schemas/defect_results_v1.json",
+      "sha256": "40e5f548b991b53bb69e187c39cf6263705abf77d7c5bb75f40c55b5489b0f47",
       "verification_bar": "byte_identity"
     },
     {
@@ -879,6 +909,12 @@
       "bytes": 21132,
       "path": "docs/confinement.md",
       "sha256": "abe0d49850fded0213f690db5d20e8305a2304de2ea3cc32e9382db960738e02",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 13732,
+      "path": "docs/defect_set.md",
+      "sha256": "5790e3b66bc90c590e681c632095743ee76d3a7aa5b615a1d7fa57ec6e80db0a",
       "verification_bar": "byte_identity"
     },
     {
@@ -1853,6 +1889,12 @@
       "bytes": 41858,
       "path": "scripts/confine.py",
       "sha256": "38f230c04da6cc5c0e37898b815a635436a96a6bccced687f40c498f7e18bf95",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 29444,
+      "path": "scripts/defect_set.py",
+      "sha256": "3ea603b7553a284d9ff7e7054da59ff3d6d50cfb1c47efeeaba301654e021609",
       "verification_bar": "byte_identity"
     },
     {
