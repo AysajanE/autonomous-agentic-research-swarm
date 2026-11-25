@@ -38,6 +38,83 @@ def resolve_public(host: str, port: int) -> list[tuple]:
     return addresses
 
 
+def client_hello_name(record):
+    """Read one complete TLS plaintext record, accepting only one ClientHello."""
+    def invalid():
+        raise ValueError("not_tls")
+
+    if len(record) < 9 or record[0] != 22 or record[1:3] not in (b"\x03\x01", b"\x03\x02", b"\x03\x03"):
+        invalid()
+    size = int.from_bytes(record[3:5], "big")
+    if not 4 <= size <= 16384 or len(record) != size + 5 or record[5] != 1 or int.from_bytes(record[6:9], "big") != size - 4:
+        invalid()
+    data, offset = record[9:], 0
+
+    def take(size):
+        nonlocal offset
+        if offset + size > len(data):
+            invalid()
+        value = data[offset:offset + size]
+        offset += size
+        return value
+
+    def vector(width):
+        return take(int.from_bytes(take(width), "big"))
+
+    if take(2) not in (b"\x03\x01", b"\x03\x02", b"\x03\x03"):
+        invalid()
+    take(32)  # random
+    if len(vector(1)) > 32:
+        invalid()
+    ciphers = vector(2)
+    if not ciphers or len(ciphers) % 2 or vector(1) != b"\x00":
+        invalid()
+    extensions = vector(2)
+    if offset != len(data):
+        invalid()
+    data, offset = extensions, 0
+    seen, name = set(), None
+    while offset < len(data):
+        kind = int.from_bytes(take(2), "big")
+        value = vector(2)
+        if kind in seen:
+            invalid()
+        seen.add(kind)
+        # RFC 9849 ECH and the documented ESNI/ECH draft codepoints.
+        if kind in (0xFE0D, 0xFFCE, 0xFF02, 0xFE08, 0xFE09, 0xFE0A, 0xFE0B, 0xFE0C):
+            raise ValueError("encrypted_hello_refused")
+        if kind == 0:
+            # Exactly one DNS host_name, with both nested lengths exact.
+            if len(value) < 6 or int.from_bytes(value[:2], "big") != len(value) - 2 or value[2] != 0 or int.from_bytes(value[3:5], "big") != len(value) - 5:
+                invalid()
+            try:
+                name = hostname(value[5:].decode("ascii"))
+            except (ValueError, UnicodeError):
+                invalid()
+    if name is None:
+        invalid()
+    return name
+
+
+def first_record(connection):
+    def read(size):
+        data = bytearray()
+        while len(data) < size:
+            chunk = connection.recv(size - len(data))
+            if not chunk:
+                raise ValueError("not_tls")
+            data.extend(chunk)
+        return bytes(data)
+    try:
+        header = read(5)
+        size = int.from_bytes(header[3:5], "big")
+        if header[0] != 22 or not 4 <= size <= 16384:
+            raise ValueError("not_tls")
+        return header + read(size)
+    except OSError:
+        raise ValueError("not_tls") from None
+
+
 class Proxy(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -94,10 +171,14 @@ class Handler(socketserver.BaseRequestHandler):
                     candidate.close()
             if upstream is None:
                 raise ValueError("upstream_unreachable")
-            self.server.decision(host, port, True, "connected")
-            logged = True
             address = upstream.getpeername()[0]
             self.request.sendall(("HTTP/1.1 200 Connection Established\r\nX-Confinement-Upstream: " + address + "\r\n\r\n").encode("ascii"))
+            hello = first_record(self.request)
+            if client_hello_name(hello) != host:
+                raise ValueError("sni_mismatch")
+            self.server.decision(host, port, True, "connected")
+            logged = True
+            upstream.sendall(hello)
             upstream.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             self.request.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             upstream.settimeout(30)
@@ -116,7 +197,7 @@ class Handler(socketserver.BaseRequestHandler):
                 # Fixed reasons only: malformed request bytes may contain credentials.
                 reasons = {"not_allowlisted", "invalid_request", "connect_required", "invalid_target",
                            "invalid_hostname", "ip_literal", "port_not_allowed", "non_public_upstream",
-                           "upstream_unreachable"}
+                           "upstream_unreachable", "sni_mismatch", "not_tls", "encrypted_hello_refused"}
                 reason = str(error) if isinstance(error, ValueError) and str(error) in reasons else "transport_error"
                 self.server.decision(host, port, False, reason)
                 try:

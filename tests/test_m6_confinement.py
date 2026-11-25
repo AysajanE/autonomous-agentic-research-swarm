@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import socket
 import socketserver
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -49,6 +50,18 @@ class FakeDocker:
         self.names = confine.resources(profile, evidence)
         self.commands = []
         self.containers = {}
+        self.networks = set()
+        self.internal_gateways = ["172.20.0.1", "172.20.1.1"]
+        self.egress_gateways = ["172.21.0.1"]
+        self.host_aliases = {"host.docker.internal": ["192.168.65.254"], "gateway.docker.internal": ["192.168.65.1"]}
+        self.listener_addresses = {"192.168.65.254"}
+        self.removal_failure = None
+        self.setup_failure = False
+        self.agent_log_host = None
+        self.sni_reason = "sni_mismatch"
+        self.encrypted_hello_reason = "encrypted_hello_refused"
+        self.encrypted_hello_outcome = "refused"
+        self.denied_allowed_entry = False
         self.fail_canary = None
         self.extra_mount = False
         self.extra_agent_mount = False
@@ -73,10 +86,32 @@ class FakeDocker:
             stdout = self.server_version
         elif args[:2] == ["image", "inspect"]:
             stdout = json.dumps([self.identity])
+        elif args[:2] == ["network", "create"]:
+            if args[-1] in self.networks or self.setup_failure:
+                code, stderr = 1, "network with name already exists"
+            else:
+                self.networks.add(args[-1])
+        elif args[0] == "rm" or args[:2] == ["network", "rm"]:
+            name = args[-1]
+            existing = self.containers if args[0] == "rm" else self.networks
+            if name == self.removal_failure:
+                code, stderr = 1, "removal failed"
+            elif name not in existing:
+                if args[0] != "rm":
+                    code, stderr = 1, "network " + name + " not found"
+            elif args[0] == "rm":
+                del existing[name]
+                stdout = name + "\n"
+                if name == self.names["proxy"]:
+                    self.log = []
+            else:
+                existing.remove(name)
+                stdout = name + "\n"
         elif args[:2] == ["network", "inspect"]:
             stdout = json.dumps([{"Internal": args[2] == self.names["internal"], "Driver": "bridge", "EnableIPv6": False,
                                   "Options": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"},
-                                  "IPAM": {"Config": [{"Gateway": "172.20.0.1"}, {"Gateway": "172.20.1.1"}]},
+                                  "IPAM": {"Config": [{"Subnet": "172.20.0.0/16"}] + [{"Gateway": g} for g in
+                                           (self.internal_gateways if args[2] == self.names["internal"] else self.egress_gateways)]},
                                   "Containers": {"proxy-id": {"Name": self.names["proxy"]}}}])
         elif args[0] == "create":
             name = args[args.index("--name") + 1]
@@ -99,6 +134,16 @@ class FakeDocker:
             self.containers[name] = {"mounts": mounts, "agent": name == self.names["agent"],
                                      "config": {"Entrypoint": [args[entrypoint + 1]], "Cmd": args[entrypoint + 3:]}}
             stdout = name + "-id"
+        elif args[0] == "exec":
+            assert args[1] == self.names["proxy"] and "--host-control" in args
+            targets = {args[i+1] for i, a in enumerate(args) if a == "--gateway"}
+            targets.update(a for addresses in self.host_aliases.values() for a in addresses)
+            attempts = [{"address": a, "outcome": "succeeded" if a in self.listener_addresses else "failed",
+                         "reason": "listener_nonce" if a in self.listener_addresses else "listener_unreachable"} for a in sorted(targets)]
+            success = any(a["outcome"] == "succeeded" for a in attempts)
+            stdout = json.dumps({"outcome": "succeeded" if success else "failed", "targets": sorted(targets),
+                                 "attempts": attempts, "discovery": [{"name": n, "addresses": a} for n, a in self.host_aliases.items()],
+                                 "reason": "egress_listener_nonce" if success else ("control_unreachable" if targets else "no_host_target")})
         elif args[0] == "inspect":
             name = args[1]
             if name == self.names["proxy"]:
@@ -115,15 +160,28 @@ class FakeDocker:
         elif args[:2] == ["start", "--attach"]:
             if args[2] == self.names["check"]:
                 expected = {"host_hidden": "hidden", "host_unreachable": self.host_outcome, "denied_host": "refused",
-                            "direct_blocked": "blocked", "provider_connected": "blocked", "dns_closed": "resolution_failed"}
+                            "direct_blocked": "blocked", "provider_connected": "blocked", "dns_closed": "resolution_failed", "sni_bound": "refused"}
                 result = {key: {"control": {"outcome": "succeeded", "reason": "fixture_control"},
                                 "probe": {"outcome": value, "reason": "fixture_observation"}} for key, value in expected.items()}
                 if self.fail_canary:
                     result[self.fail_canary]["probe"]["outcome"] = "unexpected_success"
                 if self.failed_control:
                     result[self.failed_control]["control"]["outcome"] = "failed"
+                result["host_unreachable"]["probe"]["attempts"] = [
+                    {"address": self.check_args[i+1], "outcome": self.host_outcome} for i, a in enumerate(self.check_args) if a == "--gateway"]
+                result["sni_bound"]["encrypted_hello"] = {"outcome": self.encrypted_hello_outcome, "reason": "fixture_observation"}
                 self.log.append({"time": time.time(), "host": self.check_args[self.check_args.index("--denied") + 1],
                                  "port": 443, "allowed": False, "reason": self.denial_reason})
+                if self.denied_allowed_entry:
+                    self.log.append({"time": time.time(), "host": self.check_args[self.check_args.index("--denied") + 1],
+                                     "port": 443, "allowed": True, "reason": "connected"})
+                self.log.append({"time": time.time(), "host": self.profile["provider_hosts"][0],
+                                 "port": 443, "allowed": True, "reason": "connected"})
+                self.log.append({"time": time.time(), "host": self.profile["provider_hosts"][0],
+                                 "port": 443, "allowed": False, "reason": self.sni_reason})
+                if self.encrypted_hello_reason:
+                    self.log.append({"time": time.time(), "host": self.profile["provider_hosts"][0],
+                                     "port": 443, "allowed": False, "reason": self.encrypted_hello_reason})
                 result["tools"] = self.versions
                 stdout = json.dumps(result)
             else:
@@ -132,6 +190,8 @@ class FakeDocker:
                     raise self.failure
                 stdout, stderr = "output " + SECRET, "error " + SECRET
                 self.log.append({"time": time.time(), "host": "api.anthropic.com", "port": 443, "allowed": True, "reason": "connected"})
+                if self.agent_log_host:
+                    self.log.append({"time": time.time(), "host": self.agent_log_host, "port": 443, "allowed": False, "reason": "not_allowlisted"})
         elif args[0] == "logs":
             stdout = "\n".join(json.dumps(entry) for entry in self.log)
         return subprocess.CompletedProcess(args, code, stdout, stderr)
@@ -139,9 +199,18 @@ class FakeDocker:
 
 class ConfinementTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
+        self.temporary = tempfile.TemporaryDirectory(dir="/private/tmp" if Path("/private/tmp").is_dir() else "/var/tmp")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
+        # The sandbox cannot write /var/tmp; model its allocation in test storage.
+        self.host_roots = []
+        original_mkdtemp = tempfile.mkdtemp
+        def host_temp(*, prefix, dir):
+            self.host_roots.append(dir)
+            return original_mkdtemp(prefix=prefix, dir=self.root)
+        host_temp_patch = mock.patch.object(confine.tempfile, "mkdtemp", side_effect=host_temp)
+        host_temp_patch.start()
+        self.addCleanup(host_temp_patch.stop)
         self.workspace = self.root / "workspace"
         self.workspace.mkdir()
         self.profile_path = self.root / "profile.json"
@@ -183,7 +252,9 @@ class ConfinementTests(unittest.TestCase):
         self.assertIn("gateway_mode_ipv4=isolated", printed)
         self.assertNotIn("UNRELATED_SECRET", printed)
         self.assertNotIn("ANTHROPIC_API_KEY", printed)
-        self.assertEqual([a for a, _, _ in self.fake.commands], [["image", "inspect", self.profile["image"]]])
+        self.assertEqual(self.fake.commands, [])
+        self.assertIn("<image-id>", printed)
+        self.assertIn("identity is resolved at preflight", printed)
         args = confine.agent_command(self.profile, self.fake.names, IMAGE["Id"], ["claude"], None, ("CLAUDE_CODE_OAUTH_TOKEN", SECRET))
         self.assertEqual(args[args.index("--network") + 1], self.fake.names["internal"])
         mounts = [args[i + 1] for i, value in enumerate(args) if value == "--mount"]
@@ -200,6 +271,13 @@ class ConfinementTests(unittest.TestCase):
             confine.plan(self.profile, self.evidence, ["claude", "--print", secret])
         self.assertNotIn("quoted", text.getvalue())
         self.assertNotIn("credential", text.getvalue())
+
+    def test_plan_is_offline_even_when_every_engine_call_fails(self):
+        with mock.patch.object(confine, "docker", side_effect=AssertionError("engine contacted")) as engine, redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(confine.main(["plan", "--profile", str(self.profile_path), "--", "claude"]), 0)
+        engine.assert_not_called()
+        self.assertIn("<image-id>", output.getvalue())
+        self.assertIn("identity is resolved at preflight", output.getvalue())
 
     def test_declared_extra_mounts_are_readonly(self):
         inputs = self.root / "inputs"
@@ -265,9 +343,13 @@ class ConfinementTests(unittest.TestCase):
             self.assertEqual(confine.run(self.profile, self.evidence, ["claude"]), 0)
         creates = [(a, c) for a, c, _ in self.fake.commands if a[0] == "create" and "--workdir" in a]
         for args, credential in creates:
-            self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", args)
             self.assertNotIn("ANTHROPIC_API_KEY", args)
-            self.assertEqual(credential, ("CLAUDE_CODE_OAUTH_TOKEN", SECRET))
+            if self.fake.names["agent"] in args:
+                self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", args)
+                self.assertEqual(credential, ("CLAUDE_CODE_OAUTH_TOKEN", SECRET))
+            else:
+                self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", args)
+                self.assertIsNone(credential)
 
     def test_run_records_actual_mounts_exit_and_logs_and_redacts_output(self):
         self.prime()
@@ -408,6 +490,7 @@ class ConfinementTests(unittest.TestCase):
     def test_teardown_only_own_resources(self):
         self.assertEqual(confine.teardown(self.profile, self.evidence), 0)
         self.assertEqual([a for a, _, _ in self.fake.commands], [
+            ["rm", "--force", self.fake.names["agent"]], ["rm", "--force", self.fake.names["check"]],
             ["rm", "--force", self.fake.names["proxy"]], ["network", "rm", self.fake.names["internal"]], ["network", "rm", self.fake.names["egress"]]])
 
     def test_echoed_isolated_label_never_proves_host_unreachable(self):
@@ -421,12 +504,13 @@ class ConfinementTests(unittest.TestCase):
                 self.assertFalse(self.record()["enforced"])
         arguments = self.fake.check_args
         self.assertEqual([arguments[i+1] for i, value in enumerate(arguments) if value == "--gateway"],
-                         ["172.20.0.1", "172.20.1.1"])
+                         ["172.20.0.1", "172.20.1.1", "172.21.0.1", "192.168.65.1", "192.168.65.254"])
 
     def test_host_listener_control_failure_is_inconclusive(self):
-        with mock.patch.object(confine, "listener_control", return_value={"outcome": "failed", "reason": "host_listener_no_answer"}):
-            self.assertEqual(confine.preflight(self.profile, self.evidence), 1)
+        self.fake.listener_addresses = set()
+        self.assertEqual(confine.preflight(self.profile, self.evidence), 1)
         self.assertEqual(self.record()["canaries"]["host_unreachable"]["status"], "inconclusive")
+        self.assertEqual(self.record()["canaries"]["host_unreachable"]["reason"], "control_unreachable")
         self.assertFalse(self.record()["enforced"])
 
     def test_host_file_control_failure_is_inconclusive(self):
@@ -455,7 +539,7 @@ class ConfinementTests(unittest.TestCase):
         self.prime()
 
     def test_all_container_controls_must_succeed(self):
-        for key in ("denied_host", "direct_blocked", "provider_connected", "dns_closed"):
+        for key in ("denied_host", "direct_blocked", "provider_connected", "dns_closed", "sni_bound"):
             with self.subTest(key=key):
                 self.fake.failed_control = key
                 self.assertEqual(confine.preflight(self.profile, self.evidence), 1)
@@ -474,6 +558,14 @@ class ConfinementTests(unittest.TestCase):
         denied = self.fake.check_args[self.fake.check_args.index("--denied") + 1]
         self.assertEqual(denied, "example.com")
         self.assertNotIn(denied, self.profile["provider_hosts"])
+
+    def test_denied_canary_keeps_allowed_entries_and_becomes_inconclusive(self):
+        self.fake.denied_allowed_entry = True
+        self.assertEqual(confine.preflight(self.profile, self.evidence), 1)
+        result = self.record()["canaries"]["denied_host"]
+        self.assertEqual(result["status"], "inconclusive")
+        self.assertEqual([entry["allowed"] for entry in result["probe"]["proxy_decisions"]], [False, True])
+        self.assertEqual(self.record()["canaries"]["sni_bound"]["status"], "passed")
 
     def test_synthetic_auth_labels_do_not_redact_evidence(self):
         auth = json.loads((ROOT / "tests/fixtures/m6_confinement/auth.json").read_text())
@@ -506,11 +598,13 @@ class ConfinementTests(unittest.TestCase):
                 with self.subTest(value=value), self.assertRaisesRegex(confine.Refused, "redaction_would_alter_evidence"):
                     confine.save_evidence(state, self.evidence.name, structural, [value])
                 self.assertFalse(self.evidence.exists())
+        # Credential patterns are checked for runs; preflight never reads credentials.
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "anthropic"}):
+            self.prime()
             with self.assertRaisesRegex(confine.Refused, "redaction_would_alter_evidence"):
-                confine.preflight(self.profile, self.evidence)
-        self.assertFalse(self.evidence.exists())
-        self.assertFalse(any(args[0] == "create" for args, _, _ in self.fake.commands))
+                confine.run(self.profile, self.evidence, ["claude"])
+        self.assertEqual(self.record()["runs"], [])
+        self.assertFalse(self.fake.agent_started)
 
     def test_state_directory_required_even_with_explicit_evidence(self):
         with mock.patch.dict(os.environ, {"SWARM_CONFINE_HOME": ""}):
@@ -592,10 +686,11 @@ class ConfinementTests(unittest.TestCase):
         old = self.evidence.read_bytes()
         before = sorted(p.name for p in self.state.iterdir())
         with mock.patch.object(confine, "image_identity", side_effect=confine.Refused("docker_command_failed")):
-            with self.assertRaisesRegex(confine.Refused, "docker_command_failed"):
-                confine.preflight(self.profile, self.evidence)
+            self.assertEqual(confine.preflight(self.profile, self.evidence), 1)
         self.assertEqual(self.evidence.read_bytes(), old)
-        self.assertEqual(sorted(p.name for p in self.state.iterdir()), before)
+        after = set(p.name for p in self.state.iterdir()) - set(before)
+        self.assertEqual(len(after), 1)
+        self.assertIn(".failed.", next(iter(after)))
 
     def test_host_file_control_has_no_permission_mask(self):
         with confine.host_file(self.profile) as (path, nonce, control):
@@ -605,6 +700,9 @@ class ConfinementTests(unittest.TestCase):
             self.assertEqual(canary.hidden_file(path, nonce), {"outcome": "visible", "nonce_matches": True})
             self.assertNotIn(self.state, path.parents)
             self.assertNotIn(self.workspace, path.parents)
+            for target in ("/tmp", "/home/agent", "/workspace", "/run/credentials"):
+                self.assertNotIn(Path(target), path.parents)
+            self.assertEqual(self.host_roots[-1], Path("/var/tmp").resolve())
         self.assertFalse(path.exists())
 
     def test_checkout_descendants_ancestors_and_symlinks_refused(self):
@@ -653,6 +751,210 @@ class ConfinementTests(unittest.TestCase):
         self.assertTrue({"control", "probe", "reason"} <= set(schema["$defs"]["canary"]["required"]))
         self.assertIn("host_unreachable", schema["properties"]["canaries"]["required"])
         self.assertIn("dns_closed", schema["properties"]["canaries"]["required"])
+        self.assertIn("sni_bound", schema["properties"]["canaries"]["required"])
+
+    def test_egress_targets_work_without_internal_ipam_gateway(self):
+        self.fake.internal_gateways = []
+        self.prime()
+        host = self.record()["canaries"]["host_unreachable"]
+        expected = {"172.21.0.1", "192.168.65.1", "192.168.65.254"}
+        self.assertEqual(set(host["control"]["targets"]), expected)
+        self.assertEqual({a["address"] for a in host["probe"]["attempts"]}, expected)
+        self.assertNotIn("172.20.0.1", host["control"]["targets"])
+        outcomes = {a["address"]: a["outcome"] for a in host["control"]["attempts"]}
+        self.assertEqual(outcomes["192.168.65.254"], "succeeded")
+        self.assertEqual(outcomes["172.21.0.1"], "failed")
+        self.fake.egress_gateways = []
+        self.fake.host_aliases = {}
+        with redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(confine.preflight(self.profile, self.evidence), 1)
+        self.assertEqual(self.record()["canaries"]["host_unreachable"]["reason"], "no_host_target")
+        self.assertIn("no_host_target", printed.getvalue())
+
+    def test_preflight_never_loads_or_passes_credentials_for_either_backend(self):
+        for backend in ("claude", "codex"):
+            with self.subTest(backend=backend):
+                self.profile["backend"] = backend
+                self.fake = FakeDocker(self.profile, self.evidence)
+                with mock.patch.object(confine, "docker", self.fake), mock.patch.object(confine, "credentials", side_effect=AssertionError("credential access")), mock.patch.object(confine, "secret_values", side_effect=AssertionError("credential access")), mock.patch.object(confine, "credential_choice", side_effect=AssertionError("credential access")), mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "absent"), **{key: "" for key in confine.CREDENTIAL_KEYS}}):
+                    self.prime()
+                for args, credential, _ in self.fake.commands:
+                    self.assertIsNone(credential)
+                    for forbidden in (*confine.CREDENTIAL_KEYS, "CODEX_HOME", "/run/credentials", str(self.state / "credentials")):
+                        self.assertNotIn(forbidden, " ".join(args))
+                self.assertFalse((self.state / "credentials").exists())
+
+    def test_preflight_cleans_before_setup_and_preserves_results_on_setup_failure(self):
+        self.prime()
+        old = self.evidence.read_bytes()
+        self.fake.commands = []
+        self.prime()  # The stub rejects duplicate network names.
+        commands = [a for a, _, _ in self.fake.commands]
+        cleanup = confine.cleanup_commands(self.fake.names)
+        self.assertEqual(commands[2:7], cleanup)
+        self.assertLess(commands.index(cleanup[-1]), next(i for i, a in enumerate(commands) if a[:2] == ["network", "create"]))
+        self.fake.setup_failure = True
+        old = self.evidence.read_bytes()
+        with redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(confine.preflight(self.profile, self.evidence), 1)
+        self.assertEqual(self.evidence.read_bytes(), old)
+        result = json.loads(printed.getvalue())
+        failure = Path(result["evidence"])
+        self.assertNotEqual(failure, self.evidence)
+        self.assertIn(time.strftime("%Y%m%dT", time.gmtime()), failure.name)
+        self.assertEqual(json.loads(failure.read_text())["error"], "docker_command_failed")
+
+    def test_teardown_reports_removed_absent_and_real_failure(self):
+        self.prime()
+        with redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(confine.teardown(self.profile, self.evidence), 0)
+        result = json.loads(printed.getvalue())
+        self.assertEqual(set(result["removed"]), {self.fake.names[k] for k in ("proxy", "internal", "egress")})
+        self.assertEqual(set(result["absent"]), {self.fake.names[k] for k in ("agent", "check")})
+        with redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(confine.teardown(self.profile, self.evidence), 0)
+        self.assertEqual(set(json.loads(printed.getvalue())["absent"]), set(self.fake.names.values()))
+        self.fake.removal_failure = self.fake.names["internal"]
+        with redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(confine.teardown(self.profile, self.evidence), 1)
+        self.assertEqual(json.loads(printed.getvalue())["failed"], [self.fake.names["internal"]])
+
+    def test_cleanup_uses_exact_container_output_and_both_network_absence_wordings(self):
+        name = self.fake.names["agent"]
+        for code, stdout, stderr, expected in ((0, name + "\n", "", "removed"), (0, "", "", "absent"),
+                                              (0, "unexpected", "", "failed"), (0, "", "warning", "failed"),
+                                              (1, name, "", "failed"), (1, "", "No such container: " + name, "failed")):
+            with self.subTest(code=code, stdout=stdout, stderr=stderr), mock.patch.object(confine, "docker", return_value=subprocess.CompletedProcess([], code, stdout, stderr)):
+                self.assertIn(name, confine.cleanup(self.fake.names)[expected])
+        for wording in ("No such network: ", "network "):
+            def missing(args, **kwargs):
+                if args[0] == "rm":
+                    return subprocess.CompletedProcess(args, 0, "", "")
+                return subprocess.CompletedProcess(args, 1, "", wording + args[-1] + (" not found" if wording == "network " else ""))
+            with self.subTest(wording=wording), mock.patch.object(confine, "docker", side_effect=missing):
+                self.assertEqual(set(confine.cleanup(self.fake.names)["absent"]), set(self.fake.names.values()))
+
+    def test_every_preflight_engine_failure_records_and_prints_its_stage(self):
+        stages = {
+            "engine_version": lambda a: a[0] == "version",
+            "image_inspect": lambda a: a[:2] == ["image", "inspect"],
+            "internal_network_create": lambda a: a[:2] == ["network", "create"] and a[-1] == self.fake.names["internal"],
+            "egress_network_create": lambda a: a[:2] == ["network", "create"] and a[-1] == self.fake.names["egress"],
+            "proxy_create": lambda a: a[0] == "create" and a[a.index("--name")+1] == self.fake.names["proxy"],
+            "proxy_connect": lambda a: a[:2] == ["network", "connect"],
+            "proxy_start": lambda a: a == ["start", self.fake.names["proxy"]],
+            "internal_network_inspect": lambda a: a == ["network", "inspect", self.fake.names["internal"]],
+            "egress_network_inspect": lambda a: a == ["network", "inspect", self.fake.names["egress"]],
+            "proxy_inspect": lambda a: a == ["inspect", self.fake.names["proxy"]],
+            "proxy_logs": lambda a: a[0] == "logs",
+            "proxy_exec": lambda a: a[0] == "exec",
+            "check_create": lambda a: a[0] == "create" and a[a.index("--name")+1] == self.fake.names["check"],
+            "check_inspect": lambda a: a == ["inspect", self.fake.names["check"]],
+            "check_start": lambda a: a == ["start", "--attach", self.fake.names["check"]],
+            "check_remove": lambda a: a == ["rm", "--force", self.fake.names["check"]] and self.fake.names["check"] in self.fake.containers,
+        }
+        for stage, matches in stages.items():
+            self.prime()
+            previous = self.evidence.read_bytes()
+            engine = self.fake
+            def failing(args, **kwargs):
+                if matches(args):
+                    return subprocess.CompletedProcess(args, 1, "", "private engine detail")
+                return engine(args, **kwargs)
+            with self.subTest(stage=stage), mock.patch.object(confine, "docker", side_effect=failing), redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(confine.preflight(self.profile, self.evidence), 1)
+            printed = json.loads(output.getvalue())
+            failure = json.loads(Path(printed["evidence"]).read_text())
+            code = {"engine_version": "engine_unavailable", "image_inspect": "image_unavailable"}.get(stage, "docker_command_failed")
+            self.assertEqual((printed["error"], printed["stage"]), (code, stage))
+            self.assertEqual((failure["error"], failure["stage"]), (code, stage))
+            self.assertEqual(self.evidence.read_bytes(), previous)
+            self.assertNotIn("private engine detail", output.getvalue())
+
+    def test_initial_engine_and_image_failure_print_stage_without_old_evidence(self):
+        engine = self.fake
+        for command, code, stage in (("version", "engine_unavailable", "engine_version"),
+                                     ("image", "image_unavailable", "image_inspect")):
+            for failure in ("exit", "docker_unavailable", "docker_timeout"):
+                def failing(args, **kwargs):
+                    if args[0] == command:
+                        if failure != "exit":
+                            raise confine.Refused(failure)
+                        return subprocess.CompletedProcess(args, 1, "", "private engine detail")
+                    return engine(args, **kwargs)
+                with self.subTest(stage=stage, failure=failure), mock.patch.object(confine, "docker", side_effect=failing), redirect_stderr(io.StringIO()) as output:
+                    self.assertEqual(confine.main(["preflight", "--profile", str(self.profile_path)]), 1)
+                result = json.loads(output.getvalue())
+                self.assertEqual((result["error"], result["stage"]), (code, stage))
+                self.assertFalse(self.evidence.exists())
+
+    def test_preflight_prints_error_and_failed_canary_reasons(self):
+        self.fake.listener_addresses = set()
+        with redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(confine.main(["preflight", "--profile", str(self.profile_path)]), 1)
+        result = json.loads(printed.getvalue())
+        self.assertEqual(result["error"], self.record()["error"])
+        self.assertEqual(result["failed_canaries"], {"host_unreachable": {"status": "inconclusive", "reason": "control_unreachable"}})
+        self.assertNotIn("192.168", printed.getvalue())
+
+    def test_run_withholds_credential_bearing_proxy_log_but_preserves_run(self):
+        auth = json.loads((ROOT / "tests/fixtures/m6_confinement/auth.json").read_text())
+        home = self.root / "auth"
+        home.mkdir()
+        (home / "auth.json").write_text(json.dumps(auth))
+        self.profile["backend"] = "codex"
+        self.fake = FakeDocker(self.profile, self.evidence)
+        self.fake.expected_auth = auth
+        self.fake.agent_log_host = auth["tokens"]["account_id"] + ".example.com"
+        self.fake.agent_exit = 7
+        with mock.patch.object(confine, "docker", self.fake), mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+            self.prime()
+            self.assertEqual(confine.run(self.profile, self.evidence, ["codex"]), 1)
+            record = self.record()
+            self.assertFalse(record["enforced"])
+            entry, = record["runs"]
+            self.assertTrue(entry["container_id"])
+            self.assertEqual(entry["exit_status"], 7)
+            self.assertEqual(entry["proxy_connections"], 2)
+            self.assertEqual(entry["error"], "proxy_log_withheld")
+            self.assertEqual(record["error"], "proxy_log_withheld")
+            self.assertNotIn(auth["tokens"]["account_id"], self.evidence.read_text())
+            with self.assertRaisesRegex(confine.Refused, "invalid_confinement_evidence"):
+                confine.run(self.profile, self.evidence, ["codex"])
+
+    def test_host_canary_refuses_paths_masked_by_container_mounts(self):
+        for target in ("/tmp", "/home/agent", "/workspace", "/run/credentials", "/inputs/reference"):
+            profile = self.profile | {"extra_mounts": [{"source": str(self.root), "target": "/inputs/reference"}]}
+            # Simulate native Linux resolution to each container mount destination.
+            resolved = Path(target) / "canary"
+            with mock.patch.object(confine.tempfile, "mkdtemp", return_value=resolved), mock.patch.object(confine.Path, "resolve", return_value=resolved), mock.patch.object(confine.shutil, "rmtree"), self.subTest(target=target):
+                with self.assertRaisesRegex(confine.Refused, "host_canary_masked_by_mount"):
+                    with confine.host_file(profile):
+                        self.fail("masked path accepted")
+
+    def test_sni_canary_requires_control_and_specific_proxy_refusal(self):
+        self.prime()
+        self.assertEqual(self.record()["canaries"]["sni_bound"]["reason"], "sni_mismatch")
+        self.fake.sni_reason = "not_tls"
+        self.assertEqual(confine.preflight(self.profile, self.evidence), 1)
+        self.assertEqual(self.record()["canaries"]["sni_bound"]["status"], "inconclusive")
+        self.fake.sni_reason = "sni_mismatch"
+        self.fake.fail_canary = "sni_bound"
+        self.assertEqual(confine.preflight(self.profile, self.evidence), 1)
+        self.assertFalse(self.record()["enforced"])
+
+    def test_sni_canary_requires_third_encrypted_hello_probe_and_specific_refusal(self):
+        self.prime()
+        probe = self.record()["canaries"]["sni_bound"]["probe"]
+        self.assertEqual(probe["encrypted_hello"]["outcome"], "refused")
+        self.assertEqual([entry["reason"] for entry in probe["proxy_decisions"]], ["sni_mismatch", "encrypted_hello_refused"])
+        for outcome, reason in (("refused", None), ("refused", "not_tls"), ("inconclusive", "encrypted_hello_refused"),
+                                ("accepted", "encrypted_hello_refused")):
+            self.fake.encrypted_hello_outcome, self.fake.encrypted_hello_reason = outcome, reason
+            with self.subTest(outcome=outcome, reason=reason):
+                self.assertEqual(confine.preflight(self.profile, self.evidence), 1)
+                self.assertFalse(self.record()["enforced"])
+                self.assertNotEqual(self.record()["canaries"]["sni_bound"]["status"], "passed")
 
 
 class CanaryTests(unittest.TestCase):
@@ -671,28 +973,95 @@ class CanaryTests(unittest.TestCase):
         with mock.patch.object(canary.socket, "create_connection", return_value=mock.MagicMock()):
             self.assertEqual(canary.connect("172.20.0.1", 80)["outcome"], "reachable")
 
+    def test_ipv6_unavailable_address_and_family_are_blocked_only_for_ipv6_literals(self):
+        for code in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+            for target in ("fd00::1", "::ffff:192.168.65.254", "192.168.65.254", "provider.example"):
+                with self.subTest(code=code, target=target), mock.patch.object(canary.socket, "create_connection", side_effect=OSError(code, "fixture")):
+                    result = canary.connect(target, 443)
+                self.assertEqual(result["outcome"], "blocked" if ":" in target else "inconclusive")
+                self.assertEqual(result["reason"], errno.errorcode[code])
+
+    def test_unclassified_connect_error_keeps_errno_and_specific_aggregate_reason(self):
+        with mock.patch.object(canary.Path, "read_text", return_value="Iface Destination Gateway Flags\n"), mock.patch.object(canary.socket, "create_connection", side_effect=OSError(errno.EINVAL, "fixture")):
+            result = canary.host_unreachable(["fe80::1"], 12345)
+        self.assertEqual(result["outcome"], "inconclusive")
+        self.assertEqual(result["reason"], "unclassified_connect_error")
+        self.assertEqual(result["attempts"][0]["reason"], "EINVAL")
+        self.assertEqual(result["attempts"][0]["errno"], errno.EINVAL)
+        evaluated = confine.canary_result({"outcome": "succeeded"}, result, "blocked", result["reason"])
+        self.assertEqual(evaluated["reason"], "unclassified_connect_error")
+        with mock.patch.object(canary.socket, "getaddrinfo", side_effect=socket.gaierror()), mock.patch.object(canary.socket, "create_connection", side_effect=OSError(errno.EACCES, "fixture")):
+            control = canary.host_control(["192.168.65.254"], 12345, "nonce")
+        self.assertEqual(control["attempts"][0]["reason"], "EACCES")
+
     def test_host_probe_attempts_ipam_default_gateway_and_every_alias_address(self):
-        route = "Iface Destination Gateway Flags\neth0 00000000 010011AC 0003\n"
+        # Aliases come from the egress side; the check's default gateway adds a probe.
         def resolve(name, port, **kwargs):
             addresses = {"host.docker.internal": ["192.168.65.2", "192.168.65.3"], "gateway.docker.internal": ["192.168.65.1"]}
             return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (a, port)) for a in addresses[name]]
         expected = {"172.20.0.1", "172.17.0.1", "192.168.65.2", "192.168.65.3", "192.168.65.1"}
+        with mock.patch.object(canary.socket, "getaddrinfo", side_effect=resolve), mock.patch.object(canary.socket, "create_connection", side_effect=TimeoutError()):
+            control = canary.host_control(["172.20.0.1", "172.17.0.1"], 12345, "nonce")
+        self.assertEqual(set(control["targets"]), expected)
+        self.assertEqual(control["reason"], "control_unreachable")
+        route = "Iface Destination Gateway Flags\neth0 00000000 010016AC 0003\n"
         for outcome, result in (("blocked", "blocked"), ("refused", "reachable"), ("reachable", "reachable")):
             def connect(address, port):
-                return {"outcome": outcome if address == "172.20.0.1" else "blocked", "address": address}
-            with mock.patch.object(canary.Path, "read_text", return_value=route), mock.patch.object(canary.socket, "getaddrinfo", side_effect=resolve), mock.patch.object(canary, "connect", side_effect=connect) as attempt:
-                observed = canary.host_unreachable(["172.20.0.1"], 12345)
+                return {"outcome": outcome if address == "172.22.0.1" else "blocked", "address": address}
+            with mock.patch.object(canary.Path, "read_text", return_value=route), mock.patch.object(canary.socket, "getaddrinfo", side_effect=AssertionError("agent must not rediscover targets")), mock.patch.object(canary, "connect", side_effect=connect) as attempt:
+                observed = canary.host_unreachable(control["targets"], 12345)
                 self.assertEqual(observed["outcome"], result)
-                self.assertEqual({call.args[0] for call in attempt.call_args_list}, expected)
+                self.assertEqual({call.args[0] for call in attempt.call_args_list}, expected | {"172.22.0.1"})
+                self.assertNotIn("172.22.0.1", control["targets"])
+
+    def test_host_probe_route_read_failure_is_inconclusive(self):
+        with mock.patch.object(canary.Path, "read_text", side_effect=OSError()), mock.patch.object(canary, "connect") as connect:
+            self.assertEqual(canary.host_unreachable(["172.20.0.1"], 12345)["reason"], "route_read_error")
+        connect.assert_not_called()
 
     def test_main_bypass_probe_uses_control_endpoint_without_dns(self):
         control = {"outcome": "succeeded", "reason": "verified_provider_tls", "address": "93.184.216.34"}
-        with mock.patch.object(canary, "provider_control", return_value=control), mock.patch.object(canary, "tunnel", return_value=(mock.MagicMock(), b"HTTP/1.1 403 Forbidden\r\n\r\n")), mock.patch.object(canary, "hidden_file", return_value={"outcome": "hidden"}), mock.patch.object(canary, "host_unreachable", return_value={"outcome": "blocked"}), mock.patch.object(canary, "dns_observations", return_value={}), mock.patch.object(canary, "connect", return_value={"outcome": "blocked"}) as connection, mock.patch.object(canary.Path, "read_text", return_value=json.dumps(TOOLS)), redirect_stdout(io.StringIO()) as output:
+        with mock.patch.object(canary, "provider_control", return_value=control), mock.patch.object(canary, "sni_probe", return_value={"outcome": "refused"}), mock.patch.object(canary, "tunnel", return_value=(mock.MagicMock(), b"HTTP/1.1 403 Forbidden\r\n\r\n")), mock.patch.object(canary, "hidden_file", return_value={"outcome": "hidden"}), mock.patch.object(canary, "host_unreachable", return_value={"outcome": "blocked"}), mock.patch.object(canary, "dns_observations", return_value={}), mock.patch.object(canary, "connect", return_value={"outcome": "blocked"}) as connection, mock.patch.object(canary.Path, "read_text", return_value=json.dumps(TOOLS)), redirect_stdout(io.StringIO()) as output:
             canary.main(["--host-canary", "/nonce", "--nonce", "nonce", "--host-port", "12345", "--provider", "provider.example", "--denied", "example.com"])
         connection.assert_called_once_with("93.184.216.34", 443)
         result = json.loads(output.getvalue())
         self.assertEqual(result["denied_host"]["control"], control)
         self.assertEqual(result["denied_host"]["probe"]["outcome"], "refused")
+        self.assertIn("encrypted_hello", result["sni_bound"])
+
+    def test_egress_control_requires_nonce_at_same_targets(self):
+        resolver = socket.getaddrinfo
+        def resolve(host, *args, **kwargs):
+            if host in ("host.docker.internal", "gateway.docker.internal"):
+                raise socket.gaierror()
+            return resolver(host, *args, **kwargs)
+        with confine.host_listener("nonce") as port:
+            with mock.patch.object(canary.socket, "getaddrinfo", side_effect=resolve):
+                observed = canary.host_control(["127.0.0.1"], port, "nonce")
+                wrong = canary.host_control(["127.0.0.1"], port, "wrong")
+        self.assertEqual(observed["outcome"], "succeeded")
+        self.assertEqual(observed["attempts"][0]["address"], "127.0.0.1")
+        self.assertEqual(wrong["reason"], "control_unreachable")
+
+    def test_sni_probe_counts_completed_handshake_as_accepted(self):
+        connection, context = mock.MagicMock(), mock.MagicMock()
+        with mock.patch.object(canary, "tunnel", return_value=(connection, b"HTTP/1.1 200 OK\r\n\r\n")), mock.patch.object(canary.ssl, "SSLContext", return_value=context):
+            self.assertEqual(canary.sni_probe("provider.example", "other.example")["outcome"], "accepted")
+            context.wrap_socket.assert_called_once_with(connection, server_hostname="other.example")
+            context.wrap_socket.side_effect = ssl.SSLError()
+            self.assertEqual(canary.sni_probe("provider.example", "other.example")["outcome"], "refused")
+
+    def test_encrypted_hello_probe_needs_explicit_refusal_after_allowed_connect(self):
+        for header, chunks, outcome in ((b"HTTP/1.1 200 OK\r\n\r\n", [b"H", b"TTP/1.1 403 "], "refused"),
+                                         (b"HTTP/1.1 200 OK\r\n\r\n", [b"\x16\x03\x03", b""], "inconclusive"),
+                                         (b"HTTP/1.1 403 Forbidden\r\n\r\n", [], "inconclusive")):
+            connection = mock.MagicMock()
+            connection.recv.side_effect = chunks
+            with self.subTest(header=header, chunks=chunks), mock.patch.object(canary, "tunnel", return_value=(connection, header)):
+                self.assertEqual(canary.encrypted_hello_probe("provider.example")["outcome"], outcome)
+            if connection.sendall.called:
+                with self.assertRaisesRegex(ValueError, "encrypted_hello_refused"):
+                    proxy.client_hello_name(connection.sendall.call_args.args[0])
 
     def test_provider_control_needs_public_endpoint_and_verified_tls(self):
         connection = mock.MagicMock()
@@ -724,15 +1093,39 @@ class CanaryTests(unittest.TestCase):
 
 class Echo(socketserver.BaseRequestHandler):
     def handle(self):
-        data = self.request.recv(100)
-        if data:
+        while data := self.request.recv(65536):
+            self.server.received.append(data)
             self.request.sendall(data)
+
+
+def client_hello(host="provider.example"):
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    client = ssl.create_default_context().wrap_bio(incoming, outgoing, server_hostname=host)
+    try:
+        client.do_handshake()
+    except ssl.SSLWantReadError:
+        pass
+    return outgoing.read()
+
+
+def hello_with_extension(kind, value=b"\0"):
+    record = client_hello()
+    offset = 43
+    offset += 1 + record[offset]  # session id
+    offset += 2 + int.from_bytes(record[offset:offset+2], "big")  # cipher suites
+    offset += 1 + record[offset]  # compression methods
+    extension = kind.to_bytes(2, "big") + len(value).to_bytes(2, "big") + value
+    size = int.from_bytes(record[offset:offset+2], "big") + len(extension)
+    body = record[9:offset] + size.to_bytes(2, "big") + record[offset+2:] + extension
+    handshake = b"\x01" + len(body).to_bytes(3, "big") + body
+    return record[:3] + len(handshake).to_bytes(2, "big") + handshake
 
 
 class ProxyTests(unittest.TestCase):
     def setUp(self):
         self.upstream = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Echo)
         self.upstream.daemon_threads = True
+        self.upstream.received = []
         self.log = io.StringIO()
         self.resolved = []
         def resolver(host, port):
@@ -754,6 +1147,12 @@ class ProxyTests(unittest.TestCase):
             while not response.endswith(b"\r\n\r\n"):
                 response += connection.recv(1)
             if response.startswith(b"HTTP/1.1 200"):
+                hello = client_hello()
+                connection.sendall(hello)
+                echoed = bytearray()
+                while len(echoed) < len(hello):
+                    echoed.extend(connection.recv(len(hello) - len(echoed)))
+                self.assertEqual(echoed, hello)
                 connection.sendall(b"tunnel works")
                 self.assertEqual(connection.recv(100), b"tunnel works")
             return response
@@ -802,10 +1201,77 @@ class ProxyTests(unittest.TestCase):
                 while not response.endswith(b"\r\n\r\n"):
                     response += connection.recv(1)
                 self.assertTrue(response.startswith(b"HTTP/1.1 200"))
+                hello = client_hello()
+                connection.sendall(hello)
+                echoed = bytearray()
+                while len(echoed) < len(hello):
+                    echoed.extend(connection.recv(len(hello) - len(echoed)))
                 time.sleep(0.08)
                 connection.sendall(b"still open after silence")
                 self.assertEqual(connection.recv(100), b"still open after silence")
         self.assertGreaterEqual(len(kept), 2)
+
+    def test_sni_bound_refuses_another_name_and_non_tls_without_forwarding(self):
+        for payload, reason in ((client_hello("other.example"), "sni_mismatch"), (b"GET / HTTP/1.1\r\n\r\n", "not_tls"),
+                                (client_hello(None), "not_tls"), (client_hello()[:-1], "not_tls")):
+            with self.subTest(reason=reason), socket.create_connection(self.proxy.server_address, timeout=2) as connection:
+                connection.sendall(b"CONNECT provider.example:443 HTTP/1.1\r\n\r\n")
+                header = b""
+                while not header.endswith(b"\r\n\r\n"):
+                    header += connection.recv(1)
+                self.assertIn(b"200", header)
+                connection.sendall(payload)
+                connection.shutdown(socket.SHUT_WR)
+                self.assertIn(b"403", connection.recv(100))
+                entry = json.loads(self.log.getvalue().splitlines()[-1])
+                self.assertEqual((entry["allowed"], entry["reason"]), (False, reason))
+        self.assertEqual(self.upstream.received, [])
+
+    def test_clienthello_reader_refuses_ech_and_documented_older_variants(self):
+        for kind in (0xFE0D, 0xFFCE, 0xFF02, 0xFE08, 0xFE09, 0xFE0A, 0xFE0B, 0xFE0C):
+            for payload in (b"", b"\0", bytes(100)):
+                with self.subTest(kind=kind, size=len(payload)), self.assertRaisesRegex(ValueError, "encrypted_hello_refused"):
+                    proxy.client_hello_name(hello_with_extension(kind, payload))
+        for kind in (0x0A0A, 0x1A1A, 0xFAFA, 0x1234):
+            self.assertEqual(proxy.client_hello_name(hello_with_extension(kind)), "provider.example")
+
+    def test_encrypted_hello_probe_is_refused_logged_and_never_forwarded(self):
+        def tunnel(provider):
+            connection = socket.create_connection(self.proxy.server_address, timeout=2)
+            connection.sendall(f"CONNECT {provider}:443 HTTP/1.1\r\n\r\n".encode())
+            header = b""
+            while not header.endswith(b"\r\n\r\n"):
+                header += connection.recv(1)
+            return connection, header
+        with mock.patch.object(canary, "tunnel", side_effect=tunnel):
+            result = canary.encrypted_hello_probe("provider.example")
+        self.assertEqual(result, {"outcome": "refused", "reason": "encrypted_hello_refused"})
+        entry, = [json.loads(line) for line in self.log.getvalue().splitlines()]
+        self.assertEqual((entry["host"], entry["allowed"], entry["reason"]), ("provider.example", False, "encrypted_hello_refused"))
+        self.assertEqual(self.upstream.received, [])
+
+    def test_clienthello_reader_rejects_malformed_lengths_duplicates_and_fragmentation(self):
+        hello = client_hello()
+        self.assertEqual(proxy.client_hello_name(hello), "provider.example")
+        malformed = [hello[:i] for i in range(len(hello))]
+        malformed += [hello + b"extra", bytes([23]) + hello[1:], hello[:5] + b"\x02" + hello[6:]]
+        for offset in (1, 2, 3, 4, 6, 7, 8, 9, 10, 43, 76):
+            altered = bytearray(hello)
+            altered[offset] ^= 255
+            malformed.append(bytes(altered))
+        # Build compact ClientHellos to exercise nested SNI/extension vectors.
+        name = b"provider.example"
+        sni = (len(name)+3).to_bytes(2, "big") + b"\0" + len(name).to_bytes(2, "big") + name
+        extension = b"\0\0" + len(sni).to_bytes(2, "big") + sni
+        def record(extensions):
+            body = b"\x03\x03" + bytes(32) + b"\0\0\x02\x13\x01\x01\0" + len(extensions).to_bytes(2, "big") + extensions
+            handshake = b"\x01" + len(body).to_bytes(3, "big") + body
+            return b"\x16\x03\x01" + len(handshake).to_bytes(2, "big") + handshake
+        self.assertEqual(proxy.client_hello_name(record(extension)), "provider.example")
+        malformed += [record(extension * 2), record(b""), record(extension[:-1]), record(extension + b"\0")]
+        for value in malformed:
+            with self.subTest(length=len(value)), self.assertRaisesRegex(ValueError, "not_tls"):
+                proxy.client_hello_name(value)
 
 
 

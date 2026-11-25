@@ -28,12 +28,16 @@ REPO = Path(__file__).resolve().parents[1]
 PROFILE_SCHEMA = "research_swarm.confinement_profile.v1"
 EVIDENCE_SCHEMA = "research_swarm.confinement_evidence.v1"
 CREDENTIAL_KEYS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
-CANARIES = ("host_hidden", "host_unreachable", "denied_host", "direct_blocked", "provider_connected", "dns_closed")
-EXPECTED = dict(zip(CANARIES, ("hidden", "blocked", "refused", "blocked", "blocked", "resolution_failed")))
+CANARIES = ("host_hidden", "host_unreachable", "denied_host", "direct_blocked", "provider_connected", "dns_closed", "sni_bound")
+EXPECTED = dict(zip(CANARIES, ("hidden", "blocked", "refused", "blocked", "blocked", "resolution_failed", "refused")))
 
 
 class Refused(Exception):
     """Only fixed, non-sensitive error codes cross the command-line boundary."""
+
+    def __init__(self, code, stage=None):
+        super().__init__(code)
+        self.stage = stage
 
 
 def redact(value: str, secrets=()) -> str:
@@ -65,10 +69,16 @@ def docker(args, *, credential=None, timeout=60):
         raise Refused("docker_unavailable") from None
 
 
-def call(args, **kwargs):
-    result = docker(args, **kwargs)
-    if result.returncode:
-        raise Refused("docker_command_failed")
+def call(args, *, stage, **kwargs):
+    try:
+        result = docker(args, **kwargs)
+        if result.returncode:
+            raise Refused("docker_command_failed")
+    except Refused as error:
+        error.stage = stage
+        if stage in ("engine_version", "image_inspect"):
+            raise Refused("engine_unavailable" if stage == "engine_version" else "image_unavailable", stage) from None
+        raise
     return result.stdout.strip()
 
 
@@ -336,7 +346,7 @@ def save_evidence(state, name, evidence, secrets=(), *, rotate=False):
 
 
 def image_identity(profile):
-    value = decode(call(["image", "inspect", profile["image"]]))[0]
+    value = decode(call(["image", "inspect", profile["image"]], stage="image_inspect"))[0]
     identifier = value.get("Id", "")
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", identifier):
         raise Refused("invalid_image_identity")
@@ -433,9 +443,9 @@ def agent_command(profile, names, image, argv, credential_dir, choice, *, check=
     command += ["--env", "HTTP_PROXY=" + proxy, "--env", "HTTPS_PROXY=" + proxy,
                 "--env", "http_proxy=" + proxy, "--env", "https_proxy=" + proxy,
                 "--env", "NO_PROXY=", "--env", "no_proxy="]
-    if profile["backend"] == "codex":
+    if not check and profile["backend"] == "codex":
         command += bind(credential_dir, "/run/credentials", True) + ["--env", "CODEX_HOME=/run/credentials"]
-    else:
+    elif not check:
         command += ["--env", choice[0]]
     command += ["--entrypoint", argv[0], image, *argv[1:]]
     return command
@@ -455,8 +465,8 @@ def setup_commands(profile, names, image):
             ["network", "connect", names["egress"], names["proxy"]], ["start", names["proxy"]]]
 
 
-def inspect_container(name):
-    return decode(call(["inspect", name]))[0]
+def inspect_container(name, stage):
+    return decode(call(["inspect", name], stage=stage))[0]
 
 
 def mounts_match(profile, mounts, credential_dir):
@@ -477,9 +487,9 @@ def mounts_match(profile, mounts, credential_dir):
 
 
 def topology(profile, names, image):
-    internal = decode(call(["network", "inspect", names["internal"]]))[0]
-    outside = decode(call(["network", "inspect", names["egress"]]))[0]
-    proxy = inspect_container(names["proxy"])
+    internal = decode(call(["network", "inspect", names["internal"]], stage="internal_network_inspect"))[0]
+    outside = decode(call(["network", "inspect", names["egress"]], stage="egress_network_inspect"))[0]
+    proxy = inspect_container(names["proxy"], "proxy_inspect")
     expected_cmd = ["-u", "/opt/egress/proxy.py"]
     for host in profile["provider_hosts"]:
         expected_cmd += ["--allow", host]
@@ -496,12 +506,12 @@ def topology(profile, names, image):
 
 
 def engine_version():
-    version = call(["version", "--format", "{{.Server.Version}}"])
+    version = call(["version", "--format", "{{.Server.Version}}"], stage="engine_version")
     match = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:[-+][0-9A-Za-z]+(?:[.\-][0-9A-Za-z]+)*)?", version)
     if not match:
-        raise Refused("engine_version_unparseable")
+        raise Refused("engine_version_unparseable", "engine_version")
     if tuple(map(int, match.groups())) < (28, 0, 0) or version.startswith("28.0.0-"):
-        raise Refused("engine_too_old")
+        raise Refused("engine_too_old", "engine_version")
     return version
 
 
@@ -541,6 +551,9 @@ def enforced(checks, requirements):
             and checks[key]["probe"]["outcome"] == EXPECTED[key]
             and isinstance(checks[key]["reason"], str) and checks[key]["reason"]
             for key in CANARIES) and checks["denied_host"]["reason"] == "not_allowlisted"
+            and checks["sni_bound"]["reason"] == "sni_mismatch"
+            and checks["sni_bound"]["probe"]["encrypted_hello"]["outcome"] == "refused"
+            and checks["sni_bound"]["probe"]["encrypted_hello"]["reason"] == "encrypted_hello_refused"
             and requirements.get("topology") is True and requirements.get("mounts_expected") is True)
     except (KeyError, TypeError, AttributeError):
         return False
@@ -549,11 +562,15 @@ def enforced(checks, requirements):
 @contextmanager
 def host_file(profile):
     # Use the public temporary root, not a caller-private TMPDIR ancestor.
-    directory = Path(tempfile.mkdtemp(prefix="confine-host-canary-", dir=Path("/tmp").resolve())).resolve()
+    directory = Path(tempfile.mkdtemp(prefix="confine-host-canary-", dir=Path("/var/tmp").resolve())).resolve()
     try:
         inputs = [Path(profile["workspace"]), *(Path(m["source"]) for m in profile["extra_mounts"])]
         if REPO == directory or REPO in directory.parents or any(root == directory or root in directory.parents for root in inputs):
             raise Refused("host_canary_inside_mount")
+        targets = [Path(p) for p in ("/tmp", "/home/agent", "/workspace", "/run/credentials")]
+        targets.extend(Path(m["target"]) for m in profile["extra_mounts"])
+        if any(root == directory or root in directory.parents for root in targets):
+            raise Refused("host_canary_masked_by_mount")
         directory.chmod(0o755)
         path = directory / "nonce"
         nonce = uuid.uuid4().hex
@@ -566,20 +583,6 @@ def host_file(profile):
         yield path, nonce, control
     finally:
         shutil.rmtree(directory)
-
-
-def listener_control(port, nonce):
-    try:
-        with socket.create_connection(("127.0.0.1", port), 2) as connection:
-            data = bytearray()
-            while len(data) < len(nonce):
-                part = connection.recv(len(nonce) - len(data))
-                if not part:
-                    break
-                data.extend(part)
-            return {"outcome": "succeeded" if bytes(data) == nonce.encode() else "failed", "reason": "host_listener_nonce"}
-    except OSError:
-        return {"outcome": "failed", "reason": "host_listener_no_answer"}
 
 
 @contextmanager
@@ -596,13 +599,13 @@ def host_listener(nonce):
         thread.start()
         try:
             port = server.server_address[1]
-            yield port, listener_control(port, nonce)
+            yield port
         finally:
             server.shutdown()
             thread.join()
 
 
-def probe(profile, names, image, state, choice, credential_dir):
+def probe(profile, names, image, state):
     engine_version()  # A changed/downgraded daemon also refuses per-run rechecks.
     container_created = False
     checks = untested_canaries()
@@ -612,21 +615,33 @@ def probe(profile, names, image, state, choice, credential_dir):
         requirements["topology"] = topology(profile, names, image)
         if not requirements["topology"]:
             return checks, observed, tools, requirements
-        internal = decode(call(["network", "inspect", names["internal"]]))[0]
-        gateways = sorted({config["Gateway"] for config in internal.get("IPAM", {}).get("Config", []) if config.get("Gateway")})
+        gateways = set()
+        for network in ("internal", "egress"):
+            value = decode(call(["network", "inspect", names[network]], stage=network + "_network_inspect"))[0]
+            gateways.update(config["Gateway"] for config in value.get("IPAM", {}).get("Config", []) if config.get("Gateway"))
         log_start = len(connection_log(names["proxy"]))
-        with host_file(profile) as (host_canary, nonce, file_control), host_listener(nonce) as (port, host_control):
+        with host_file(profile) as (host_canary, nonce, file_control), host_listener(nonce) as port:
+            control_command = ["exec", names["proxy"], "python3", "/opt/agent-canary.py", "--host-control",
+                               "--nonce", nonce, "--host-port", str(port)]
+            for gateway in sorted(gateways):
+                control_command += ["--gateway", gateway]
+            host_control = decode(call(control_command, stage="proxy_exec"))
+            if not isinstance(host_control, dict) or not isinstance(host_control.get("targets"), list):
+                raise Refused("invalid_host_control")
+            targets = host_control["targets"]
+            if not all(isinstance(t, str) for t in targets):
+                raise Refused("invalid_host_control")
             state.check_binding()
-            call(agent_command(profile, names, image["id"], canary_argv(profile, host_canary, nonce, port, gateways), credential_dir, choice, check=True), credential=choice)
+            call(agent_command(profile, names, image["id"], canary_argv(profile, host_canary, nonce, port, targets), None, None, check=True), stage="check_create")
             container_created = True
-            inspected = inspect_container(names["check"])
+            inspected = inspect_container(names["check"], "check_inspect")
             observed = inspected.get("Mounts", [])
-            requirements["mounts_expected"] = mounts_match(profile, observed, credential_dir) and set(
+            requirements["mounts_expected"] = mounts_match(profile, observed, None) and set(
                 inspected.get("NetworkSettings", {}).get("Networks", {})) == {names["internal"]}
             if not requirements["mounts_expected"]:
                 return checks, observed, tools, requirements
-            result = decode(call(["start", "--attach", names["check"]], credential=choice,
-                                 timeout=min(profile["timeout_seconds"], 90)))
+            result = decode(call(["start", "--attach", names["check"]],
+                                 stage="check_start", timeout=min(profile["timeout_seconds"], 90)))
             if not isinstance(result, dict):
                 raise Refused("invalid_canary_results")
             for key in CANARIES:
@@ -643,25 +658,47 @@ def probe(profile, names, image, state, choice, credential_dir):
                 if not isinstance(observed_probe, dict) or not isinstance(observed_probe.get("outcome"), str):
                     observed_probe = {"outcome": "not_run"}
                 reason = observed_probe.get("reason", observed_probe["outcome"])
-                if key == "denied_host":
+                if key == "host_unreachable":
+                    if not targets:
+                        observed_probe = {**observed_probe, "outcome": "inconclusive"}
+                        reason = "no_host_target"
+                    elif control.get("outcome") != "succeeded":
+                        reason = "control_unreachable"
+                if key in ("denied_host", "sni_bound"):
                     logs = connection_log(names["proxy"])[log_start:]
-                    matches = [entry for entry in logs if entry["host"] == denied_host(profile) and entry["port"] == 443]
-                    if len(matches) == 1 and matches[0]["allowed"] is False and matches[0]["reason"] == "not_allowlisted" and observed_probe["outcome"] == "refused":
-                        reason = "not_allowlisted"
+                    host = denied_host(profile) if key == "denied_host" else profile["provider_hosts"][0]
+                    expected_reason = "not_allowlisted" if key == "denied_host" else "sni_mismatch"
+                    matches = [entry for entry in logs if entry["host"] == host and entry["port"] == 443
+                               and (key != "sni_bound" or entry["allowed"] is False)]
+                    sni_matches = [entry for entry in matches if entry["reason"] == expected_reason] if key == "sni_bound" else matches
+                    if len(sni_matches) == 1 and sni_matches[0]["allowed"] is False and sni_matches[0]["reason"] == expected_reason and observed_probe["outcome"] == "refused":
+                        reason = expected_reason
                         observed_probe = {**observed_probe, "proxy_decisions": matches}
                     elif observed_probe["outcome"] == "accepted":
                         observed_probe = {**observed_probe, "proxy_decisions": matches}
-                        reason = "denied_host_accepted"
+                        reason = "denied_host_accepted" if key == "denied_host" else "other_sni_accepted"
                     else:
                         observed_probe = {**observed_probe, "outcome": "inconclusive", "proxy_decisions": matches}
-                        reason = "missing_not_allowlisted_refusal"
+                        reason = "missing_not_allowlisted_refusal" if key == "denied_host" else "missing_sni_mismatch_refusal"
+                    if key == "sni_bound":
+                        encrypted = item.get("encrypted_hello", {"outcome": "not_run"})
+                        if not isinstance(encrypted, dict):
+                            encrypted = {"outcome": "not_run"}
+                        observed_probe = {**observed_probe, "encrypted_hello": encrypted}
+                        refusals = [entry for entry in matches if entry["reason"] == "encrypted_hello_refused"]
+                        if encrypted.get("outcome") == "accepted":
+                            observed_probe["outcome"], reason = "accepted", "encrypted_hello_accepted"
+                        elif (encrypted.get("outcome") != "refused" or len(refusals) != 1 or len(matches) != 2):
+                            observed_probe["outcome"], reason = "inconclusive", "missing_encrypted_hello_refusal"
+                        else:
+                            encrypted["reason"] = "encrypted_hello_refused"
                 checks[key] = canary_result(control, observed_probe, EXPECTED[key], reason)
             tools = result.get("tools", {})
             if not isinstance(tools, dict) or set(tools) != {"python", "git", "node", "codex", "claude"} or not all(isinstance(v, str) and v for v in tools.values()):
                 raise Refused("missing_tool_versions")
     finally:
         if container_created:
-            call(["rm", "--force", names["check"]])
+            call(["rm", "--force", names["check"]], stage="check_remove")
     return checks, observed, tools, requirements
 
 
@@ -669,28 +706,47 @@ def preflight(profile, path, state_dir=None):
     check_input_files(profile)
     names = resources(profile, path)
     with state_directory(profile, path, state_dir) as state:
-        # No evidence mutation until new facts exist; failed initial inspection preserves history.
-        version = engine_version()
-        image = image_identity(profile)
         record = {"schema_version": EVIDENCE_SCHEMA, "profile_hash": profile_hash(profile),
-                  "created_at": time.time(), "image": image, "engine_version": version, "tools": {}, "mounts": [], "networks": names,
+                  "created_at": time.time(), "image": {}, "engine_version": "unknown", "tools": {}, "mounts": [], "networks": names,
                   "proxy_allowlist": profile["provider_hosts"], "canaries": untested_canaries(),
                   "requirements": {"topology": False, "mounts_expected": False}, "enforced": False, "runs": []}
-        secrets = secret_values()
         try:
-            with credentials(profile, state) as (choice, credential_dir, secrets):
-                # Check credentials against structural facts before creating resources.
-                evidence_bytes(record, secrets)
-                for command in setup_commands(profile, names, record["image"]["id"]):
-                    call(command)
-                checks, mounts, tools, requirements = probe(profile, names, record["image"], state, choice, credential_dir)
-                record.update(canaries=checks, mounts=mounts, tools=tools, requirements=requirements,
-                              enforced=enforced(checks, requirements))
+            # Preflight never loads, copies or passes a credential.
+            record["engine_version"] = engine_version()
+            record["image"] = image_identity(profile)
+            cleaned = cleanup(names)
+            if cleaned["failed"]:
+                raise Refused("preflight_cleanup_failed", cleaned["stage"])
+            stages = ("internal_network_create", "egress_network_create", "proxy_create", "proxy_connect", "proxy_start")
+            for command, stage in zip(setup_commands(profile, names, record["image"]["id"]), stages):
+                call(command, stage=stage)
+            checks, mounts, tools, requirements = probe(profile, names, record["image"], state)
+            record.update(canaries=checks, mounts=mounts, tools=tools, requirements=requirements,
+                          enforced=enforced(checks, requirements))
+            if not record["enforced"]:
+                record["error"] = "confinement_preflight_failed"
         except Refused as error:
-            if str(error) == "redaction_would_alter_evidence":
-                raise
             record["error"] = str(error)
-        save_evidence(state, path.name, record, secrets, rotate=True)
+            if error.stage:
+                record["stage"] = error.stage
+        except OSError:
+            record["error"] = "confinement_operation_failed"
+        output = path
+        if all(c["probe"]["outcome"] == "not_run" for c in record["canaries"].values()):
+            try:
+                old = decode(state.read(path.name))
+            except FileNotFoundError:
+                old = {}
+            if old.get("runs") or any(c.get("probe", {}).get("outcome") != "not_run" for c in old.get("canaries", {}).values()):
+                output = path.with_name(path.name + ".failed." + time.strftime("%Y%m%dT%H%M%S", time.gmtime()) + "." + uuid.uuid4().hex + ".json")
+            elif not record["image"]:
+                raise Refused(record["error"], record.get("stage"))
+        save_evidence(state, output.name, record, rotate=output == path)
+        print(json.dumps({"evidence": str(output), "enforced": record["enforced"],
+                          "error": record.get("error"),
+                          "stage": record.get("stage"),
+                          "failed_canaries": {key: {"status": c["status"], "reason": c["reason"]}
+                                              for key, c in record["canaries"].items() if c["status"] != "passed"}}))
     return 0 if record["enforced"] else 1
 
 
@@ -712,7 +768,7 @@ def read_evidence(profile, path, max_age, state):
 
 
 def connection_log(name):
-    raw = call(["logs", name])
+    raw = call(["logs", name], stage="proxy_logs")
     entries = []
     for line in raw.splitlines():
         entry = decode(line)
@@ -746,9 +802,11 @@ def run(profile, path, argv, max_age=3600, state_dir=None):
         with credentials(profile, state) as (choice, credential_dir, secrets):
             # Every run rechecks the live boundary, even within the evidence age limit.
             try:
-                checks, mounts, tools, requirements = probe(profile, names, record["image"], state, choice, credential_dir)
+                checks, mounts, tools, requirements = probe(profile, names, record["image"], state)
             except Refused as error:
                 record.update(enforced=False, error=str(error))
+                if error.stage:
+                    record["stage"] = error.stage
                 save_evidence(state, path.name, record, secrets)
                 raise
             record.update(canaries=checks, mounts=mounts, tools=tools, requirements=requirements, enforced=enforced(checks, requirements))
@@ -768,18 +826,22 @@ def run(profile, path, argv, max_age=3600, state_dir=None):
             status = 1
             try:
                 state.check_binding()
-                entry["container_id"] = call(agent_command(profile, names, record["image"]["id"], argv, credential_dir, choice), credential=choice)
+                entry["container_id"] = call(agent_command(profile, names, record["image"]["id"], argv, credential_dir, choice), stage="agent_create", credential=choice)
                 created = True
-                inspected = inspect_container(names["agent"])
+                inspected = inspect_container(names["agent"], "agent_inspect")
                 entry["mounts"] = inspected.get("Mounts", [])
                 if not mounts_match(profile, entry["mounts"], credential_dir) or set(
                     inspected.get("NetworkSettings", {}).get("Networks", {})) != {names["internal"]}:
                     record["enforced"] = False
                     raise Refused("unexpected_agent_mount_or_network")
-                result = docker(["start", "--attach", names["agent"]], credential=choice, timeout=profile["timeout_seconds"])
+                try:
+                    result = docker(["start", "--attach", names["agent"]], credential=choice, timeout=profile["timeout_seconds"])
+                except Refused as error:
+                    error.stage = "agent_start"
+                    raise
                 output_files(entry, state, result.stdout, result.stderr, secrets)
                 # docker start --attach is not relied on to propagate the agent's code.
-                inspected = inspect_container(names["agent"])
+                inspected = inspect_container(names["agent"], "agent_inspect")
                 if inspected.get("State", {}).get("Running") is not False:
                     raise Refused("agent_still_running")
                 status = inspected["State"]["ExitCode"]
@@ -788,34 +850,75 @@ def run(profile, path, argv, max_age=3600, state_dir=None):
                 if entry["stdout_file"] is None:
                     output_files(entry, state, getattr(error, "stdout", ""), getattr(error, "stderr", ""), secrets)
                 entry["error"] = str(error)
+                if error.stage:
+                    entry["stage"] = error.stage
                 entry["exit_status"] = 124 if str(error) == "docker_timeout" else 1
                 status = entry["exit_status"]
             finally:
                 if created:
                     try:
-                        call(["rm", "--force", names["agent"]])
+                        call(["rm", "--force", names["agent"]], stage="agent_remove")
                     except Refused:
                         entry["error"] = "agent_cleanup_failed"
+                        entry["stage"] = "agent_remove"
                         record["enforced"] = False
                         status = 1
                 try:
                     entry["proxy_connections"] = connection_log(names["proxy"])[log_start:]
                 except Refused:
                     entry["error"] = "proxy_log_unavailable"
+                    entry["stage"] = "proxy_logs"
                     record["enforced"] = False
                     status = 1
                 record["runs"].append(entry)
-                save_evidence(state, path.name, record, secrets)
+                try:
+                    save_evidence(state, path.name, record, secrets)
+                except Refused as error:
+                    if str(error) != "redaction_would_alter_evidence":
+                        raise
+                    entry["proxy_connections"] = len(entry["proxy_connections"])
+                    entry["error"] = record["error"] = "proxy_log_withheld"
+                    record["enforced"] = False
+                    status = 1
+                    save_evidence(state, path.name, record, secrets)
             return status
 
 
+def cleanup_commands(names):
+    return [["rm", "--force", names[key]] for key in ("agent", "check", "proxy")] + [
+        ["network", "rm", names[key]] for key in ("internal", "egress")]
+
+
+def cleanup(names):
+    result = {"removed": [], "absent": [], "failed": []}
+    for command in cleanup_commands(names):
+        try:
+            removed = docker(command)
+            error = removed.stderr.strip().lower()
+            if command[0] == "rm":
+                outcome = "failed"
+                if removed.returncode == 0 and not removed.stderr:
+                    if removed.stdout.strip() == command[-1]:
+                        outcome = "removed"
+                    elif not removed.stdout:
+                        outcome = "absent"
+            else:
+                absent = (f"no such network: {command[-1]}" in error or f"network {command[-1]} not found" in error)
+                outcome = "absent" if absent else ("removed" if removed.returncode == 0 else "failed")
+        except Refused:
+            outcome = "failed"
+        result[outcome].append(command[-1])
+        if outcome == "failed" and "stage" not in result:
+            key = next(key for key, name in names.items() if name == command[-1])
+            result["stage"] = key + ("_network_remove" if command[0] == "network" else "_remove")
+    return result
+
+
 def teardown(profile, path, state_dir=None):
-    names = resources(profile, path)
     with state_directory(profile, path, state_dir):
-        failed = False
-        for command in (["rm", "--force", names["proxy"]], ["network", "rm", names["internal"]], ["network", "rm", names["egress"]]):
-            failed |= docker(command).returncode != 0
-    return int(failed)
+        result = cleanup(resources(profile, path))
+    print(json.dumps(result))
+    return int(bool(result["failed"]))
 
 
 def plan(profile, path, argv, state_dir=None):
@@ -823,22 +926,24 @@ def plan(profile, path, argv, state_dir=None):
     with state_directory(profile, path, state_dir) as state:
         choice = credential_choice(profile["backend"], planning=True)
         credential_dir = state.path / "credentials" if profile["backend"] == "codex" else None
-        image = image_identity(profile)["id"]
+        image = "<image-id>"
+        print("# Offline plan: image identity is resolved at preflight.")
         # Host nonce path, listener port and IPAM gateways are necessarily run-specific.
         checks = [["version", "--format", "{{.Server.Version}}"],
                   ["network", "inspect", names["internal"]], ["network", "inspect", names["egress"]], ["inspect", names["proxy"]],
-                  ["network", "inspect", names["internal"]], ["logs", names["proxy"]],
-                  agent_command(profile, names, image, canary_argv(profile, "<host-canary-path>", "<run-nonce>", "<host-listener-port>", ["<each-IPAM-gateway>"]), credential_dir, choice, check=True),
+                  ["network", "inspect", names["internal"]], ["network", "inspect", names["egress"]], ["logs", names["proxy"]],
+                  ["exec", names["proxy"], "python3", "/opt/agent-canary.py", "--host-control", "--nonce", "<run-nonce>", "--host-port", "<host-listener-port>", "--gateway", "<each-IPAM-gateway>"],
+                  agent_command(profile, names, image, canary_argv(profile, "<host-canary-path>", "<run-nonce>", "<host-listener-port>", ["<each-egress-control-target>"]), None, None, check=True),
                   ["inspect", names["check"]], ["start", "--attach", names["check"]], ["logs", names["proxy"]], ["rm", "--force", names["check"]]]
         commands = [["version", "--format", "{{.Server.Version}}"], ["image", "inspect", profile["image"]],
-                    *setup_commands(profile, names, image), *checks,
+                    *cleanup_commands(names), *setup_commands(profile, names, image), *checks,
                     ["image", "inspect", profile["image"]], *checks, ["logs", names["proxy"]],
                     agent_command(profile, names, image, argv or [profile["backend"]], credential_dir, choice),
                     ["inspect", names["agent"]], ["start", "--attach", names["agent"]], ["inspect", names["agent"]],
                     ["rm", "--force", names["agent"]], ["logs", names["proxy"]],
-                    ["rm", "--force", names["proxy"]], ["network", "rm", names["internal"]], ["network", "rm", names["egress"]]]
+                    *cleanup_commands(names)]
         for command in commands:
-            prefix = choice[0] + "='<elided>' " if choice and command[0] == "create" and "--workdir" in command else ""
+            prefix = choice[0] + "='<elided>' " if choice and command[0] == "create" and names["agent"] in command else ""
             print(prefix + shlex.join([redact(argument, secret_values()) for argument in ["docker", *command]]))
 
 
@@ -860,14 +965,17 @@ def main(argv=None):
             plan(profile, path, agent, args.state_dir)
             return 0
         if args.action == "preflight":
-            status = preflight(profile, path, args.state_dir)
-            print(json.dumps({"evidence": str(path), "enforced": status == 0}))
-            return status
+            return preflight(profile, path, args.state_dir)
         if args.action == "run":
             return run(profile, path, agent, args.max_evidence_age, args.state_dir)
         return teardown(profile, path, args.state_dir)
     except Refused as error:
-        print(json.dumps({"error": str(error)}), file=sys.stderr)
+        result = {"error": str(error)}
+        if error.stage:
+            result["stage"] = error.stage
+        if args.action == "preflight":
+            result.update(enforced=False, failed_canaries={key: {"status": "inconclusive", "reason": "not_run"} for key in CANARIES})
+        print(json.dumps(result), file=sys.stderr)
     except (OSError, ValueError, KeyError, TypeError, IndexError):
         # Never interpolate exception text: it may contain a credential or argv.
         print('{"error":"confinement_operation_failed"}', file=sys.stderr)

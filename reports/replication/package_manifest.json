@@ -516,9 +516,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 11011,
+      "bytes": 13716,
       "path": "contracts/schemas/confinement_evidence_v1.json",
-      "sha256": "56866fc812586a2a64bd76d07df6d625c5f58321c7c73b1819f33ec73160b239",
+      "sha256": "8b9e967b6fb3f642900fab0f54574a7141604089e9593b1946e7d8ad5d76030c",
       "verification_bar": "byte_identity"
     },
     {
@@ -1248,9 +1248,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 21132,
+      "bytes": 28741,
       "path": "docs/confinement.md",
-      "sha256": "abe0d49850fded0213f690db5d20e8305a2304de2ea3cc32e9382db960738e02",
+      "sha256": "f3e144ef9b4e5cdda58b35b7ca216501ed10292f4d466abd7a4eea28a1771106",
       "verification_bar": "byte_identity"
     },
     {
@@ -2294,9 +2294,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 41858,
+      "bytes": 48812,
       "path": "scripts/confine.py",
-      "sha256": "38f230c04da6cc5c0e37898b815a635436a96a6bccced687f40c498f7e18bf95",
+      "sha256": "abdabb3143162932e9c04442a4974e617a6cef1d0b907c7d92f4434427e99a26",
       "verification_bar": "byte_identity"
     },
     {

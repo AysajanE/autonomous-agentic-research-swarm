@@ -97,7 +97,8 @@
         "denied_host",
         "direct_blocked",
         "provider_connected",
-        "dns_closed"
+        "dns_closed",
+        "sni_bound"
       ],
       "properties": {
         "host_hidden": {
@@ -116,6 +117,9 @@
           "$ref": "#/$defs/canary"
         },
         "dns_closed": {
+          "$ref": "#/$defs/canary"
+        },
+        "sni_bound": {
           "$ref": "#/$defs/canary"
         }
       }
@@ -175,44 +179,56 @@
             ]
           },
           "proxy_connections": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "time",
-                "host",
-                "port",
-                "allowed",
-                "reason"
-              ],
-              "properties": {
-                "time": {
-                  "type": "number"
-                },
-                "host": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "port": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ]
-                },
-                "allowed": {
-                  "type": "boolean"
-                },
-                "reason": {
-                  "type": "string"
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "time",
+                    "host",
+                    "port",
+                    "allowed",
+                    "reason"
+                  ],
+                  "properties": {
+                    "time": {
+                      "type": "number"
+                    },
+                    "host": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "port": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "allowed": {
+                      "type": "boolean"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  }
                 }
+              },
+              {
+                "type": "integer",
+                "minimum": 0
               }
-            }
+            ],
+            "description": "Decisions, or their count when withheld because they contain a credential pattern. Withholding invalidates enforcement."
           },
           "error": {
             "type": "string"
+          },
+          "stage": {
+            "$ref": "#/$defs/engine_stage"
           }
         }
       }
@@ -254,6 +270,9 @@
           "pattern": "^[a-f0-9]{64}$"
         }
       }
+    },
+    "stage": {
+      "$ref": "#/$defs/engine_stage"
     }
   },
   "allOf": [
@@ -412,6 +431,48 @@
                     }
                   }
                 }
+              },
+              "sni_bound": {
+                "properties": {
+                  "status": {
+                    "const": "passed"
+                  },
+                  "control": {
+                    "properties": {
+                      "outcome": {
+                        "const": "succeeded"
+                      }
+                    }
+                  },
+                  "probe": {
+                    "properties": {
+                      "outcome": {
+                        "const": "refused"
+                      },
+                      "encrypted_hello": {
+                        "type": "object",
+                        "required": [
+                          "outcome",
+                          "reason"
+                        ],
+                        "properties": {
+                          "outcome": {
+                            "const": "refused"
+                          },
+                          "reason": {
+                            "const": "encrypted_hello_refused"
+                          }
+                        }
+                      }
+                    },
+                    "required": [
+                      "encrypted_hello"
+                    ]
+                  },
+                  "reason": {
+                    "const": "sni_mismatch"
+                  }
+                }
               }
             }
           },
@@ -470,6 +531,33 @@
           ]
         }
       }
+    },
+    "engine_stage": {
+      "enum": [
+        "engine_version",
+        "image_inspect",
+        "internal_network_create",
+        "egress_network_create",
+        "proxy_create",
+        "proxy_connect",
+        "proxy_start",
+        "internal_network_inspect",
+        "egress_network_inspect",
+        "proxy_inspect",
+        "proxy_logs",
+        "proxy_exec",
+        "check_create",
+        "check_inspect",
+        "check_start",
+        "check_remove",
+        "agent_create",
+        "agent_inspect",
+        "agent_start",
+        "agent_remove",
+        "proxy_remove",
+        "internal_network_remove",
+        "egress_network_remove"
+      ]
     }
   }
 }
