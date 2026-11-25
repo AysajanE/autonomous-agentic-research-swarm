@@ -432,6 +432,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 1960,
+      "path": "contracts/schemas/artifact_graph_v1.json",
+      "sha256": "08b98978ee764955f87722b219c1548169b55b2973c0dff72e8e1ea80b94d2c0",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 3501,
       "path": "contracts/schemas/artifact_record_v1.json",
       "sha256": "80093f168c7bf7e4046e10f90fb6ada74d67e61c337fa26be29c53b34d2db7cc",
@@ -633,6 +639,12 @@
       "bytes": 1674,
       "path": "contracts/schemas/paper_registry_v1.json",
       "sha256": "a0d1f4551fd37c093443263649f480c8a7c6c06425c391763f45922374e29581",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 870,
+      "path": "contracts/schemas/partition_seal_v1.json",
+      "sha256": "5cb4aeeff71a6bff416b5573645ed54143cfd0ec7d30d44c82d294d1aa903364",
       "verification_bar": "byte_identity"
     },
     {
@@ -1083,6 +1095,12 @@
       "bytes": 7929,
       "path": "docs/adversary.md",
       "sha256": "9e82d7d7ab1e8836610e417b8e2981959b35b5e84f2e69cedba856b15caf8113",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 11331,
+      "path": "docs/artifact_labels.md",
+      "sha256": "32090fc567bf038466fc8b99e7f28a2ce1036f6e86aff92cc8e4489ff36b83a8",
       "verification_bar": "byte_identity"
     },
     {
@@ -2099,6 +2117,12 @@
       "bytes": 24625,
       "path": "scripts/adversary.py",
       "sha256": "5954c1e5cdab6b7ffc11f0b921c1828207cf1262e43e77f86a6709888667050f",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 17966,
+      "path": "scripts/artifact_labels.py",
+      "sha256": "180942ef2a447c6308e9111e5e40a74f73d89f44af7d4c3f02f8d32a78f18e9f",
       "verification_bar": "byte_identity"
     },
     {
