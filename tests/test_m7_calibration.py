@@ -40,6 +40,8 @@ class CalibrationTest(unittest.TestCase):
         self.venues = self.base / "venues"
         (self.venues / "profiles").mkdir(parents=True)
         (self.venues / "reviewer_instructions.md").write_text("Synthetic role {ROLE}; synthetic venue {VENUE_PROFILE}; produce a report.")
+        # The panel verifies every pinned instruction version, so the synthetic venue set holds both.
+        (self.venues / "reviewer_instructions_v2.md").write_text("Synthetic second text, role {ROLE}; venue {VENUE_PROFILE}; produce a report.")
         (self.venues / "profiles/invented_venue.md").write_text("An invented venue profile for offline tests only.")
         cal.write(self.venues / "models.json", cal.read(cal.panel.VENUES / "models.json"))
         manifest = {p.relative_to(self.venues).as_posix(): cal.digest(p.read_bytes()) for p in self.venues.rglob("*") if p.is_file()}
@@ -121,7 +123,8 @@ class CalibrationTest(unittest.TestCase):
             path = self.home / "extra_report.json"
             cal.write(path, report)
             seats.append({**seats[0], "id": "extra", "role": "associate_editor", "fixture": str(path)})
-        plan = {"venue": "invented_venue", "seats": seats, "out_dir": str(self.home / "runs" / cid)}
+        plan = {"venue": "invented_venue", "instructions_version": "v1", "seats": seats,
+                "out_dir": str(self.home / "runs" / cid)}
         path = self.home / f"plan_{cid}.json"
         cal.write(path, plan)
         with contextlib.redirect_stdout(io.StringIO()):

@@ -273,7 +273,9 @@ class Corpus:
 def current_binding(profiles):
     for profile in profiles:
         require(bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", profile)), "invalid_profile_id")
-        panel.checked_texts(profile)
+        # A version 1 protocol binds the first reviewer instruction text. The panel now
+        # has two instruction versions and requires the caller to name one.
+        panel.checked_texts(profile, "v1")
     return {"instruction_sha256": digest((panel.VENUES / "reviewer_instructions.md").read_bytes()),
             "profiles": {p: digest((panel.VENUES / "profiles" / f"{p}.md").read_bytes()) for p in sorted(profiles)},
             "models_sha256": digest((panel.VENUES / "models.json").read_bytes()),
