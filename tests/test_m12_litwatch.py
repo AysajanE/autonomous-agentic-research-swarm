@@ -360,6 +360,22 @@ class LitwatchTest(unittest.TestCase):
                 self.assertNotIn(secret, stdout.getvalue() + stderr.getvalue())
                 self.assertEqual({p: p.read_bytes() for p in self.home.rglob('*') if p.is_file()}, before)
 
+    def test_secret_in_a_later_request_is_refused_before_any_send(self):
+        # Only the last query's request carries the header value; no earlier query may leave first.
+        self.derive('empirical', '--add-query', 'Zqxsentinel later query', '--reason', 'Order test',
+                    '--by-role', 'principal', '--by-family', 'reasoner')
+        self.http_config()
+        before = {p: p.read_bytes() for p in self.home.rglob('*') if p.is_file()}
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, {'SYNTHETIC_HEADER': 'Zqxsentinel'}), patch.object(
+                self.module, '_http_get', return_value=self.http_payload()) as stub:
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = self.module.main(['scan', '--project', 'empirical', '--source', 'remote',
+                                         '--allow-network', '--home', str(self.home), '--as-of', EARLY])
+            stub.assert_not_called()
+        self.assertEqual((code, stdout.getvalue(), stderr.getvalue().strip()), (2, '', 'secret_in_request'))
+        self.assertEqual({p: p.read_bytes() for p in self.home.rglob('*') if p.is_file()}, before)
+
     def test_utf8_bom_payloads_complete_in_both_adapters(self):
         self.derive()
         self.configure()

@@ -557,6 +557,14 @@ def scan(args, store, policy, stopwords, stamp):
     rows, unique, candidates = [], {}, {}
     responses = []
     live = any(configured[name]['adapter'] == 'http_json' for name in selected)
+    # A secret in any request refuses the scan before the first request is sent.
+    for query in profile['queries']:
+        for source_id in selected:
+            try:
+                safe_request(configured[source_id], query['text'], args.since, args.limit)
+            except Exception as exc:
+                if isinstance(exc, Refusal) and str(exc) == 'secret_in_request':
+                    raise
     for query_index, query in enumerate(profile['queries']):
         for source_index, source_id in enumerate(selected):
             entry = configured[source_id]
