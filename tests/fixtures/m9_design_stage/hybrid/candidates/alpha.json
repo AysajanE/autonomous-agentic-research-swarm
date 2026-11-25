@@ -1,0 +1,133 @@
+{
+  "bridge": {
+    "estimate_to_input": [
+      {
+        "empirical_estimate": "Cue response contrast",
+        "model_input": "Cue information parameter"
+      }
+    ],
+    "uncertainty_propagation": "Carry the joint estimate draws through every counterfactual; report resulting intervals."
+  },
+  "central_claim": "A prospective cue contrast could distinguish routing consistency mechanisms.",
+  "claim_type": "counterfactual",
+  "closest_work": [
+    {
+      "adds_beyond": "The design distinguishes cue placement from routing capacity.",
+      "literature_key": "invented_work_a"
+    },
+    {
+      "adds_beyond": "The design distinguishes cue placement from routing capacity.",
+      "literature_key": "invented_work_b"
+    },
+    {
+      "adds_beyond": "The design distinguishes cue placement from routing capacity.",
+      "literature_key": "invented_work_c"
+    }
+  ],
+  "confirmation_partition": {
+    "reserved_instances": "Reserve disjoint stress cells named in the instance manifest before probes.",
+    "reserved_seeds": "Seal seeds 101 through 120 before probes.",
+    "rule": "Seal a disjoint confirmation partition before any probe; never tune on it."
+  },
+  "empirical": {
+    "confirmatory_hypotheses": [
+      {
+        "id": "H1",
+        "statement": "Cue assignment changes mean routing consistency."
+      }
+    ],
+    "data_sources": [
+      "Invented routing records with blinded labels."
+    ],
+    "estimand": "Mean routing consistency contrast under cue assignment.",
+    "identification": {
+      "assumptions": [
+        {
+          "assumption": "Cue assignment does not alter outcome recording.",
+          "diagnostic": "Blinded repeat labels must agree across assignments on exploration records."
+        }
+      ],
+      "source_of_variation": "A prospective cue-allocation mechanism fixed before measurement.",
+      "strategy_type": "assignment contrast"
+    },
+    "precision_forecast": {
+      "method": "Prospective simulation on exploration records.",
+      "needed_precision": "Intervals narrow enough to distinguish the prespecified meaningful contrast."
+    },
+    "unit_and_sample": "Invented station events; 200 events sampled before outcomes."
+  },
+  "expected_objection": {
+    "objection": "Routing measurement ambiguity could invalidate the central contrast.",
+    "why_survives": "A blinded calibration diagnostic checks routing labels before confirmation."
+  },
+  "exploration_requests": [
+    {
+      "budget": "20 exploration observations; no confirmation access.",
+      "question": "Can blinded labels be recorded consistently?"
+    }
+  ],
+  "feasibility": {
+    "compute": "At most 40 local runs.",
+    "data": "Invented station records available on the exploration partition.",
+    "time": "At most 2 days."
+  },
+  "id": "alpha",
+  "kill_criteria": [
+    {
+      "action": "Stop confirmation and redesign measurement.",
+      "condition": "Routing label agreement fails the preset tolerance."
+    }
+  ],
+  "mode": "hybrid",
+  "modeling": {
+    "benchmarks": [
+      {
+        "name": "Full-information comparator",
+        "why_strong": "Uses the mechanism information under the same feasibility constraints."
+      }
+    ],
+    "budget_parity": "Give each method 20 tuning runs and equal elapsed compute; count failed runs.",
+    "discrimination_check": "Before headline comparisons, verify that exploration cells distinguish the strong comparator from constant and myopic actions above the noise threshold; otherwise stop.",
+    "experiment_grid": "Cross 4 cue conditions with 5 capacity conditions; use reserved seeds only in confirmation.",
+    "instance_design": "Generate balanced cue ambiguity cells.",
+    "model_summary": "A finite routing model with cue-dependent information.",
+    "planned_propositions": [
+      {
+        "proof_strategy": "Compare feasible routing sets under nested information.",
+        "statement_sketch": "Cue information can bound routing ambiguity.",
+        "target_verification_level": "Complete symbolic argument with exhaustive small-instance checks."
+      }
+    ],
+    "trivial_baselines": [
+      {
+        "name": "Constant action at each feasible bound",
+        "why_strong": "Tests whether the claimed mechanism matters beyond a degenerate action."
+      },
+      {
+        "name": "Myopic routing",
+        "why_strong": "Tests whether local information alone explains apparent gains."
+      }
+    ]
+  },
+  "question": "Does a cue at an invented sorting station change routing consistency?",
+  "shell_exhibits": [
+    {
+      "kind": "table",
+      "name": "Routing contrast",
+      "shows": "Planned uncertainty intervals by cue assignment."
+    },
+    {
+      "kind": "figure",
+      "name": "Mechanism diagnostic",
+      "shows": "Planned diagnostic contrasts across stress conditions."
+    }
+  ],
+  "target_venue": "fixture_venue",
+  "threats": [
+    {
+      "diagnostic": "Compare blinded repeat labels on exploration observations.",
+      "threat": "Routing measurement ambiguity."
+    }
+  ],
+  "title": "Cue placement contrast"
+}

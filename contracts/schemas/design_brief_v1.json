@@ -1,0 +1,90 @@
+{
+  "$id": "design_brief_v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "question"
+      ]
+    },
+    {
+      "required": [
+        "topic"
+      ]
+    }
+  ],
+  "properties": {
+    "constraints": {
+      "additionalProperties": false,
+      "properties": {
+        "compute": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "data_access": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "time": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "data_access",
+        "compute",
+        "time"
+      ],
+      "type": "object"
+    },
+    "mode": {
+      "enum": [
+        "empirical",
+        "modeling",
+        "hybrid"
+      ]
+    },
+    "must_have": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "minItems": 0,
+      "type": "array"
+    },
+    "must_not": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "minItems": 0,
+      "type": "array"
+    },
+    "question": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "target_venues": {
+      "items": {
+        "pattern": "^[a-z][a-z_]*$",
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "topic": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "mode",
+    "target_venues",
+    "constraints",
+    "must_have",
+    "must_not"
+  ],
+  "type": "object"
+}

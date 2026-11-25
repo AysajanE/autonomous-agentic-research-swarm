@@ -1,0 +1,92 @@
+{
+  "central_claim": "A prospective cue contrast could distinguish routing consistency mechanisms.",
+  "claim_type": "causal",
+  "closest_work": [
+    {
+      "adds_beyond": "The design distinguishes cue placement from routing capacity.",
+      "literature_key": "invented_work_a"
+    },
+    {
+      "adds_beyond": "The design distinguishes cue placement from routing capacity.",
+      "literature_key": "invented_work_b"
+    },
+    {
+      "adds_beyond": "The design distinguishes cue placement from routing capacity.",
+      "literature_key": "invented_work_c"
+    }
+  ],
+  "confirmation_partition": {
+    "rule": "Seal a disjoint confirmation partition before any probe; never tune on it."
+  },
+  "empirical": {
+    "confirmatory_hypotheses": [
+      {
+        "id": "H1",
+        "statement": "Cue assignment changes mean routing consistency."
+      }
+    ],
+    "data_sources": [
+      "Invented routing records with blinded labels."
+    ],
+    "estimand": "Mean routing consistency contrast under cue assignment.",
+    "identification": {
+      "assumptions": [
+        {
+          "assumption": "Cue assignment does not alter outcome recording.",
+          "diagnostic": "Blinded repeat labels must agree across assignments on exploration records."
+        }
+      ],
+      "source_of_variation": "A prospective cue-allocation mechanism fixed before measurement.",
+      "strategy_type": "timing contrast"
+    },
+    "precision_forecast": {
+      "method": "Prospective simulation on exploration records.",
+      "needed_precision": "Intervals narrow enough to distinguish the prespecified meaningful contrast."
+    },
+    "unit_and_sample": "Invented station events; 200 events sampled before outcomes."
+  },
+  "expected_objection": {
+    "objection": "Routing measurement ambiguity could invalidate the central contrast.",
+    "why_survives": "A blinded calibration diagnostic checks routing labels before confirmation."
+  },
+  "exploration_requests": [
+    {
+      "budget": "20 exploration observations; no confirmation access.",
+      "question": "Can blinded labels be recorded consistently?"
+    }
+  ],
+  "feasibility": {
+    "compute": "At most 40 local runs.",
+    "data": "Invented station records available on the exploration partition.",
+    "time": "At most 2 days."
+  },
+  "id": "gamma",
+  "kill_criteria": [
+    {
+      "action": "Stop confirmation and redesign measurement.",
+      "condition": "Routing label agreement fails the preset tolerance."
+    }
+  ],
+  "mode": "empirical",
+  "question": "Does a cue at an invented sorting station change routing consistency?",
+  "shell_exhibits": [
+    {
+      "kind": "table",
+      "name": "Routing contrast",
+      "shows": "Planned uncertainty intervals by cue assignment."
+    },
+    {
+      "kind": "figure",
+      "name": "Mechanism diagnostic",
+      "shows": "Planned diagnostic contrasts across stress conditions."
+    }
+  ],
+  "target_venue": "fixture_venue",
+  "threats": [
+    {
+      "diagnostic": "Compare blinded repeat labels on exploration observations.",
+      "threat": "Routing measurement ambiguity."
+    }
+  ],
+  "title": "Cue visibility contrast"
+}

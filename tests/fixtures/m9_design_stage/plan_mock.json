@@ -1,0 +1,43 @@
+{
+  "out_dir": "unused",
+  "seats": [
+    {
+      "backend": "mock",
+      "document": "supplied-by-stage",
+      "document_providers_allowed": [
+        "anthropic"
+      ],
+      "fixture": "report_reject.json",
+      "id": "editor_a",
+      "model_alias": "default",
+      "role": "department_editor",
+      "vendor": "anthropic"
+    },
+    {
+      "backend": "mock",
+      "document": "supplied-by-stage",
+      "document_providers_allowed": [
+        "anthropic"
+      ],
+      "fixture": "report_reject.json",
+      "id": "editor_b",
+      "model_alias": "default",
+      "role": "department_editor",
+      "vendor": "anthropic"
+    },
+    {
+      "backend": "mock",
+      "document": "supplied-by-stage",
+      "document_providers_allowed": [
+        "openai"
+      ],
+      "fixture": "report_revision.json",
+      "id": "editor_c",
+      "model_alias": "default",
+      "role": "department_editor",
+      "vendor": "openai"
+    }
+  ],
+  "timeout_seconds": 10,
+  "venue": "fixture_venue"
+}
