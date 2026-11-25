@@ -30,9 +30,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 9299,
+      "bytes": 11908,
       "path": "contracts/CHANGELOG.md",
-      "sha256": "33b108c90d24b0a2d791d91509667f468552620b3536603b193f7bcff000e16d",
+      "sha256": "671ad62f9082db180ecf18010704f5d4ead02c20476226fa8e82d4394e9b5f56",
       "verification_bar": "byte_identity"
     },
     {
@@ -738,15 +738,15 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 2188,
+      "bytes": 2514,
       "path": "contracts/schemas/venue_panel_plan_v1.json",
-      "sha256": "58119559c97842a8fabaff932256bc561f90a7c30d15413a213b86251d7565e6",
+      "sha256": "c74735770ba6d5316b0385260ea2123cba714113df5e95bd18e66d6b177e5612",
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 5932,
+      "bytes": 5960,
       "path": "contracts/schemas/venue_panel_report_v1.json",
-      "sha256": "fe3cf9444f425da772c98bc5bb204ccd31d370343db1b1612c3fc76628b69c38",
+      "sha256": "da451b66296991301bc05d311a3438ba540f8ed4fc16a32f06547b0523b2d229",
       "verification_bar": "byte_identity"
     },
     {
@@ -762,15 +762,21 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 1116,
-      "path": "contracts/venues/manifest.json",
-      "sha256": "f3a3d40ba2ddbbfa5bb06268b232a925230893a923cf6a2f1cbe0c7720c11c66",
+      "bytes": 1607,
+      "path": "contracts/venues/AUTHORING_NOTE_v2.md",
+      "sha256": "2eab707c80df940119c5f6d0294ea6d17f1dacad399ab2b4f35a367b7bc587a6",
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 1060,
+      "bytes": 1219,
+      "path": "contracts/venues/manifest.json",
+      "sha256": "e846fe94e7560d0f67c6aa452e9b2f003d9fc0a3594422798e51d52558ad84d1",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 1090,
       "path": "contracts/venues/models.json",
-      "sha256": "b82de5e0b33ae5c3863baeb12d3fb2fe3db78263eaad0c8a61b41af966465f5b",
+      "sha256": "79c9badc53a7a548bd7b3b9b31f221b57073e78a3746378e70e8529b184c18ce",
       "verification_bar": "byte_identity"
     },
     {
@@ -825,6 +831,12 @@
       "bytes": 25753,
       "path": "contracts/venues/reviewer_instructions.md",
       "sha256": "b17ed8f321e98c3d61b7a0dd4f4e8871d968bc7380a9d205f92806608ca1e670",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 27377,
+      "path": "contracts/venues/reviewer_instructions_v2.md",
+      "sha256": "b83cad1eecde6d271e6c9b5a7c042417ac48557053d88142829148e567150a9e",
       "verification_bar": "byte_identity"
     },
     {
@@ -1104,9 +1116,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 21607,
+      "bytes": 22269,
       "path": "docs/design_stage.md",
-      "sha256": "96e6225f656644be9050ba16d0352e79651c6464d9b1be244ac7b72dbfc7dad9",
+      "sha256": "63c4c57da8ec237d08a4605f61df067b4dd62a5bc6f07688ab78e68771b44a5b",
       "verification_bar": "byte_identity"
     },
     {
@@ -1368,9 +1380,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 13161,
+      "bytes": 15735,
       "path": "docs/venue_panel.md",
-      "sha256": "95eeb3542665c79ce782c9b96e2eb30b95b0b0eb2e65a15ccb445d12e54005c7",
+      "sha256": "473a9c27a90260dff0431bbd07061ab2ef4b883d76321338aa3b4d9574278a65",
       "verification_bar": "byte_identity"
     },
     {
@@ -2132,9 +2144,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 43460,
+      "bytes": 44916,
       "path": "scripts/design_stage.py",
-      "sha256": "52dfdbb32c996ea5e74aac32eafa3c97d0a88d03c6873620f88bd33fac8d145a",
+      "sha256": "4fd40da300a9a8abddab15c69815af202efff1feeb77cce3f72d5bcdc5da2e54",
       "verification_bar": "byte_identity"
     },
     {
@@ -2342,9 +2354,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 53958,
+      "bytes": 56729,
       "path": "scripts/venue_panel.py",
-      "sha256": "1678fc0251ca1837bf5294cc009cbf7c5d322ee50cfa479d9eba0202cdf1aeb4",
+      "sha256": "91817c442cbd2826ccb638ecc2a4cd83e6d79221f7b9a07504922edfd6e1399f",
       "verification_bar": "byte_identity"
     },
     {
