@@ -354,6 +354,18 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 3501,
+      "path": "contracts/schemas/artifact_record_v1.json",
+      "sha256": "80093f168c7bf7e4046e10f90fb6ada74d67e61c337fa26be29c53b34d2db7cc",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 673,
+      "path": "contracts/schemas/artifact_ref_v1.json",
+      "sha256": "f63df37272a48ebcaeaa1cd13438a8dc32cec862c98ff50daac0afa64060a1b6",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 2047,
       "path": "contracts/schemas/claims_v1.yaml",
       "sha256": "4ca2c88bd1c9a45544429b3c4fdff8df8597055232d137348161cdb696e5ee03",
@@ -435,6 +447,18 @@
       "bytes": 3756,
       "path": "contracts/schemas/instance_manifest_v1.json",
       "sha256": "66c32cbb2a328c72998ba61ee1c7c99e4d3f464a716f30c26a335968b1006919",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 3929,
+      "path": "contracts/schemas/integration_record_v1.json",
+      "sha256": "76389c13699ffa6e0d8c0a7efc7192c592e32be9cd6f531d56a4d9c135b18c00",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 2768,
+      "path": "contracts/schemas/integration_request_v1.json",
+      "sha256": "3b8e53546f65a63555d6665cb506ae60fdedd0f844129e51ca8d4f8b5495881e",
       "verification_bar": "byte_identity"
     },
     {
@@ -900,6 +924,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 11149,
+      "path": "docs/artifact_store.md",
+      "sha256": "a5ce2191cf77bf02e761bb72ae5aa2fe0ea5c60ee30171766a2165046b202f9c",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 18206,
       "path": "docs/autonomous_agentic_research_workflow_roadmap.md",
       "sha256": "f0dababed2023a01954b5bb516370c64543da5857fe3f5d827d6765916a9fc2d",
@@ -1089,6 +1119,12 @@
       "bytes": 165,
       "path": "docs/prereg/outcomes.yaml",
       "sha256": "1efceb5b4a1437b05a364b7d9173010d526585dae49fe9f38e6d232c9a3e0d54",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 17290,
+      "path": "docs/program_integration.md",
+      "sha256": "4d5ab3fac4bf271273a5ed02ddb8741b86f81408050a13ff7f263f093d51b38c",
       "verification_bar": "byte_identity"
     },
     {
@@ -1874,6 +1910,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 17463,
+      "path": "scripts/artifact_store.py",
+      "sha256": "7ea64ecacb094afd136e351c06ccf5baeb8c47828cb9433cef285d40d1a67691",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 10391,
       "path": "scripts/bt2a_rehearsal.py",
       "sha256": "17b7f4550544b0466a574c5850d02d45f89f9c11df2673ab75c588ad7eecf77f",
@@ -1973,6 +2015,12 @@
       "bytes": 3037,
       "path": "scripts/pack_config.py",
       "sha256": "337fdb33f383b70862fc69ef7d41c818c3e45db5e68c2b348a683f4bd6cb93f5",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 19330,
+      "path": "scripts/program_integration.py",
+      "sha256": "c96d52cfe468d1739c1a9bdc3595238b2172723200b751c8dbf3b381e6115f24",
       "verification_bar": "byte_identity"
     },
     {
