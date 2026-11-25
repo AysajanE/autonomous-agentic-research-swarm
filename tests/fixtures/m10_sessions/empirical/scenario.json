@@ -1,0 +1,29 @@
+{
+  "steps": [
+    {
+      "step": "derive",
+      "artifacts": [
+        {
+          "artifact_id": "derived_table",
+          "path": "outputs/table.csv",
+          "content": "group,value\na,2\n"
+        },
+        {
+          "artifact_id": "table_manifest",
+          "path": "outputs/table_manifest.json",
+          "content": "{\"source\":\"fixture\",\"rows\":1}\n"
+        }
+      ]
+    },
+    {
+      "step": "validate",
+      "artifacts": [
+        {
+          "artifact_id": "table_validation",
+          "path": "outputs/validation.json",
+          "content": "{\"valid\":true}\n"
+        }
+      ]
+    }
+  ]
+}

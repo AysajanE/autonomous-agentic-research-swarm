@@ -1,0 +1,24 @@
+{
+  "steps": [
+    {
+      "step": "generate",
+      "artifacts": [
+        {
+          "artifact_id": "instances",
+          "path": "outputs/instances.json",
+          "content": "{\"seed\":17,\"instances\":[1,2,3]}\n"
+        }
+      ]
+    },
+    {
+      "step": "evaluate",
+      "artifacts": [
+        {
+          "artifact_id": "results",
+          "path": "outputs/results.json",
+          "content": "{\"values\":[2,4,6]}\n"
+        }
+      ]
+    }
+  ]
+}

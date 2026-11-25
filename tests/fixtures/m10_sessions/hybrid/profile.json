@@ -1,0 +1,17 @@
+{
+  "schema_version": "research_swarm.launch_profile.v1",
+  "name": "hybrid-stub",
+  "backend": "stub",
+  "argv": [
+    "{python}",
+    "{workspace}/agent.py",
+    "{workspace}/scenario.json"
+  ],
+  "prompt_delivery": "file",
+  "env_passthrough": [],
+  "env_set": {
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONCOERCECLOCALE": "0"
+  },
+  "usage_source": "exchange_file"
+}

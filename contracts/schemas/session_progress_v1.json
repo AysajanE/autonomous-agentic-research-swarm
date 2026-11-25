@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "research_swarm.session_progress.v1",
+  "type": "object",
+  "properties": {
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "kind": {
+      "enum": [
+        "note",
+        "step_done",
+        "checkpoint",
+        "blocked",
+        "done"
+      ]
+    },
+    "step": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "question": {
+      "type": "string"
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stored": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "path"
+        ],
+        "additionalProperties": true
+      }
+    },
+    "ingested_at_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "required": [
+    "seq",
+    "kind",
+    "step",
+    "summary"
+  ],
+  "additionalProperties": true,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "blocked"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "question"
+        ],
+        "properties": {
+          "question": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "ingested_at_utc"
+        ]
+      },
+      "then": {
+        "required": [
+          "attempt",
+          "artifacts"
+        ],
+        "properties": {
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "artifact_id": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "type": "string"
+                },
+                "size_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "stored": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "artifact_id",
+                "path",
+                "sha256",
+                "size_bytes",
+                "stored"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  ]
+}

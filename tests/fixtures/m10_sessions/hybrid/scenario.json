@@ -1,0 +1,24 @@
+{
+  "steps": [
+    {
+      "step": "estimate",
+      "artifacts": [
+        {
+          "artifact_id": "estimate",
+          "path": "outputs/estimate.json",
+          "content": "{\"estimate\":2}\n"
+        }
+      ]
+    },
+    {
+      "step": "calibrate",
+      "artifacts": [
+        {
+          "artifact_id": "calibrated_instances",
+          "path": "outputs/instances.json",
+          "content": "{\"seed\":23,\"calibrated_from\":\"estimate\",\"instances\":[2,4]}\n"
+        }
+      ]
+    }
+  ]
+}

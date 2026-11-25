@@ -1,0 +1,429 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "research_swarm.session_record.v1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "research_swarm.session_record.v1"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "program_id": {
+      "type": "string"
+    },
+    "node_id": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "created",
+        "running",
+        "complete",
+        "incomplete",
+        "blocked",
+        "failed",
+        "interrupted",
+        "stalled",
+        "envelope_breached",
+        "lease_lost",
+        "refused"
+      ]
+    },
+    "supervisor": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "pid": {
+          "type": "integer"
+        },
+        "process_started": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "host",
+        "pid",
+        "process_started"
+      ],
+      "additionalProperties": false
+    },
+    "binding": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string"
+        },
+        "family_requested": {
+          "type": "string"
+        },
+        "effort_requested": {
+          "type": "string"
+        },
+        "backend": {
+          "type": "string"
+        },
+        "resolved_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resolved_effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resolved_source": {
+          "enum": [
+            "tool_reported",
+            "unavailable"
+          ]
+        }
+      },
+      "required": [
+        "role",
+        "family_requested",
+        "effort_requested",
+        "backend",
+        "resolved_model",
+        "resolved_effort",
+        "resolved_source"
+      ],
+      "additionalProperties": false
+    },
+    "brief": {
+      "type": "object",
+      "properties": {
+        "sha256": {
+          "type": "string"
+        },
+        "rendered_sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha256",
+        "rendered_sha256"
+      ],
+      "additionalProperties": false
+    },
+    "workspace": {
+      "type": "string"
+    },
+    "state_dir": {
+      "type": "string"
+    },
+    "lease": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "claim_ref",
+            "none"
+          ]
+        },
+        "ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transport": {
+          "enum": [
+            "local",
+            "remote",
+            null
+          ]
+        },
+        "ttl_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "lease_id": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "takeover": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "mode",
+        "ref",
+        "transport",
+        "ttl_seconds",
+        "lease_id",
+        "takeover"
+      ],
+      "additionalProperties": true
+    },
+    "confinement": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "none",
+            "evidence"
+          ]
+        },
+        "evidence_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enforced": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "mode",
+        "evidence_sha256",
+        "enforced"
+      ],
+      "additionalProperties": false
+    },
+    "envelope": {
+      "type": "object",
+      "properties": {
+        "max_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "max_spend_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "enforcement": {
+          "enum": [
+            "enforced",
+            "not_enforced",
+            "unverifiable"
+          ]
+        }
+      },
+      "required": [
+        "max_tokens",
+        "max_spend_usd",
+        "enforcement"
+      ],
+      "additionalProperties": false
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "output_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "total_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cost_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "source": {
+          "enum": [
+            "exchange_file",
+            "unavailable"
+          ]
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens",
+        "total_tokens",
+        "cost_usd",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "obligations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "met": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "path",
+          "sha256",
+          "met"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "attempts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "n": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "pid": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "pgid": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "process_started": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "started_at_utc": {
+            "type": "string"
+          },
+          "ended_at_utc": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "returncode": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "signal": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "end_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "n",
+          "pid",
+          "pgid",
+          "process_started",
+          "started_at_utc",
+          "ended_at_utc",
+          "returncode",
+          "signal",
+          "end_reason"
+        ],
+        "additionalProperties": true
+      }
+    },
+    "ledger_entries": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "rejected_entries": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "created_at_utc": {
+      "type": "string"
+    },
+    "updated_at_utc": {
+      "type": "string"
+    },
+    "ended_at_utc": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "session_id",
+    "program_id",
+    "node_id",
+    "state",
+    "supervisor",
+    "binding",
+    "brief",
+    "workspace",
+    "state_dir",
+    "lease",
+    "confinement",
+    "envelope",
+    "usage",
+    "obligations",
+    "attempts",
+    "ledger_entries",
+    "rejected_entries",
+    "created_at_utc",
+    "updated_at_utc",
+    "ended_at_utc"
+  ],
+  "additionalProperties": true
+}
