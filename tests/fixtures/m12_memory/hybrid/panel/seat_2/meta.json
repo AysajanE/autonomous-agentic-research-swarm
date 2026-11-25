@@ -1,0 +1,9 @@
+{
+  "seat": "seat_2",
+  "role": "referee_methods",
+  "status": "completed",
+  "validated": true,
+  "backend": "mock",
+  "vendor": "openai",
+  "report_sha256": "a81a29a1404230d26c2248c82002ba2dd608eb7f63b73ade7bcc847b6c1f107c"
+}

@@ -1,0 +1,7 @@
+{
+  "fable": "anthropic",
+  "opus": "anthropic",
+  "sonnet": "anthropic",
+  "codex": "openai",
+  "grok": "xai"
+}

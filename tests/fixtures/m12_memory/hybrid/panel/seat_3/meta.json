@@ -1,0 +1,9 @@
+{
+  "seat": "seat_3",
+  "role": "referee_methods",
+  "status": "completed",
+  "validated": true,
+  "backend": "mock",
+  "vendor": "anthropic",
+  "report_sha256": "3ec9b621975734a1694577653269cd3216de512b3dac65ffa6afde627fa6c98e"
+}

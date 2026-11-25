@@ -1,0 +1,58 @@
+{
+  "schema_version": "research_swarm.memory_card.v1",
+  "card_id": "@CONTENT_ID@",
+  "title": "Check the amber boundary",
+  "summary": "An omitted boundary made the invented comparison unclear.",
+  "checks": [
+    {
+      "stage": "design",
+      "text": "Check the amber boundary before choosing a design."
+    }
+  ],
+  "applies_to": {
+    "modes": [
+      "empirical"
+    ],
+    "stages": [
+      "design"
+    ],
+    "tags": [
+      "amber",
+      "boundary"
+    ]
+  },
+  "standing": false,
+  "project": {
+    "project_id": "earlier_empirical",
+    "category": "empirical"
+  },
+  "recorded_on": "2026-01-03",
+  "event_on": "2026-01-02",
+  "sources": [
+    {
+      "path": "@ROOT@/postmortem.md",
+      "sha256": "030cc4a6461a6626cc2e7fa4f931d7c6e34f9f355f782ee590a70a0a8037c910",
+      "locator": "lines=3-4",
+      "record_type": "postmortem_doc",
+      "evidence_origin": "mock_fixture"
+    }
+  ],
+  "confidential_source": true,
+  "providers_allowed": [
+    "anthropic",
+    "openai"
+  ],
+  "authored_by": {
+    "role": "principal",
+    "family": "fable"
+  },
+  "distilled_by_family": "fable",
+  "kind": "data_source",
+  "data_source": {
+    "source_label": "Synthetic record alpha",
+    "access": "Local synthetic text.",
+    "coverage": "One invented comparison.",
+    "known_defects": "The boundary was omitted.",
+    "validation_checks": "Check the declared boundary."
+  }
+}

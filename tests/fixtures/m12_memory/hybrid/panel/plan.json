@@ -1,0 +1,44 @@
+{
+  "venue": "invented_hall",
+  "out_dir": "panel",
+  "seats": [
+    {
+      "id": "seat_1",
+      "role": "referee_methods",
+      "backend": "mock",
+      "vendor": "anthropic",
+      "model_alias": "fable",
+      "document": "brief.txt",
+      "fixture": "seat_1/report.json",
+      "document_providers_allowed": [
+        "anthropic",
+        "openai"
+      ]
+    },
+    {
+      "id": "seat_2",
+      "role": "referee_methods",
+      "backend": "mock",
+      "vendor": "openai",
+      "model_alias": "codex",
+      "document": "brief.txt",
+      "fixture": "seat_2/report.json",
+      "document_providers_allowed": [
+        "anthropic",
+        "openai"
+      ]
+    },
+    {
+      "id": "seat_3",
+      "role": "referee_methods",
+      "backend": "mock",
+      "vendor": "anthropic",
+      "model_alias": "fable",
+      "document": "brief.txt",
+      "fixture": "seat_3/report.json",
+      "document_providers_allowed": [
+        "anthropic"
+      ]
+    }
+  ]
+}
