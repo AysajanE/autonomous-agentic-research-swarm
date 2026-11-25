@@ -84,6 +84,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 546,
+      "path": "contracts/calibration/scorers.json",
+      "sha256": "92fd419e6486dd55323aff387e13e7115f44c23910190588d5b4e5c3334f5ba3",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 5881,
       "path": "contracts/claims.yaml",
       "sha256": "b2c9f361f692bad7f93e9722ccfd3500da876f84ab535b2a3b54e40932282e9b",
@@ -450,6 +456,30 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 3189,
+      "path": "contracts/schemas/calibration_case_v1.json",
+      "sha256": "b0d90a9d9e5225207af8434bedcd7f76dce6c590838a2e1bcdc2db942f8837da",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 1550,
+      "path": "contracts/schemas/calibration_key_v1.json",
+      "sha256": "bd5dc5bc106db84973193a2362d7ab0a11d4e47c1c6c29597ccdafc437e8b2b7",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 7171,
+      "path": "contracts/schemas/calibration_protocol_v1.json",
+      "sha256": "0ae9ad9a5b354486adc3f0898dcbbb6b6f105797e8e6b90b5a79c268f1ce3bc6",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 19943,
+      "path": "contracts/schemas/calibration_scores_v1.json",
+      "sha256": "427b6dad3185b6c46784d666166bf529273673dc82b7664ac6e6454d1de85853",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 2047,
       "path": "contracts/schemas/claims_v1.yaml",
       "sha256": "4ca2c88bd1c9a45544429b3c4fdff8df8597055232d137348161cdb696e5ee03",
@@ -615,6 +645,12 @@
       "bytes": 8492,
       "path": "contracts/schemas/pack_config_v1.json",
       "sha256": "423f42b6b9d0434b1cab658c9fa0daaf4e5e57f7510929827b61b07053cd8d50",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 19198,
+      "path": "contracts/schemas/panel_authority_v1.json",
+      "sha256": "5c2512f9ba649bf9a1e2cf54d3c13665bf3de7941f96f9b7319ef1b323d947ce",
       "verification_bar": "byte_identity"
     },
     {
@@ -1155,6 +1191,12 @@
       "bytes": 18206,
       "path": "docs/autonomous_agentic_research_workflow_roadmap.md",
       "sha256": "f0dababed2023a01954b5bb516370c64543da5857fe3f5d827d6765916a9fc2d",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 23165,
+      "path": "docs/calibration.md",
+      "sha256": "bf2ed099540c22594a260e2283a53d7a18e3c6c2bb949326eb38813fb1206e7a",
       "verification_bar": "byte_identity"
     },
     {
@@ -2189,6 +2231,12 @@
       "bytes": 35852,
       "path": "scripts/calibrate_referee.py",
       "sha256": "db6da8af030aadd393cac74ab01773e98f8e8be855722e597216f81041f6c33c",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 63533,
+      "path": "scripts/calibration.py",
+      "sha256": "ba21d7dfaa4a516ecdb6f5d3625d114a20fb4525c1cbb18f47a70d15db710390",
       "verification_bar": "byte_identity"
     },
     {
