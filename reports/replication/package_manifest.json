@@ -126,6 +126,18 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 136,
+      "path": "contracts/execution/routing/manifest.json",
+      "sha256": "24cc7a8430274c5318b04fe4c734dc6e0efaf8b5aeb37eacc1bb37eabce8dcd3",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 817,
+      "path": "contracts/execution/routing/policy.json",
+      "sha256": "dae73d44596d7311703959b189b76e944e9df3d79e8d80f5fd4172461238de94",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 305,
       "path": "contracts/experiments/AGENTS.md",
       "sha256": "a33e37b8e4110c37813dce5e3a8f2bfac44efc45c5e2beab55895705bd9983a9",
@@ -570,6 +582,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 11231,
+      "path": "contracts/schemas/program_graph_v1.json",
+      "sha256": "b4a69539c33474e3bb318a159ab00b33227c7232d4b21dd907d6e95fb3f53f06",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 1800,
       "path": "contracts/schemas/program_template_v1.yaml",
       "sha256": "aea485ad76165311b526027d4a319c2ea625d927155112dc6cedd5e86f1cd265",
@@ -615,6 +633,12 @@
       "bytes": 6531,
       "path": "contracts/schemas/rival_registry_v1.json",
       "sha256": "7a5e7d85bdde7fd512315b3ca2d10130b40d659cf31ba3a0a0818ab11b6f5c05",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 1488,
+      "path": "contracts/schemas/routing_policy_v1.json",
+      "sha256": "cad82bb2ae4a727a2f4a769317e111a7f9a56080b867def5cc66ef0dab9018af",
       "verification_bar": "byte_identity"
     },
     {
@@ -1167,6 +1191,12 @@
       "bytes": 165,
       "path": "docs/prereg/outcomes.yaml",
       "sha256": "1efceb5b4a1437b05a364b7d9173010d526585dae49fe9f38e6d232c9a3e0d54",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 25911,
+      "path": "docs/program_graph.md",
+      "sha256": "a58b54aede8915fc3c106c058fac714dbb08e4aba3b8d78d114ed15b14b1b33a",
       "verification_bar": "byte_identity"
     },
     {
@@ -2072,6 +2102,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 28122,
+      "path": "scripts/program_graph.py",
+      "sha256": "c0b218ad0b3274ea3c17d7eeb9ba9e47070ac3a9c8d47e7fa64916f065910ffe",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 19330,
       "path": "scripts/program_integration.py",
       "sha256": "c96d52cfe468d1739c1a9bdc3595238b2172723200b751c8dbf3b381e6115f24",
@@ -2201,6 +2237,12 @@
       "bytes": 4817,
       "path": "scripts/verify_reference_claims.py",
       "sha256": "0bfd4f9008fb25b4b77cb0b5df345ae583986fa1620528b0461763ae87c23a11",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 11518,
+      "path": "scripts/workstream_brief.py",
+      "sha256": "26b1b0803c86438d1f329df722517fe3b413dea01217094776c91e7e0ca0e00a",
       "verification_bar": "byte_identity"
     },
     {
