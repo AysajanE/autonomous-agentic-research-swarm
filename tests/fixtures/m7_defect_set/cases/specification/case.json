@@ -1,0 +1,15 @@
+{
+  "defect_class": "single_specification",
+  "description": "Invented incident: single specification.",
+  "expected": [
+    {
+      "detector_id": "fixture_json",
+      "matcher": {
+        "reason_code": "headline_specification_sensitive"
+      }
+    }
+  ],
+  "id": "specification",
+  "mode": "empirical",
+  "schema_version": "defect_case.v1"
+}

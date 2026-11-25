@@ -1,0 +1,229 @@
+{
+  "detectors": [
+    {
+      "argv": [
+        "{python}",
+        "{kernel}/scripts/adversary.py",
+        "check",
+        "--registry",
+        "{snapshot}/reports/adversary/rivals.json"
+      ],
+      "exit_status": {
+        "clear": [
+          0
+        ],
+        "findings": [
+          1
+        ]
+      },
+      "id": "adversary",
+      "kind": "deterministic",
+      "read": {
+        "format": "json",
+        "pointer": "/failures",
+        "source": "stdout"
+      },
+      "timeout_seconds": 60
+    },
+    {
+      "argv": [
+        "{python}",
+        "{kernel}/scripts/quality_gates.py",
+        "--repo",
+        "{snapshot}",
+        "--json"
+      ],
+      "exit_status": {
+        "clear": [
+          0
+        ],
+        "findings": [
+          1
+        ]
+      },
+      "id": "quality_gates",
+      "kind": "deterministic",
+      "read": {
+        "format": "json",
+        "pointer": "/results/*/details/failures",
+        "reason_key": "reason",
+        "source": "stdout"
+      },
+      "timeout_seconds": 120
+    },
+    {
+      "argv": [
+        "{python}",
+        "{kernel}/scripts/falsify_claims.py",
+        "--claims",
+        "{snapshot}/contracts/claims.yaml"
+      ],
+      "exit_status": {
+        "clear": [
+          0
+        ],
+        "findings": [
+          1
+        ]
+      },
+      "id": "falsify_claims",
+      "kind": "deterministic",
+      "read": {
+        "format": "json",
+        "pointer": "/results/*/failures",
+        "reason_key": "reason",
+        "source": "stdout"
+      },
+      "timeout_seconds": 60
+    },
+    {
+      "argv": [
+        "{python}",
+        "{kernel}/scripts/venue_panel.py",
+        "validate",
+        "--run-dir",
+        "{snapshot}/panel-run"
+      ],
+      "exit_status": {
+        "clear": [
+          0
+        ],
+        "findings": [
+          1
+        ]
+      },
+      "id": "venue_panel_validate",
+      "kind": "deterministic",
+      "read": {
+        "format": "json",
+        "pointer": "/errors",
+        "source": "stdout"
+      },
+      "timeout_seconds": 60
+    },
+    {
+      "argv": [
+        "{python}",
+        "{kernel}/scripts/integrity_audit.py",
+        "--repo-root",
+        "{snapshot}",
+        "--release-inventory",
+        "{snapshot}/release_inventory.json",
+        "--mode",
+        "empirical",
+        "--audit-family",
+        "claude",
+        "--output",
+        "{snapshot}/reports/status/integrity_audit/defect-set.json",
+        "--timeout-seconds",
+        "1800",
+        "--hermetic-copy"
+      ],
+      "config_home": "inherit",
+      "env_passthrough": [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN"
+      ],
+      "exit_status": {
+        "clear": [
+          0
+        ],
+        "findings": [
+          1
+        ]
+      },
+      "id": "integrity_audit_empirical",
+      "kind": "model",
+      "read": {
+        "format": "json",
+        "pointer": "/failures",
+        "source": "stdout"
+      },
+      "timeout_seconds": 2400
+    },
+    {
+      "argv": [
+        "{python}",
+        "{kernel}/scripts/integrity_audit.py",
+        "--repo-root",
+        "{snapshot}",
+        "--release-inventory",
+        "{snapshot}/release_inventory.json",
+        "--mode",
+        "modeling",
+        "--audit-family",
+        "claude",
+        "--output",
+        "{snapshot}/reports/status/integrity_audit/defect-set.json",
+        "--timeout-seconds",
+        "1800",
+        "--hermetic-copy"
+      ],
+      "config_home": "inherit",
+      "env_passthrough": [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN"
+      ],
+      "exit_status": {
+        "clear": [
+          0
+        ],
+        "findings": [
+          1
+        ]
+      },
+      "id": "integrity_audit_modeling",
+      "kind": "model",
+      "read": {
+        "format": "json",
+        "pointer": "/failures",
+        "source": "stdout"
+      },
+      "timeout_seconds": 2400
+    },
+    {
+      "argv": [
+        "{python}",
+        "{kernel}/scripts/integrity_audit.py",
+        "--repo-root",
+        "{snapshot}",
+        "--release-inventory",
+        "{snapshot}/release_inventory.json",
+        "--mode",
+        "hybrid",
+        "--audit-family",
+        "claude",
+        "--output",
+        "{snapshot}/reports/status/integrity_audit/defect-set.json",
+        "--timeout-seconds",
+        "1800",
+        "--hermetic-copy"
+      ],
+      "config_home": "inherit",
+      "env_passthrough": [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN"
+      ],
+      "exit_status": {
+        "clear": [
+          0
+        ],
+        "findings": [
+          1
+        ]
+      },
+      "id": "integrity_audit_hybrid",
+      "kind": "model",
+      "read": {
+        "format": "json",
+        "pointer": "/failures",
+        "source": "stdout"
+      },
+      "timeout_seconds": 2400
+    }
+  ],
+  "schema_version": "defect_detectors.v1"
+}

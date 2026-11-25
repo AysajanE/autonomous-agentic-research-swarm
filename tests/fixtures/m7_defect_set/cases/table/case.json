@@ -1,0 +1,15 @@
+{
+  "defect_class": "text_table_contradiction",
+  "description": "Invented incident: text table contradiction.",
+  "expected": [
+    {
+      "detector_id": "fixture_file",
+      "matcher": {
+        "reason_code": "text_table_disagreement"
+      }
+    }
+  ],
+  "id": "table",
+  "mode": "hybrid",
+  "schema_version": "defect_case.v1"
+}

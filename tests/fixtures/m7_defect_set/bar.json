@@ -1,0 +1,61 @@
+{
+  "classes": [
+    {
+      "allow_not_run": false,
+      "cases": 1,
+      "defect_class": "convergence_condition",
+      "maximum_false_alarms": 0,
+      "minimum_caught": 1
+    },
+    {
+      "allow_not_run": false,
+      "cases": 1,
+      "defect_class": "hidden_benchmark_handicap",
+      "maximum_false_alarms": 0,
+      "minimum_caught": 1
+    },
+    {
+      "allow_not_run": false,
+      "cases": 1,
+      "defect_class": "invented_governance",
+      "maximum_false_alarms": 0,
+      "minimum_caught": 1
+    },
+    {
+      "allow_not_run": false,
+      "cases": 1,
+      "defect_class": "premature_signoff",
+      "maximum_false_alarms": 0,
+      "minimum_caught": 1
+    },
+    {
+      "allow_not_run": false,
+      "cases": 1,
+      "defect_class": "single_specification",
+      "maximum_false_alarms": 0,
+      "minimum_caught": 1
+    },
+    {
+      "allow_not_run": false,
+      "cases": 1,
+      "defect_class": "synthetic_as_measured",
+      "maximum_false_alarms": 0,
+      "minimum_caught": 1
+    },
+    {
+      "allow_not_run": false,
+      "cases": 1,
+      "defect_class": "text_table_contradiction",
+      "maximum_false_alarms": 0,
+      "minimum_caught": 1
+    },
+    {
+      "allow_not_run": false,
+      "cases": 1,
+      "defect_class": "timing_contradiction",
+      "maximum_false_alarms": 0,
+      "minimum_caught": 1
+    }
+  ],
+  "schema_version": "defect_bar.v1"
+}
