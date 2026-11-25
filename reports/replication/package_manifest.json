@@ -2234,9 +2234,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 63533,
+      "bytes": 63703,
       "path": "scripts/calibration.py",
-      "sha256": "ba21d7dfaa4a516ecdb6f5d3625d114a20fb4525c1cbb18f47a70d15db710390",
+      "sha256": "c4eab50debc53e2f6cc6169dc98612bb963e8c44399c7980e1c3640c763d8eb2",
       "verification_bar": "byte_identity"
     },
     {
