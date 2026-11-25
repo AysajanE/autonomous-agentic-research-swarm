@@ -1,0 +1,79 @@
+{
+  "claims": {
+    "claims": [
+      {
+        "claim_id": "modeling-claim",
+        "type": "computational"
+      }
+    ]
+  },
+  "files": {
+    "generator.py": "import argparse, json, random\np = argparse.ArgumentParser()\np.add_argument(\"--seed\", type=int, required=True)\na = p.parse_args()\nprint(json.dumps({\"draw\": random.Random(a.seed).randint(1, 9)}))\n",
+    "instances.json": "{\"draw\": 9}\n",
+    "output.json": "{\"score\": 18}\n"
+  },
+  "graph": {
+    "edges": [
+      {
+        "kind": "context",
+        "source": "generator.py",
+        "target": "instances.json"
+      },
+      {
+        "kind": "evidentiary",
+        "source": "instances.json",
+        "target": "output.json"
+      }
+    ],
+    "mode": "modeling",
+    "nodes": [
+      {
+        "declared_labels": {
+          "data_origin": "fixture",
+          "evidential_status": "exploratory",
+          "execution": "not_executed"
+        },
+        "path": "generator.py",
+        "producing_run_id": null,
+        "sha256": "58740edfbe5f855d6131f81b52e3ab70c957e1e70d72780f12b708dce4d6b929"
+      },
+      {
+        "declared_labels": {
+          "data_origin": "synthetic_by_design",
+          "evidential_status": "confirmatory",
+          "execution": "executed"
+        },
+        "generator_command": "python3.11 generator.py --seed 17",
+        "path": "instances.json",
+        "producing_run_id": "modeling-instances.json-run",
+        "seed": 17,
+        "sha256": "75db36d0c5f76a816093b65c9c37b63956510d93dfa92991a6f0c9756dbefa42"
+      },
+      {
+        "declared_labels": {
+          "data_origin": "synthetic_by_design",
+          "evidential_status": "confirmatory",
+          "execution": "executed"
+        },
+        "path": "output.json",
+        "producing_run_id": "modeling-output.json-run",
+        "sha256": "75296fd4ed7c05e520005b5283a5be3db91af488a25d7affeb2dffe8c73ec51f"
+      }
+    ],
+    "schema_version": "research_swarm.artifact_graph.v1"
+  },
+  "notice": "Entirely invented test pack. Observed labels exercise policy and are not real-world measurements.",
+  "paper_sources": [
+    {
+      "claim_id": "modeling-claim",
+      "claim_type": "computational",
+      "source_artifacts": [
+        "output.json"
+      ]
+    }
+  ],
+  "seal_rule": "Reserve confirmation rows or seeds before any exploration.",
+  "sealed_files": [
+    "instances.json"
+  ]
+}
