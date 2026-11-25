@@ -1,0 +1,48 @@
+{
+  "role": "referee_modeling",
+  "central_claim": "A queue display may shorten waiting times in a fictional repair shop.",
+  "claim_type": "descriptive",
+  "decision": "major_revision",
+  "decision_probabilities": {
+    "desk_reject": 0.1,
+    "reject_after_review": 0.2,
+    "major_revision": 0.68,
+    "minor_revision": 0.01,
+    "accept": 0.01
+  },
+  "concerns": [
+    {
+      "id": "C1",
+      "category": "robustness_inference",
+      "severity": "major",
+      "claim": "The informal account assumes the manager changes scheduling after observing the display.",
+      "where_in_manuscript": "Section 3",
+      "what_would_resolve": "Specify which scheduling choices the display could change."
+    },
+    {
+      "id": "C2",
+      "category": "robustness_inference",
+      "severity": "major",
+      "claim": "The account holds staffing fixed even though staffing could respond to the display.",
+      "where_in_manuscript": "Section 3",
+      "what_would_resolve": "Describe whether staffing responses belong in the proposed mechanism."
+    },
+    {
+      "id": "C3",
+      "category": "robustness_inference",
+      "severity": "major",
+      "claim": "The proposed interpretation treats changing job complexity as external to scheduling choices.",
+      "where_in_manuscript": "Section 3",
+      "what_would_resolve": "Explain how job complexity and scheduling choices could interact."
+    }
+  ],
+  "top_three_concern_ids": [
+    "C1",
+    "C3",
+    "C2"
+  ],
+  "strengths": [
+    "The synthetic memo states its limits and makes no claim of completed research."
+  ],
+  "summary_for_authors": "The synthetic design states a concrete scheduling question. Clarify which assumptions carry the proposed comparison and which responses the display could change before interpreting its implications."
+}

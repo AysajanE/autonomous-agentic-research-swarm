@@ -264,6 +264,9 @@ def review(design_dir: Path, plan_template: Path, out_dir: Path | None = None,
     require_unlocked(design_dir)
     brief, memos = validate(design_dir)
     template = read_json(plan_template)
+    if template.get('instructions_version') not in ('v1', 'v2'):
+        raise ValueError('plan_template_instructions_version_required: state instructions_version '
+                         '(v1 or v2) in the plan template')
     review_header()
     work = out_dir.resolve() if out_dir else design_dir / 'panel'
     outside_checkout(work)
@@ -400,7 +403,8 @@ def inspect_candidate(design_dir: Path, candidate: str, memo_path: Path, memo: d
         shutil.copytree(run, copied)
         summary = panel_call('summarize', '--run-dir', copied)
     saved = read_json(run / 'summary.json')
-    for key in ('venue', 'contains_mock', 'live_run', 'seats', 'vendor_probabilities', 'panel_probabilities'):
+    for key in ('venue', 'instructions_version', 'instruction_sha256', 'profile_sha256',
+                'contains_mock', 'live_run', 'seats', 'vendor_probabilities', 'panel_probabilities'):
         if saved.get(key) != summary.get(key):
             raise ValueError(f'{candidate}: stale or invalid panel summary: {key}')
     plan = read_json(run / 'plan.json')
@@ -443,6 +447,8 @@ def inspect_candidate(design_dir: Path, candidate: str, memo_path: Path, memo: d
     vendor_counts = {vendor: {level: median(values) for level, values in levels.items()}
                      for vendor, levels in counts.items()}
     return {'candidate': candidate, 'not_rejected_relative_score_bps': score,
+            'instructions_version': summary['instructions_version'],
+            'instruction_sha256': summary['instruction_sha256'], 'profile_sha256': summary['profile_sha256'],
             'vendor_relative_scores_bps': vendor_scores,
             'panel_relative_scores_bps': {key: basis_points(value) for key, value in summary['panel_probabilities'].items()},
             'contains_mock': summary['contains_mock'],
@@ -460,6 +466,14 @@ def build_ranking(design_dir: Path, allow_mock=False) -> dict:
     if directories != set(memos):
         raise ValueError('panel runs incomplete or have unplanned candidates')
     rows = [inspect_candidate(design_dir, candidate, path, memo) for candidate, (path, memo) in memos.items()]
+    reference_row = rows[0]
+    for row in rows[1:]:
+        for field, reason in (('instructions_version', 'panel_instructions_mismatch'),
+                              ('instruction_sha256', 'panel_instructions_mismatch'),
+                              ('profile_sha256', 'panel_profile_mismatch')):
+            if row[field] != reference_row[field]:
+                raise ValueError(f'{reason}: {reference_row["candidate"]} and {row["candidate"]}: '
+                                 f'{field}: {reference_row[field]!r} != {row[field]!r}')
     reference, roster = None, None
     fields = ('id', 'role', 'backend', 'vendor', 'model_alias', 'document_providers_allowed')
     for candidate in memos:
@@ -483,6 +497,8 @@ def build_ranking(design_dir: Path, allow_mock=False) -> dict:
         raise ValueError('mock panel records require --allow-mock')
     rows.sort(key=lambda row: (row['fatal_count'], -row['not_rejected_relative_score_bps'], row['major_count'], row['candidate']))
     return {'contains_mock': contains_mock, 'live_run': not contains_mock, 'rule': RANK_RULE,
+            'instructions_version': reference_row['instructions_version'],
+            'instruction_sha256': reference_row['instruction_sha256'], 'profile_sha256': reference_row['profile_sha256'],
             'strategy_rule': STRATEGY_RULE, 'objection_overlap_heuristic': OVERLAP_RULE,
             'forecast_interpretation': pinned_text('FORECAST_NOTE.md').strip(),
             'concern_rule': 'Exact normalized claim grouping; severity, seat frequency, top-three nominations, then text.',
@@ -548,6 +564,9 @@ def decision_text(design_dir: Path, ranking: dict) -> tuple[str, str]:
     lines = ['# Design decision', '', 'Question:', '', quoted(brief.get('question', brief.get('topic'))), '',
              pinned_text('FORECAST_NOTE.md').strip(),
              f'Evidence: {"CONTAINS MOCK; offline rehearsal only" if ranking["contains_mock"] else "live panel records"}.', '',
+             '## Panel', '', f'Instruction version: {ranking["instructions_version"]}.',
+             f'Instruction SHA-256: {ranking["instruction_sha256"]}.',
+             f'Venue profile SHA-256: {ranking["profile_sha256"]}.', '',
              '## Ranked designs', '']
     for index, row in enumerate(ranking['candidates'], 1):
         memo = memos[row['candidate']][1]

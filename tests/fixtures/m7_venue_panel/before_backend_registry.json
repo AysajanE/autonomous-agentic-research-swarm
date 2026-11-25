@@ -1,0 +1,27 @@
+{
+  "remove_metadata": [
+    "host_configuration",
+    "applied_settings",
+    "instructions_version",
+    "models_sha256"
+  ],
+  "remove_plan": ["instructions_version"],
+  "remove_inputs": ["instructions_version", "models_text", "models_sha256"],
+  "metadata": {
+    "isolation": "audited_read_only_sandbox"
+  },
+  "remove_argv": [
+    "--ignore-user-config",
+    "--disable",
+    "shell_tool",
+    "unified_exec",
+    "apps",
+    "browser_use",
+    "browser_use_external",
+    "computer_use",
+    "in_app_browser",
+    "sleep_tool",
+    "skill_search",
+    "tool_suggest"
+  ]
+}

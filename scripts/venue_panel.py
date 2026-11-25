@@ -25,6 +25,7 @@ from urllib import request, error as urlerror, parse as urlparse
 ROOT = Path(__file__).resolve().parents[1]
 VENUES = ROOT / "contracts/venues"
 SCHEMAS = ROOT / "contracts/schemas"
+INSTRUCTION_FILES = {"v1": "reviewer_instructions.md", "v2": "reviewer_instructions_v2.md"}
 DECISIONS = ("desk_reject", "reject_after_review", "major_revision", "minor_revision", "accept")
 DEFAULT_TIMEOUT = 3600
 GROK_KNOWN_TOOLS = (
@@ -60,6 +61,11 @@ def read_json(path: Path):
 
 def write_json(path: Path, value) -> None:
     path.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def event_lines(data: bytes) -> list[bytes]:
+    lines = data.split(b"\n")
+    return lines[:-1] if lines[-1] == b"" else lines
 
 
 def schema_errors(value, schema, document=None, path="$") -> list[str]:
@@ -127,6 +133,8 @@ def validate_plan(plan: dict, models: dict | None = None) -> None:
             errors.append("venue, ids and model aliases must be single-line names")
         models = read_json(VENUES / "models.json") if models is None else models
         for seat in plan["seats"]:
+            if seat["role"] == "referee_modeling" and plan["instructions_version"] != "v2":
+                errors.append(f"{seat['id']}: referee_modeling requires instructions_version v2")
             allowed = models[seat["backend"]]
             alias = seat.get("model_alias", default_alias(seat["backend"]))
             if seat["backend"] in ("codex", "grok") and alias != "default":
@@ -160,21 +168,19 @@ def validate_report(report, role: str | None = None) -> list[str]:
     return errors
 
 
-def checked_texts(venue: str) -> tuple[str, str, dict]:
+def checked_texts(venue: str, version: str) -> tuple[str, str, dict]:
     manifest = read_json(VENUES / "manifest.json")["sha256"]
-    paths = ("reviewer_instructions.md", f"profiles/{venue}.md")
-    texts, hashes = [], {}
+    paths = (*INSTRUCTION_FILES.values(), f"profiles/{venue}.md", "models.json")
+    texts = {}
     for name in paths:
         data = (VENUES / name).read_bytes()
         if manifest.get(name) != sha(data):
             raise ValueError(f"manifest mismatch: {name}")
-        texts.append(data.decode("utf-8"))
-        hashes["instruction_sha256" if name == paths[0] else "profile_sha256"] = sha(data)
-    models_data = (VENUES / "models.json").read_bytes()
-    if manifest.get("models.json") != sha(models_data):
-        raise ValueError("manifest mismatch: models.json")
-    hashes["models_sha256"] = sha(models_data)
-    return *texts, hashes
+        texts[name] = data
+    instruction, profile = texts[INSTRUCTION_FILES[version]], texts[f"profiles/{venue}.md"]
+    hashes = {"instructions_version": version, "instruction_sha256": sha(instruction),
+              "profile_sha256": sha(profile), "models_sha256": sha(texts["models.json"])}
+    return instruction.decode("utf-8"), profile.decode("utf-8"), hashes
 
 
 def build_prompt(instructions: str, profile: str, role: str, document: str) -> str:
@@ -203,7 +209,7 @@ def extract_report(text: str):
     return json.loads(blocks[0], parse_constant=reject_constant)
 
 
-def audit_codex(events: str, cwd: Path) -> dict:
+def audit_codex(events: str | bytes, cwd: Path) -> dict:
     """Any command fails blindness; path inspection supplies additional detail."""
     commands, violations, seen = [], [], set()
 
@@ -294,7 +300,8 @@ def audit_codex(events: str, cwd: Path) -> dict:
     item_events = {"item.started", "item.updated", "item.completed"}
     item_types = {"agent_message", "reasoning", "command_execution"}
     allowed_types = lifecycle | item_events | item_types
-    for line in events.splitlines():
+    for raw_line in event_lines(events.encode("utf-8") if isinstance(events, str) else events):
+        line = raw_line.decode("utf-8", errors="replace")
         try:
             event = json.loads(line)
             if not isinstance(event, dict):
@@ -548,7 +555,7 @@ def invoke_codex(seat, prompt, cwd, seat_dir, env, timeout, meta, argv):
                           cwd=cwd, timeout=timeout, check=False, env=env)
     meta["exit_status"] = proc.returncode
     try:
-        for line in proc.stdout.decode("utf-8").splitlines():
+        for line in event_lines(proc.stdout):
             cli_metadata(json.loads(line), meta)
         return proc.stdout, proc.stderr, (seat_dir / "last_message.txt").read_text(encoding="utf-8")
     except (OSError, ValueError) as exc:
@@ -715,8 +722,8 @@ def run_seat(seat: dict, plan: dict, instructions: str, profile: str, hashes: di
             (seat_dir / "stderr.txt").write_bytes(stderr)
             (seat_dir / "report.md").write_text(report_text, encoding="utf-8")
             try:
-                if seat["backend"] == "codex":
-                    meta.update(audit_codex(raw.decode("utf-8", errors="replace"), cwd))
+                if seat["backend"] == "codex" and "applied_settings" in meta:
+                    meta.update(audit_codex(raw, cwd))
                     if not meta["audit_clean"]:
                         meta["isolation"] = "audited_read_only_sandbox"
                         if meta["status"] == "completed":
@@ -737,7 +744,9 @@ def run_seat(seat: dict, plan: dict, instructions: str, profile: str, hashes: di
 def run_plan(plan_path: Path, max_parallel: int = 6, out_dir: Path | None = None,
              allow_in_repo: bool = False) -> int:
     plan = read_json(plan_path)
-    instructions, profile, hashes = checked_texts(plan["venue"])
+    if plan.get("instructions_version") not in ("v1", "v2"):
+        raise ValueError("invalid plan: instructions_version must be v1 or v2")
+    instructions, profile, hashes = checked_texts(plan["venue"], plan["instructions_version"])
     models_text = (VENUES / "models.json").read_text(encoding="utf-8")
     models = json.loads(models_text)
     validate_plan(plan, models)
@@ -777,11 +786,20 @@ def manifest_drift(inputs: dict) -> dict:
         current = read_json(VENUES / "manifest.json")["sha256"]
     except (OSError, ValueError, KeyError):
         return {"manifest_drift": True, "manifest_drift_files": ["manifest.json"]}
-    names = {"reviewer_instructions.md": "instruction_sha256", f"profiles/{inputs['venue']}.md": "profile_sha256"}
+    names = {INSTRUCTION_FILES[inputs.get("instructions_version", "v1")]: "instruction_sha256",
+             f"profiles/{inputs['venue']}.md": "profile_sha256"}
     if "models_sha256" in inputs:
         names["models.json"] = "models_sha256"
     differing = sorted(name for name, key in names.items() if current.get(name) != inputs.get(key))
     return {"manifest_drift": bool(differing), "manifest_drift_files": differing}
+
+
+def check_instruction_hash(record: dict) -> None:
+    version = record.get("instructions_version", "v1")
+    name = INSTRUCTION_FILES.get(version)
+    pins = read_json(VENUES / "manifest.json")["sha256"]
+    if name is None or not pins.get(name) or record.get("instruction_sha256") != pins[name]:
+        raise ValueError(f"instructions_version_hash_mismatch: {version}")
 
 
 def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
@@ -791,9 +809,12 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
         errors.extend(f"{path.relative_to(run_dir)}: unjournaled report" for path in run_dir.rglob("report.json"))
         return [], errors, {}
     plan = read_json(run_dir / "plan.json")
+    legacy_instructions = "instructions_version" not in plan
+    if legacy_instructions:
+        plan["instructions_version"] = "v1"
     errors, rows, events = [], [], []
     try:
-        events = [json.loads(line) for line in (run_dir / "invocations.jsonl").read_text(encoding="utf-8").splitlines()]
+        events = [json.loads(line) for line in event_lines((run_dir / "invocations.jsonl").read_bytes())]
         if not all(isinstance(event, dict) for event in events):
             raise ValueError("journal entries must be objects")
     except (OSError, ValueError) as exc:
@@ -810,8 +831,12 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
     hashes = {}
     try:
         inputs = read_json(run_dir / "inputs.json")
+        check_instruction_hash(inputs)
         if inputs["venue"] != plan["venue"]:
             raise ValueError("input venue differs from run plan")
+        version = inputs.get("instructions_version", "v1" if legacy_instructions else None)
+        if version != plan["instructions_version"]:
+            raise ValueError("input instructions_version differs from run plan")
         if "models_text" in inputs:
             models_snapshot = "present"
             models_text = inputs["models_text"]
@@ -832,6 +857,9 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
             if not isinstance(inputs.get(key), str) or not re.fullmatch(r"[0-9a-f]{64}", inputs[key]):
                 raise ValueError(f"invalid input hash: {key}")
             hashes[key] = inputs[key]
+        hashes["instructions_version"] = version
+        plan["instruction_sha256"] = inputs["instruction_sha256"]
+        plan["profile_sha256"] = inputs["profile_sha256"]
         plan.update(manifest_drift(inputs))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         errors.append(f"run inputs: {exc}")
@@ -840,7 +868,7 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
     plan["excluded_seats"] = []
     for seat in plan["seats"]:
         sid, seat_dir = seat["id"], run_dir / seat["id"]
-        problems, status = [], None
+        problems, status, run_refusal = [], None, None
         seat_events = [event for event in events if event.get("seat") == sid]
         if [event.get("event") for event in seat_events] != ["start", "end"]:
             problems.append("unjournaled: expected exactly one start then one end")
@@ -849,6 +877,19 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
             if not isinstance(meta, dict):
                 raise ValueError("metadata must be an object")
             status = meta.get("status")
+            try:
+                check_instruction_hash(meta)
+            except ValueError:
+                run_refusal = "instructions_version_hash_mismatch"
+                raise
+            if len(seat_events) == 2 and seat_events[1].get("status") != status:
+                run_refusal = "journal_binding_mismatch"
+                problems.append("journal_binding_mismatch: metadata status differs from journal end status")
+            if seat["backend"] != "mock" and "host_configuration" not in meta:
+                run_refusal = "recorded_before_backend_registry"
+                raise ValueError("recorded_before_backend_registry: live run must be re-run")
+            if legacy_instructions:
+                meta.setdefault("instructions_version", "v1")
             vendor = seat_vendor(seat)
             for key, value in {"seat": sid, "role": seat["role"], "backend": seat["backend"],
                                "vendor": vendor, "model_alias": seat["model_alias"], "effort": seat.get("effort"),
@@ -873,8 +914,7 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
                 argv = start.get("argv")
                 if (start.get("prompt_sha256") != meta.get("prompt_sha256") or not start.get("start_time")
                         or not isinstance(argv, list) or not argv or start.get("backend", seat["backend"]) != seat["backend"] or not end.get("end_time")
-                        or end.get("output_sha256") != output_sha or end.get("exit_status") != meta.get("exit_status")
-                        or end.get("status") != meta.get("status")):
+                        or end.get("output_sha256") != output_sha or end.get("exit_status") != meta.get("exit_status")):
                     problems.append("journal_binding_mismatch: journal evidence mismatch")
                 if seat["backend"] != "mock":
                     expected_argv = BACKENDS[seat["backend"]]["argv"](
@@ -886,12 +926,12 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
                     or vendor not in seat["document_providers_allowed"]):
                 problems.append(f"seat not successful: {meta.get('status')}")
             if seat["backend"] == "codex":
-                audit = audit_codex((seat_dir / raw_file).read_text(), cwd)
+                audit = audit_codex((seat_dir / raw_file).read_bytes(), cwd)
                 if not audit["audit_clean"] or meta.get("audit_clean") is not True:
                     problems.append("Codex audit not clean")
             if seat["backend"] == "grok":
                 audit_meta = {"resolved_models": [], "cost_usd": None}
-                stream = [json.loads(line) for line in (seat_dir / raw_file).read_text().splitlines()]
+                stream = [json.loads(line) for line in event_lines((seat_dir / raw_file).read_bytes())]
                 if not all(isinstance(event, dict) for event in stream):
                     raise ValueError("Grok invalid_event: JSON event must be an object")
                 init = [event for event in stream if event.get("type") == "system" and event.get("subtype") == "init"]
@@ -913,8 +953,8 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             problems.append(str(exc))
         if problems:
-            if status == "completed" or not isinstance(status, str) or not status:
-                reason = "completed_seat_evidence_invalid" if status == "completed" else "seat_status_unavailable"
+            if run_refusal or status == "completed" or not isinstance(status, str) or not status:
+                reason = run_refusal or ("completed_seat_evidence_invalid" if status == "completed" else "seat_status_unavailable")
                 plan["run_errors"].append(f"{reason}: {sid}: " + "; ".join(problems))
             else:
                 plan["excluded_seats"].append({"id": sid, "vendor": seat_vendor(seat), "role": seat["role"],
@@ -934,6 +974,8 @@ def summarize(run_dir: Path, strict: bool = False) -> dict:
                            for decision in DECISIONS}
     contains_mock = any(seat["backend"] == "mock" for seat in plan["seats"])
     summary = {"venue": plan["venue"], "contains_mock": contains_mock, "live_run": not contains_mock,
+               "instructions_version": plan["instructions_version"], "instruction_sha256": plan["instruction_sha256"],
+               "profile_sha256": plan["profile_sha256"],
                "manifest_drift": plan["manifest_drift"], "manifest_drift_files": plan["manifest_drift_files"],
                "models_snapshot": plan["models_snapshot"],
                "seats": rows, "excluded_seats": plan["excluded_seats"], "vendor_probabilities": vendors,
@@ -967,6 +1009,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "validate":
             _, errors, plan = inspect_run(args.run_dir.resolve())
             print(json.dumps({"valid": not errors, "errors": errors,
+                              "instructions_version": plan.get("instructions_version"),
+                              "instruction_sha256": plan.get("instruction_sha256"),
                               "models_snapshot": plan.get("models_snapshot"),
                               "manifest_drift": plan.get("manifest_drift", False),
                               "manifest_drift_files": plan.get("manifest_drift_files", [])}, indent=2))

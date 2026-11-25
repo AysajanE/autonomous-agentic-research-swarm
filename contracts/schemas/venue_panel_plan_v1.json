@@ -4,9 +4,11 @@
   "title": "Blind venue reviewer panel run plan",
   "type": "object",
   "additionalProperties": false,
-  "required": ["venue", "seats"],
+  "required": ["venue", "instructions_version", "seats"],
+  "$comment": "Run plans require an explicit instructions_version. Only validation and summarization of recorded runs may interpret its absence as v1. The harness enforces the cross-field rule that referee_modeling requires v2.",
   "properties": {
     "venue": {"type": "string", "pattern": "^[a-z][a-z_]*$"},
+    "instructions_version": {"enum": ["v1", "v2"]},
     "out_dir": {"type": "string", "minLength": 1},
     "timeout_seconds": {"type": "number", "exclusiveMinimum": 0},
     "seats": {
@@ -22,7 +24,7 @@
       "required": ["id", "role", "backend", "document", "document_providers_allowed"],
       "properties": {
         "id": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$"},
-        "role": {"enum": ["department_editor", "associate_editor", "referee_methods", "referee_domain"]},
+        "role": {"enum": ["department_editor", "associate_editor", "referee_methods", "referee_domain", "referee_modeling"]},
         "backend": {"enum": ["claude", "codex", "grok", "gemini_api", "mock"]},
         "model_alias": {
           "type": "string",

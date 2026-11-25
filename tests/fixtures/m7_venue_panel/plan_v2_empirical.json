@@ -1,0 +1,19 @@
+{
+  "venue": "management_science",
+  "instructions_version": "v2",
+  "timeout_seconds": 5,
+  "seats": [
+    {
+      "id": "modeling",
+      "role": "referee_modeling",
+      "backend": "mock",
+      "model_alias": "default",
+      "document": "manuscript.txt",
+      "document_providers_allowed": [
+        "openai"
+      ],
+      "vendor": "openai",
+      "fixture": "report_modeling_empirical.json"
+    }
+  ]
+}

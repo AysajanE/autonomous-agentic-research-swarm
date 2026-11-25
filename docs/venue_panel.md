@@ -23,6 +23,7 @@ The contract is `contracts/schemas/venue_panel_plan_v1.json`. For example:
 ```json
 {
   "venue": "management_science",
+  "instructions_version": "v1",
   "out_dir": "panel-run-001",
   "timeout_seconds": 3600,
   "seats": [
@@ -56,8 +57,22 @@ with a message to choose a new output directory, preserving the earlier records.
 Output inside a git work tree is refused unless `--allow-in-repo` is given.
 Seat ids are unique path-safe names. Venue names are the
 profile basenames under `contracts/venues/profiles/`, without `.md`.
-Roles are `department_editor`, `associate_editor`, `referee_methods` and
-`referee_domain`; choose the roles and family aliases needed for the experiment.
+Every new plan must explicitly select `instructions_version: "v1"` or `"v2"`;
+`run` has no default. One run uses one instruction version for all its seats.
+Version v1 is the frozen `contracts/venues/reviewer_instructions.md`, SHA-256
+`b17ed8f321e98c3d61b7a0dd4f4e8871d968bc7380a9d205f92806608ca1e670`.
+Version v2 is `contracts/venues/reviewer_instructions_v2.md`.
+Roles are `department_editor`, `associate_editor`, `referee_methods`,
+`referee_domain` and, under v2 only, `referee_modeling`.
+The modeling referee judges whether the model's primitives, assumptions and
+problem formulation represent the setting well enough to answer the question.
+It traces main results to their assumptions, including computational scenarios,
+counterfactual responses and the informal account behind empirical hypotheses.
+It applies to all three research modes: empirical, modeling and hybrid; it does
+not demand a formal model when the claim does not need one. Choose the roles and
+family aliases needed for the experiment. **Version v2 has not been tested against
+real decisions; nothing about it is calibrated.** Its authoring record is in
+`contracts/venues/AUTHORING_NOTE_v2.md`.
 Model aliases and `effort` values must appear in the pack-owned
 `contracts/venues/models.json`, pinned in the venue manifest. Claude ships aliases
 `fable`, `opus` and `sonnet`. Codex and Grok ship only `default`, which passes no
@@ -70,6 +85,8 @@ model identifiers. Unknown aliases and efforts fail plan validation before launc
 Claude receives effort as `--effort`, Grok as `--reasoning-effort`, and Gemini as an
 uppercase `thinkingLevel`. Codex forbids an effort setting and receives no effort
 or model option. Grok requires an explicit effort; its discovery probe uses `low`.
+Claude and Grok both allow `xhigh`, confirmed against the installed tools on
+2026-11-24. This is an interface check, not a decision-calibration result.
 Claude and Gemini may omit effort to use the provider default. CLI `meta.json`
 records `applied_settings` (model and effort) read from the built argv; a flag that
 was not passed is null. Resolved models and cost are recorded
@@ -157,12 +174,14 @@ Prompts are not saved. Each seat stores prompt/document/instruction/profile
 SHA-256 files, raw output (`raw.json` or Codex/Grok `events.jsonl`), stderr, extracted
 `report.md`, parsed `report.json` when available, and `meta.json`. Child outputs may
 quote the document, so treat the entire run directory as manuscript-sensitive.
-Instruction, selected-profile and models-allowlist hashes must match
+Both instruction texts, the selected profile and the models-allowlist hashes must match
 `contracts/venues/manifest.json`
 before any seat runs. The supplied source text and authoring note are preserved.
 
 The run saves its normalized `plan.json`, input hashes and the models allowlist
-snapshot in `inputs.json`. `invocations.jsonl`
+snapshot in `inputs.json`. The selected `instructions_version` and
+`instruction_sha256` appear in `inputs.json`, every seat's `meta.json` and the
+summary. `invocations.jsonl`
 appends a start record before each seat launch (seat, prompt hash, argv without
 prompt, start time; Grok prompt-file path elided, Gemini URL without the key) and an
 end record (exit status, output hash, end time), including failed
@@ -170,12 +189,23 @@ or refused attempts. Validation requires a paired journal, checks hashes and sea
 metadata, binds the journal's backend and live argv to the seat's launch builder,
 and rejects reports copied into a run without an invocation. Hashes are checked
 against that run's `inputs.json`, so later profile revisions do not invalidate
-earlier runs. `validate` and `summarize` report current manifest differences
+earlier runs. `validate` and `summarize` report profile and models manifest differences
 separately as non-fatal `manifest_drift` and `manifest_drift_files` fields. This is an
 audit trail, not a cryptographic signature against deliberate record rewriting.
 Runs predating the models snapshot use the current manifest-pinned models file;
 `validate` and `summarize` label this `models_snapshot: absent_used_current`.
 Runs with a saved snapshot report `models_snapshot: present`.
+Only `validate` and `summarize` of recorded runs interpret a missing
+`instructions_version` as v1, including older input and metadata records without
+that field. This compatibility does not permit a new unversioned `run`.
+Recorded instruction hashes must match the manifest pin for the stated version,
+or v1 when the version is absent from an older run. A different version's hash or
+an unknown hash refuses the whole run with `instructions_version_hash_mismatch`
+in validation and both summarization modes, even for a failed seat.
+Live runs recorded before the backend registry, with the old launch arguments,
+isolation labels and no `host_configuration`, are not summarisable. Validation
+and summarization refuse them with `recorded_before_backend_registry`; they must
+be re-run under the current harness.
 
 Validation uses the supplied report schema and cross-field checks: probabilities
 sum to 1 within **1e-6** (the schema comment's suggested looser tolerance is not
@@ -186,6 +216,9 @@ are unique; the top three ids exist; and the role matches the assigned seat.
 each excluded seat's id, vendor, role and reason. Any invalid evidence on a seat
 recorded `completed`, including output hashes, report hashes and journal binding,
 refuses the whole summary with a named reason, with or without `--strict`.
+A metadata status that disagrees with the journal's end status also refuses the
+whole run, with or without `--strict`; it cannot turn a completed seat into an
+excluded failure.
 Use `summarize --strict` to refuse a run with any failed seat. Broken run-level
 inputs or journal structure still prevent aggregation.
 
@@ -214,3 +247,7 @@ inside the repository and leaves git status unchanged. The fixture plan omits
 `out_dir` and requires the explicit override above. Repeat
 the whole example to obtain a fresh temporary path each time; existing run
 directories are never overwritten.
+
+The `plan_v2_empirical.json`, `plan_v2_modeling.json` and `plan_v2_hybrid.json`
+fixtures in the same directory each exercise the new referee on a synthetic
+document using only the mock backend. They use the same `--out-dir` override.

@@ -1,6 +1,6 @@
 {
   "sha256": {
-    "models.json": "b82de5e0b33ae5c3863baeb12d3fb2fe3db78263eaad0c8a61b41af966465f5b",
+    "models.json": "79c9badc53a7a548bd7b3b9b31f221b57073e78a3746378e70e8529b184c18ce",
     "profiles/SOURCES.md": "96dd5ca18dc5d7ad0318f570374a9e7c47a8f1a63471b1ca1a2bb419efca019f",
     "profiles/decision_sciences.md": "2ef2a753931c31ec9b5a1838fb5b141af8e1782a068d318a245eea61a06f8283",
     "profiles/european_journal_of_operational_research.md": "733d46747c195cb9bc46693f5cf47f25cd5d97dec6a841a5594cd0ef2d6a573f",
@@ -9,6 +9,7 @@
     "profiles/management_science.md": "5b751da99e0cb3b1ffa539faf448743b090b746db836484493e66d1039c9ec10",
     "profiles/manufacturing_service_operations_management.md": "43b85e6b7f64d7e6decf37238483b4a1f13a6070a45f1b55f6ea429c778db0fe",
     "profiles/operations_research.md": "46646a976450607349d93bfbf32f2df68f54c30aa73056a92fc17647ba5363d3",
-    "reviewer_instructions.md": "b17ed8f321e98c3d61b7a0dd4f4e8871d968bc7380a9d205f92806608ca1e670"
+    "reviewer_instructions.md": "b17ed8f321e98c3d61b7a0dd4f4e8871d968bc7380a9d205f92806608ca1e670",
+    "reviewer_instructions_v2.md": "b83cad1eecde6d271e6c9b5a7c042417ac48557053d88142829148e567150a9e"
   }
 }

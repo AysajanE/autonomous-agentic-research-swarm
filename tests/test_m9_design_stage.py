@@ -241,6 +241,87 @@ class DesignStageTest(unittest.TestCase):
         self.assertIn('already exists', self.cli('review', '--plan-template', self.plan,
                                                '--candidate', 'alpha', ok=False).stderr)
 
+    def test_review_requires_version_in_template_before_writing(self):
+        self.install_venue(self.design)
+        before = {p.relative_to(self.design): p.read_bytes() for p in self.design.rglob('*') if p.is_file()}
+        for version in (None, 'v3', ''):
+            template = stage.read_json(self.plan)
+            if version is None:
+                del template['instructions_version']
+            else:
+                template['instructions_version'] = version
+            path = self.base / 'unversioned-template.json'
+            stage.write_json(path, template)
+            output = self.base / 'panel-output'
+            with self.subTest(version=version):
+                error = self.cli('review', '--plan-template', path, '--out-dir', output, ok=False).stderr
+                self.assertIn('plan_template_instructions_version_required', error)
+                self.assertIn('state instructions_version', error)
+                self.assertIn('in the plan template', error)
+                self.assertFalse(output.exists())
+                self.assertEqual(before, {p.relative_to(self.design): p.read_bytes()
+                                          for p in self.design.rglob('*') if p.is_file()})
+
+    def test_rank_refuses_candidates_reviewed_with_different_instructions(self):
+        self.install_venue(self.design)
+        self.cli('review', '--plan-template', self.plan, '--candidate', 'alpha')
+        template = stage.read_json(self.plan)
+        template['instructions_version'] = 'v2'
+        for seat in template['seats']:
+            seat['fixture'] = str(FIXTURES / seat['fixture'])
+        path = self.base / 'v2-template.json'
+        stage.write_json(path, template)
+        self.cli('review', '--plan-template', path, '--candidate', 'beta', '--candidate', 'gamma')
+        error = self.cli('rank', '--allow-mock', ok=False).stderr
+        for text in ('panel_instructions_mismatch', 'alpha', 'beta'):
+            self.assertIn(text, error)
+        self.assertFalse((self.design / 'ranking.json').exists())
+
+    def test_rank_refuses_candidates_reviewed_with_different_profiles(self):
+        self.install_venue(self.design)
+        other = next(p.stem for p in sorted((ROOT / 'contracts/venues/profiles').glob('*.md'))
+                     if p.stem not in ('SOURCES', self.venue))
+        path = self.design / 'brief.json'
+        brief = stage.read_json(path)
+        brief['target_venues'].append(other)
+        stage.write_json(path, brief)
+        self.change(lambda memo: memo.update(target_venue=other), candidate='beta')
+        self.cli('review', '--plan-template', self.plan)
+        error = self.cli('rank', '--allow-mock', ok=False).stderr
+        for text in ('panel_profile_mismatch', 'alpha', 'beta'):
+            self.assertIn(text, error)
+        self.assertFalse((self.design / 'ranking.json').exists())
+
+    def test_rank_refuses_tampered_summary_provenance(self):
+        self.reviewed()
+        path = self.design / 'panel/alpha/run/summary.json'
+        saved = stage.read_json(path)
+        for key, value in (('instructions_version', 'v2'), ('instruction_sha256', '0' * 64),
+                           ('profile_sha256', '0' * 64)):
+            changed = {**saved, key: value}
+            stage.write_json(path, changed)
+            with self.subTest(key=key):
+                error = self.cli('rank', '--allow-mock', ok=False).stderr
+                self.assertIn('alpha: stale or invalid panel summary: ' + key, error)
+                self.assertFalse((self.design / 'ranking.json').exists())
+
+    def test_panel_provenance_is_recorded_in_ranking_and_decision(self):
+        self.reviewed()
+        self.cli('rank', '--allow-mock')
+        self.recommend()
+        self.cli('decide')
+        ranking = stage.read_json(self.design / 'ranking.json')
+        summary = stage.read_json(self.design / 'panel/alpha/run/summary.json')
+        panel_text = (self.design / 'decision.md').read_text().split('## Panel\n')[1].split('## Ranked designs')[0]
+        self.assertEqual(summary['instructions_version'], 'v1')
+        self.assertEqual(summary['profile_sha256'], stage.sha(
+            (ROOT / 'contracts/venues/profiles' / (self.venue + '.md')).read_bytes()))
+        for key in ('instructions_version', 'instruction_sha256', 'profile_sha256'):
+            self.assertEqual(ranking[key], summary[key])
+            self.assertIn(summary[key], panel_text)
+            for row in ranking['candidates']:
+                self.assertEqual(row[key], summary[key])
+
     def retune_mock(self, candidate, report_name, fatal=False, extra_major=False, tune=None):
         run = self.design / 'panel' / candidate / 'run'
         report = stage.read_json(FIXTURES / ('report_' + report_name + '.json'))

@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -144,6 +145,8 @@ class VenuePanelTest(unittest.TestCase):
             self.assertEqual(self.run_plan(), 1)
         meta = panel.read_json(self.out / "editor/meta.json")
         self.assertEqual(meta["status"], "refused_provider_not_allowed")
+        self.assertEqual(meta["isolation"], "unverified")
+        self.assertNotIn("applied_settings", meta)
         self.assertFalse((self.out / "editor/report.json").exists())
         self.assertEqual(panel.read_json(self.out / "methods/meta.json")["status"], "completed")
         self.assertTrue(panel.inspect_run(self.out)[1])
@@ -153,15 +156,18 @@ class VenuePanelTest(unittest.TestCase):
     def test_manifest_tampering_refuses_before_launch(self):
         venues = self.base / "venues"
         shutil.copytree(panel.VENUES, venues)
-        for path in (venues / "reviewer_instructions.md", venues / "profiles/management_science.md", venues / "models.json"):
-            with self.subTest(path=path.name):
-                original = path.read_bytes()
-                path.write_bytes(original + b"changed")
-                with mock.patch.object(panel, "VENUES", venues), mock.patch.object(panel.subprocess, "run") as child:
-                    with self.assertRaisesRegex(ValueError, "manifest mismatch"):
-                        self.run_plan()
-                    child.assert_not_called()
-                path.write_bytes(original)
+        for version in ("v1", "v2"):
+            self.plan["instructions_version"] = version
+            for path in (venues / "reviewer_instructions.md", venues / "reviewer_instructions_v2.md",
+                         venues / "profiles/management_science.md", venues / "models.json"):
+                with self.subTest(version=version, path=path.name):
+                    original = path.read_bytes()
+                    path.write_bytes(original + b"changed")
+                    with mock.patch.object(panel, "VENUES", venues), mock.patch.object(panel.subprocess, "run") as child:
+                        with self.assertRaisesRegex(ValueError, "manifest mismatch"):
+                            self.run_plan()
+                        child.assert_not_called()
+                    path.write_bytes(original)
         self.assertFalse(self.out.exists())
 
     def test_plan_rejects_versions_duplicate_ids_traversal_and_bad_timeouts(self):
@@ -1174,6 +1180,302 @@ class VenuePanelTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(panel.main(["validate", "--run-dir", str(self.out)]), 1)
             self.assertFalse((self.out / "summary.json").exists())
+
+    def test_frozen_v1_hash_and_verbatim_v2_reconstruction(self):
+        v1 = (panel.VENUES / "reviewer_instructions.md").read_bytes()
+        self.assertEqual(panel.sha(v1), "b17ed8f321e98c3d61b7a0dd4f4e8871d968bc7380a9d205f92806608ca1e670")
+        role = (FIXTURES / "referee_modeling_role.md").read_bytes()
+        changes = (FIXTURES / "referee_modeling_other_changes.md").read_bytes()
+        old, new = re.fullmatch(rb'1\. Replace: "([^\n]+)"\n   With: "([^\n]+)"\n', changes).groups()
+        self.assertEqual(v1.count(old), 1)
+        self.assertEqual(v1.count(b"## Conduct\n"), 1)
+        reconstructed = v1.replace(old, new).replace(b"## Conduct\n", role + b"\n## Conduct\n")
+        v2 = (panel.VENUES / "reviewer_instructions_v2.md").read_bytes()
+        self.assertEqual(v2, reconstructed)
+        domain_end = v2.index(b"\n\n", v2.index(b"`referee_domain`."))
+        self.assertEqual(v2[domain_end + 2:v2.index(b"## Conduct\n")], role + b"\n")
+        manifest = panel.read_json(panel.VENUES / "manifest.json")["sha256"]
+        self.assertEqual(manifest["reviewer_instructions.md"], panel.sha(v1))
+        self.assertEqual(manifest["reviewer_instructions_v2.md"], panel.sha(v2))
+        note = (panel.VENUES / "AUTHORING_NOTE_v2.md").read_text()
+        self.assertIn(panel.sha(role), note)
+        self.assertIn("2026-11-24", note)
+
+    def test_new_runs_require_explicit_valid_instruction_version(self):
+        for version in (None, "v3", "", 2):
+            self.plan.pop("instructions_version", None)
+            if version is not None:
+                self.plan["instructions_version"] = version
+            with self.subTest(version=version), mock.patch.object(panel.subprocess, "run") as child:
+                with self.assertRaisesRegex(ValueError, "invalid plan.*instructions_version"):
+                    self.run_plan()
+                child.assert_not_called()
+                self.assertFalse(self.out.exists())
+
+    def test_modeling_role_requires_v2_and_seat_cannot_override_run_version(self):
+        seat = self.plan["seats"][0]
+        seat["role"] = "referee_modeling"
+        with self.assertRaisesRegex(ValueError, "referee_modeling requires instructions_version v2"):
+            self.run_plan()
+        self.assertFalse(self.out.exists())
+        self.plan["instructions_version"] = "v2"
+        panel.validate_plan(self.plan)
+        seat["instructions_version"] = "v1"
+        with self.assertRaisesRegex(ValueError, "forbidden property"):
+            panel.validate_plan(self.plan)
+
+    def test_instruction_version_and_hash_are_bound_in_every_record(self):
+        for version, filename in panel.INSTRUCTION_FILES.items():
+            self.plan["instructions_version"] = version
+            self.plan["out_dir"] = str(self.base / version)
+            self.out = Path(self.plan["out_dir"])
+            with self.subTest(version=version):
+                self.assertEqual(self.run_plan(), 0)
+                digest = panel.sha((panel.VENUES / filename).read_bytes())
+                self.assertEqual(panel.read_json(self.out / "plan.json")["instructions_version"], version)
+                summary = panel.summarize(self.out)
+                records = [panel.read_json(self.out / "inputs.json"), summary]
+                records.extend(panel.read_json(self.out / seat["id"] / "meta.json") for seat in self.plan["seats"])
+                for record in records:
+                    self.assertEqual(record["instructions_version"], version)
+                    self.assertEqual(record["instruction_sha256"], digest)
+                instructions = (panel.VENUES / filename).read_text()
+                profile = (panel.VENUES / "profiles/management_science.md").read_text()
+                for seat in self.plan["seats"]:
+                    prompt = panel.build_prompt(instructions, profile, seat["role"], Path(seat["document"]).read_text())
+                    meta = panel.read_json(self.out / seat["id"] / "meta.json")
+                    self.assertEqual(meta["prompt_sha256"], panel.sha(prompt.encode()))
+
+    def test_recorded_run_without_instruction_version_validates_as_v1(self):
+        self.assertEqual(self.run_plan(), 0)
+        for path in [self.out / "plan.json", self.out / "inputs.json",
+                     *(self.out / seat["id"] / "meta.json" for seat in self.plan["seats"])]:
+            record = panel.read_json(path)
+            del record["instructions_version"]
+            panel.write_json(path, record)
+        for command in ("validate", "summarize"):
+            output = io.StringIO()
+            with self.subTest(command=command), contextlib.redirect_stdout(output):
+                self.assertEqual(panel.main([command, "--run-dir", str(self.out)]), 0)
+            result = json.loads(output.getvalue())
+            self.assertEqual(result["instructions_version"], "v1")
+            self.assertEqual(result["instruction_sha256"], "b17ed8f321e98c3d61b7a0dd4f4e8871d968bc7380a9d205f92806608ca1e670")
+        self.assertEqual(len(panel.summarize(self.out, strict=True)["seats"]), 3)
+        # Compatibility is read-only and never normalizes the saved plan in place.
+        self.assertNotIn("instructions_version", panel.read_json(self.out / "plan.json"))
+        with self.assertRaisesRegex(ValueError, "instructions_version"):
+            panel.run_plan(self.out / "plan.json", out_dir=self.base / "new-run")
+
+    def test_instruction_version_tampering_refuses_summary(self):
+        for target in ("inputs.json", "editor/meta.json"):
+            self.plan["out_dir"] = str(self.base / target.replace("/", "-"))
+            self.out = Path(self.plan["out_dir"])
+            self.assertEqual(self.run_plan(), 0)
+            path = self.out / target
+            record = panel.read_json(path)
+            record["instructions_version"] = "v2"
+            panel.write_json(path, record)
+            for strict in (False, True):
+                with self.subTest(target=target, strict=strict), self.assertRaisesRegex(ValueError, "instructions_version"):
+                    panel.summarize(self.out, strict=strict)
+
+    def assert_instruction_hash_refused(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(panel.main(["validate", "--run-dir", str(self.out)]), 1)
+        self.assertIn("instructions_version_hash_mismatch", output.getvalue())
+        for strict in (False, True):
+            with self.subTest(strict=strict), self.assertRaisesRegex(ValueError, "instructions_version_hash_mismatch"):
+                panel.summarize(self.out, strict=strict)
+
+    def test_v2_recorded_run_cannot_lose_version_or_v1_be_relabelled_v2(self):
+        for original, replacement in (("v2", None), ("v1", "v2"), ("v2", "v1")):
+            self.plan["instructions_version"] = original
+            self.out = self.base / f"{original}-as-{replacement}"
+            self.plan["out_dir"] = str(self.out)
+            self.assertEqual(self.run_plan(), 0)
+            for path in [self.out / "plan.json", self.out / "inputs.json",
+                         *(self.out / seat["id"] / "meta.json" for seat in self.plan["seats"])]:
+                record = panel.read_json(path)
+                if replacement is None:
+                    del record["instructions_version"]
+                else:
+                    record["instructions_version"] = replacement
+                panel.write_json(path, record)
+            with self.subTest(original=original, replacement=replacement):
+                self.assert_instruction_hash_refused()
+                self.assertFalse((self.out / "summary.json").exists())
+
+    def test_unknown_recorded_instruction_hash_is_a_run_refusal(self):
+        self.assertEqual(self.run_plan(), 0)
+        for path in [self.out / "inputs.json",
+                     *(self.out / seat["id"] / "meta.json" for seat in self.plan["seats"])]:
+            record = panel.read_json(path)
+            record["instruction_sha256"] = "0" * 64
+            panel.write_json(path, record)
+        self.assert_instruction_hash_refused()
+
+    def test_failed_seat_instruction_hash_mismatch_is_a_run_refusal(self):
+        self.assertEqual(self.run_plan(), 0)
+        path = self.out / "editor/meta.json"
+        meta = panel.read_json(path)
+        meta["status"] = "failed"
+        panel.write_json(path, meta)
+        journal = self.out / "invocations.jsonl"
+        events = [json.loads(line) for line in panel.event_lines(journal.read_bytes())]
+        for event in events:
+            if event["seat"] == "editor" and event["event"] == "end":
+                event["status"] = "failed"
+        journal.write_text("".join(json.dumps(event) + "\n" for event in events))
+        self.assertEqual(panel.summarize(self.out)["excluded_seats"][0]["id"], "editor")
+        for digest in ("0" * 64, panel.read_json(panel.VENUES / "manifest.json")["sha256"]["reviewer_instructions_v2.md"]):
+            meta["instruction_sha256"] = digest
+            panel.write_json(path, meta)
+            with self.subTest(digest=digest):
+                self.assert_instruction_hash_refused()
+
+    def test_instruction_manifest_pin_change_refuses_recorded_run(self):
+        self.plan["instructions_version"] = "v2"
+        self.assertEqual(self.run_plan(), 0)
+        venues = self.base / "venues"
+        shutil.copytree(panel.VENUES, venues)
+        path = venues / "reviewer_instructions_v2.md"
+        path.write_bytes(path.read_bytes() + b"\nchanged\n")
+        manifest = panel.read_json(venues / "manifest.json")
+        manifest["sha256"][path.name] = panel.sha(path.read_bytes())
+        panel.write_json(venues / "manifest.json", manifest)
+        with mock.patch.object(panel, "VENUES", venues):
+            self.assert_instruction_hash_refused()
+
+    def test_v2_mode_fixture_plans_run_only_mock_seats(self):
+        for mode in ("empirical", "modeling", "hybrid"):
+            out = self.base / mode
+            path = FIXTURES / f"plan_v2_{mode}.json"
+            plan = panel.read_json(path)
+            self.assertEqual(plan["instructions_version"], "v2")
+            self.assertTrue(any(seat["role"] == "referee_modeling" for seat in plan["seats"]))
+            self.assertTrue(all(seat["backend"] == "mock" for seat in plan["seats"]))
+            with self.subTest(mode=mode), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(panel.subprocess, "run", side_effect=AssertionError("no child")), \
+                    mock.patch.object(panel.subprocess, "Popen", side_effect=AssertionError("no child")), \
+                    mock.patch.object(panel.request, "urlopen", side_effect=AssertionError("no network")):
+                self.assertEqual(panel.run_plan(path, out_dir=out), 0)
+                self.assertEqual(panel.main(["validate", "--run-dir", str(out)]), 0)
+                summary = panel.summarize(out, strict=True)
+            self.assertEqual(summary["instructions_version"], "v2")
+            self.assertEqual(summary["seats"][0]["role"], "referee_modeling")
+            self.assertTrue(summary["contains_mock"])
+            self.assertFalse(summary["live_run"])
+
+    def test_claude_and_grok_xhigh_plan_and_launch_arguments(self):
+        seats = []
+        for backend in ("claude", "grok"):
+            seat = copy.deepcopy(self.plan["seats"][0])
+            seat.update(id=backend, backend=backend, model_alias=panel.default_alias(backend),
+                        effort="xhigh", document_providers_allowed=[panel.PROVIDERS[backend]])
+            del seat["fixture"], seat["vendor"]
+            seats.append(seat)
+        self.plan["seats"] = seats
+        panel.validate_plan(self.plan)
+        for seat in seats:
+            backend = seat["backend"]
+            self.plan["seats"] = [seat]
+            self.plan["out_dir"] = str(self.base / backend)
+            self.out = Path(self.plan["out_dir"])
+            raw = json.dumps({"result": "```json\n" + json.dumps(self.report()) + "\n```"}).encode()
+            stub = self.stub_grok() if backend == "grok" else mock.patch.object(
+                panel.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, raw, b""))
+            with self.subTest(backend=backend), stub:
+                self.assertEqual(self.run_plan(), 0)
+            events = [json.loads(line) for line in (self.out / "invocations.jsonl").read_bytes().split(b"\n") if line]
+            argv = events[0]["argv"]
+            flag = "--effort" if backend == "claude" else "--reasoning-effort"
+            self.assertEqual(argv[argv.index(flag) + 1], "xhigh")
+            meta = panel.read_json(self.out / backend / "meta.json")
+            self.assertEqual(meta["applied_settings"]["effort"], "xhigh")
+            self.assertEqual(meta["effort"], "xhigh")
+            self.assertEqual(panel.inspect_run(self.out)[1], [])
+
+    def test_unicode_separators_are_not_event_boundaries(self):
+        original = copy.deepcopy(self.plan)
+        for backend in ("grok", "codex"):
+            self.plan = copy.deepcopy(original)
+            self.make_live(backend)
+            self.plan["out_dir"] = str(self.base / backend)
+            self.out = Path(self.plan["out_dir"])
+            raw = (FIXTURES / f"{backend}_unicode_separators.jsonl").read_bytes()
+            self.assertIn(b"\xe2\x80\xa8", raw)
+
+            def child(argv, **kwargs):
+                Path(argv[argv.index("-o") + 1]).write_text("```json\n" + json.dumps(self.report()) + "\n```")
+                return subprocess.CompletedProcess(argv, 0, raw, b"")
+
+            stub = self.stub_grok(seat_output=raw) if backend == "grok" else mock.patch.object(
+                panel.subprocess, "run", side_effect=child)
+            with self.subTest(backend=backend), stub:
+                self.assertEqual(self.run_plan(), 0)
+            self.assertEqual(panel.inspect_run(self.out)[1], [])
+            for strict in (False, True):
+                self.assertEqual(len(panel.summarize(self.out, strict=strict)["seats"]), 1)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(panel.main(["validate", "--run-dir", str(self.out)]), 0)
+
+    def test_metadata_status_cannot_exclude_a_journaled_completed_seat(self):
+        self.assertEqual(self.run_plan(), 0)
+        path = self.out / "editor/meta.json"
+        meta = panel.read_json(path)
+        meta["status"] = "failed"
+        panel.write_json(path, meta)
+        _, errors, evidence = panel.inspect_run(self.out)
+        self.assertIn("metadata status differs from journal end status", "; ".join(errors))
+        self.assertEqual(evidence["excluded_seats"], [])
+        for strict in (False, True):
+            with self.subTest(strict=strict), self.assertRaisesRegex(ValueError, "journal_binding_mismatch"):
+                panel.summarize(self.out, strict=strict)
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(panel.main(["summarize", "--run-dir", str(self.out), *(["--strict"] if strict else [])]), 1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(panel.main(["validate", "--run-dir", str(self.out)]), 1)
+        self.assertFalse((self.out / "summary.json").exists())
+
+    def test_run_before_backend_registry_requires_rerun_with_named_reason(self):
+        self.make_live("codex")
+
+        def child(argv, **kwargs):
+            Path(argv[argv.index("-o") + 1]).write_text("```json\n" + json.dumps(self.report()) + "\n```")
+            return subprocess.CompletedProcess(argv, 0, b'{"type":"turn.completed"}\n', b"")
+
+        with mock.patch.object(panel.subprocess, "run", side_effect=child):
+            self.assertEqual(self.run_plan(), 0)
+        historical = panel.read_json(FIXTURES / "before_backend_registry.json")
+        for name in ("plan", "inputs"):
+            path = self.out / f"{name}.json"
+            record = panel.read_json(path)
+            for key in historical[f"remove_{name}"]:
+                del record[key]
+            panel.write_json(path, record)
+        path = self.out / "editor/meta.json"
+        meta = panel.read_json(path)
+        for key in historical["remove_metadata"]:
+            del meta[key]
+        meta.update(historical["metadata"])
+        panel.write_json(path, meta)
+        journal = self.out / "invocations.jsonl"
+        events = [json.loads(line) for line in journal.read_bytes().split(b"\n") if line]
+        events[0]["argv"] = [arg for arg in events[0]["argv"] if arg not in historical["remove_argv"]]
+        journal.write_text("\n".join(json.dumps(event) for event in events) + "\n")
+        _, errors, evidence = panel.inspect_run(self.out)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("recorded_before_backend_registry", errors[0])
+        self.assertNotIn("metadata mismatch", errors[0])
+        self.assertEqual(evidence["excluded_seats"], [])
+        for strict in (False, True):
+            with self.subTest(strict=strict), self.assertRaisesRegex(ValueError, "recorded_before_backend_registry"):
+                panel.summarize(self.out, strict=strict)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(panel.main(["validate", "--run-dir", str(self.out)]), 1)
+        self.assertIn("recorded_before_backend_registry", output.getvalue())
 
     def test_legacy_fixture_run_without_models_snapshot_uses_pinned_current(self):
         self.assertEqual(self.run_plan(), 0)

@@ -61,7 +61,11 @@ imports the panel implementation. `review` invokes the existing panel's `run`,
 `validate` and `summarize` commands, stopping on failure and retaining failed-run
 records. It inherits the template's seats, backends, aliases, timeouts and explicit
 provider allowlists, replacing only the venue, document and output location. A
-mock fixture path is resolved relative to the template. Live backends require the
+plan template must explicitly state `instructions_version` (`v1` or `v2`); a
+missing or invalid version is refused with `plan_template_instructions_version_required`
+before any output is written. The design stage supplies no default. The version
+and instruction SHA-256 are recorded with the review. A mock fixture path is
+resolved relative to the template. Live backends require the
 operator's authorization to send the documents and their normal configured CLIs.
 The design stage does not choose providers or change routing.
 
@@ -206,7 +210,12 @@ the exact rendered memo. Brief or memo edits require a fresh review. All candida
 including later merges, must have the same panel roster: seat id, role, backend,
 vendor, model alias and provider allowlist. Seat order and allowlist order do not
 matter. A mismatch refuses ranking with `panel_roster_mismatch`, the candidate
-names and the first differing roster field. Ranking uses:
+names and the first differing roster field. All candidates must also share the
+instruction version, instruction SHA-256 and venue profile SHA-256. Differences
+refuse ranking with `panel_instructions_mismatch` or `panel_profile_mismatch`,
+naming the candidates. Saved summaries must match these recomputed values too.
+The three values are recorded in `ranking.json` and the decision memo's panel
+section. Ranking uses:
 
 1. Fewer fatal concerns: count per seat, take the median within each vendor,
    then sum the vendor medians. Even-sized seat sets use the mean of the middle
