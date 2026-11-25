@@ -348,6 +348,18 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 11011,
+      "path": "contracts/schemas/confinement_evidence_v1.json",
+      "sha256": "56866fc812586a2a64bd76d07df6d625c5f58321c7c73b1819f33ec73160b239",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 1721,
+      "path": "contracts/schemas/confinement_profile_v1.json",
+      "sha256": "f8ff951fa2a526edeaf363e97456845a91dd3409e90ea50a634e513cc3e1a3f1",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 1586,
       "path": "contracts/schemas/design_brief_v1.json",
       "sha256": "3629874bd1367107e11ce59e38b799ac97b11dba526a7b478ed0da54cdfceb3b",
@@ -843,6 +855,12 @@
       "bytes": 18206,
       "path": "docs/autonomous_agentic_research_workflow_roadmap.md",
       "sha256": "f0dababed2023a01954b5bb516370c64543da5857fe3f5d827d6765916a9fc2d",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 21132,
+      "path": "docs/confinement.md",
+      "sha256": "abe0d49850fded0213f690db5d20e8305a2304de2ea3cc32e9382db960738e02",
       "verification_bar": "byte_identity"
     },
     {
@@ -1805,6 +1823,12 @@
       "bytes": 35489,
       "path": "scripts/calibrate_referee.py",
       "sha256": "c583200f084444f9a78703672a06a1df9e6a1db3207cc85a97dcfe9d0fdd9ca3",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 41858,
+      "path": "scripts/confine.py",
+      "sha256": "38f230c04da6cc5c0e37898b815a635436a96a6bccced687f40c498f7e18bf95",
       "verification_bar": "byte_identity"
     },
     {
