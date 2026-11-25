@@ -1,0 +1,385 @@
+{
+  "$id": "research_swarm.compute_record.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "adapter": {
+      "type": "string"
+    },
+    "as_of": {
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+      "type": "string"
+    },
+    "batch": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "batch_id": {
+      "type": "string"
+    },
+    "capabilities": {
+      "additionalProperties": true,
+      "properties": {
+        "can_cancel": {
+          "type": "boolean"
+        },
+        "can_estimate": {
+          "type": "boolean"
+        },
+        "charges_money": {
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "charges_money",
+        "can_estimate",
+        "can_cancel"
+      ],
+      "type": "object"
+    },
+    "caps": {
+      "additionalProperties": false,
+      "properties": {
+        "max_bytes_scanned_total": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_output_bytes_per_job": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_parallel": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_spend_usd_total": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "max_wall_seconds_per_job": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "max_parallel",
+        "max_wall_seconds_per_job",
+        "max_output_bytes_per_job",
+        "max_bytes_scanned_total",
+        "max_spend_usd_total"
+      ],
+      "type": "object"
+    },
+    "estimate": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed": {
+          "type": "boolean"
+        },
+        "basis": {
+          "type": "string"
+        },
+        "bytes_scanned": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "charges_money": {
+          "type": "boolean"
+        },
+        "jobs": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "spend_usd": {
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "jobs",
+        "bytes_scanned",
+        "spend_usd",
+        "basis",
+        "allowed",
+        "reasons",
+        "charges_money"
+      ],
+      "type": "object"
+    },
+    "jobs": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter_metadata": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            "type": "object"
+          },
+          "argv": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "exit_status": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "finished_at_utc": {
+            "anyOf": [
+              {
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "outputs": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "size_bytes": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "path",
+                "sha256",
+                "size_bytes"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "peak_output_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "started_at_utc": {
+            "anyOf": [
+              {
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "pattern": "^(succeeded|failed|failed:output_listing|killed:wall_cap|killed:output_cap|refused:.+|not_started:.+)$",
+            "type": "string"
+          },
+          "streams": {
+            "additionalProperties": false,
+            "properties": {
+              "stderr": {
+                "additionalProperties": false,
+                "properties": {
+                  "preview_base64": {
+                    "type": "string"
+                  },
+                  "preview_truncated": {
+                    "type": "boolean"
+                  },
+                  "sha256": {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  "size_bytes": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "sha256",
+                  "size_bytes",
+                  "preview_base64",
+                  "preview_truncated"
+                ],
+                "type": "object"
+              },
+              "stdout": {
+                "additionalProperties": false,
+                "properties": {
+                  "preview_base64": {
+                    "type": "string"
+                  },
+                  "preview_truncated": {
+                    "type": "boolean"
+                  },
+                  "sha256": {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  "size_bytes": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "sha256",
+                  "size_bytes",
+                  "preview_base64",
+                  "preview_truncated"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "stdout",
+              "stderr"
+            ],
+            "type": "object"
+          },
+          "usage": {
+            "additionalProperties": false,
+            "properties": {
+              "bytes_scanned": {
+                "minimum": 0,
+                "type": "number"
+              },
+              "bytes_written": {
+                "minimum": 0,
+                "type": "number"
+              },
+              "pricing": {
+                "type": "string"
+              },
+              "spend_usd": {
+                "minimum": 0,
+                "type": "number"
+              },
+              "wall_seconds": {
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "wall_seconds",
+              "bytes_scanned",
+              "bytes_written",
+              "spend_usd"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "job_id",
+          "argv",
+          "started_at_utc",
+          "finished_at_utc",
+          "exit_status",
+          "outputs",
+          "usage",
+          "state"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "overall": {
+      "enum": [
+        "complete",
+        "incomplete"
+      ]
+    },
+    "schema_version": {
+      "const": "research_swarm.compute_record.v1"
+    },
+    "totals": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes_scanned": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "bytes_written": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "spend_usd": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "wall_seconds": {
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "wall_seconds",
+        "bytes_scanned",
+        "bytes_written",
+        "spend_usd"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema_version",
+    "batch_id",
+    "batch",
+    "as_of",
+    "adapter",
+    "capabilities",
+    "caps",
+    "estimate",
+    "jobs",
+    "totals",
+    "overall"
+  ],
+  "type": "object"
+}

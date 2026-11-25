@@ -1,0 +1,536 @@
+{
+  "$id": "research_swarm.portfolio_registry.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "as_of": {
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "empirical",
+            "modeling",
+            "hybrid"
+          ]
+        },
+        "category_source": {
+          "enum": [
+            "pack_manifest",
+            "asserted"
+          ]
+        },
+        "event": {
+          "const": "registered"
+        },
+        "pack_interface": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kernel_requires": {
+                  "type": "string"
+                },
+                "schema_version": {
+                  "type": "string"
+                },
+                "source": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "sha256": {
+                      "pattern": "^[a-f0-9]{64}$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "sha256"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "schema_version",
+                "kernel_requires",
+                "source"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pack_interface_reason": {
+          "const": "pack_interface_missing",
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "project_id": {
+          "pattern": "^[a-z][a-z0-9_-]{1,39}$",
+          "type": "string"
+        },
+        "registered_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schema_version": {
+          "const": "research_swarm.portfolio_registry.v1"
+        }
+      },
+      "required": [
+        "schema_version",
+        "project_id",
+        "as_of",
+        "event",
+        "path",
+        "category",
+        "category_source",
+        "pack_interface",
+        "registered_by"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "as_of": {
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+          "type": "string"
+        },
+        "deadline": {
+          "additionalProperties": false,
+          "oneOf": [
+            {
+              "not": {
+                "required": [
+                  "asserted_by"
+                ]
+              },
+              "required": [
+                "source"
+              ]
+            },
+            {
+              "not": {
+                "required": [
+                  "source"
+                ]
+              },
+              "required": [
+                "asserted_by"
+              ]
+            }
+          ],
+          "properties": {
+            "asserted_by": {
+              "type": "string"
+            },
+            "date": {
+              "format": "date",
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "source": {
+              "additionalProperties": false,
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "sha256"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "key",
+            "date",
+            "label"
+          ],
+          "type": "object"
+        },
+        "event": {
+          "const": "deadline_added"
+        },
+        "project_id": {
+          "pattern": "^[a-z][a-z0-9_-]{1,39}$",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "research_swarm.portfolio_registry.v1"
+        }
+      },
+      "required": [
+        "schema_version",
+        "project_id",
+        "as_of",
+        "event",
+        "deadline"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "as_of": {
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+          "type": "string"
+        },
+        "event": {
+          "const": "deadline_removed"
+        },
+        "key": {
+          "type": "string"
+        },
+        "project_id": {
+          "pattern": "^[a-z][a-z0-9_-]{1,39}$",
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "research_swarm.portfolio_registry.v1"
+        }
+      },
+      "required": [
+        "schema_version",
+        "project_id",
+        "as_of",
+        "event",
+        "key",
+        "reason"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "as_of": {
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        },
+        "event": {
+          "const": "retired"
+        },
+        "project_id": {
+          "pattern": "^[a-z][a-z0-9_-]{1,39}$",
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "research_swarm.portfolio_registry.v1"
+        }
+      },
+      "required": [
+        "schema_version",
+        "project_id",
+        "as_of",
+        "event",
+        "reason",
+        "by"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "as_of": {
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+          "type": "string"
+        },
+        "event": {
+          "const": "stage_observed"
+        },
+        "project_id": {
+          "pattern": "^[a-z][a-z0-9_-]{1,39}$",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "research_swarm.portfolio_registry.v1"
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "snapshot_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string"
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "no_design_lock": {
+                  "type": "boolean"
+                },
+                "stage": {
+                  "enum": [
+                    "released",
+                    "execution",
+                    "design_locked",
+                    "design",
+                    "intake"
+                  ]
+                }
+              },
+              "required": [
+                "stage"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "schema_version",
+        "project_id",
+        "as_of",
+        "event",
+        "stage",
+        "snapshot",
+        "snapshot_sha256"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "projects": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "category": {
+                "enum": [
+                  "empirical",
+                  "modeling",
+                  "hybrid"
+                ]
+              },
+              "category_source": {
+                "enum": [
+                  "pack_manifest",
+                  "asserted"
+                ]
+              },
+              "deadlines": {
+                "items": {
+                  "additionalProperties": false,
+                  "oneOf": [
+                    {
+                      "not": {
+                        "required": [
+                          "asserted_by"
+                        ]
+                      },
+                      "required": [
+                        "source"
+                      ]
+                    },
+                    {
+                      "not": {
+                        "required": [
+                          "source"
+                        ]
+                      },
+                      "required": [
+                        "asserted_by"
+                      ]
+                    }
+                  ],
+                  "properties": {
+                    "asserted_by": {
+                      "type": "string"
+                    },
+                    "date": {
+                      "format": "date",
+                      "type": "string"
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "sha256": {
+                          "pattern": "^[a-f0-9]{64}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "sha256"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "date",
+                    "label"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "pack_interface": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "kernel_requires": {
+                        "type": "string"
+                      },
+                      "schema_version": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "sha256": {
+                            "pattern": "^[a-f0-9]{64}$",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "sha256"
+                        ],
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "schema_version",
+                      "kernel_requires",
+                      "source"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "pack_interface_reason": {
+                "const": "pack_interface_missing",
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "project_id": {
+                "pattern": "^[a-z][a-z0-9_-]{1,39}$",
+                "type": "string"
+              },
+              "retired": {
+                "type": "boolean"
+              },
+              "stage": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "no_design_lock": {
+                        "type": "boolean"
+                      },
+                      "stage": {
+                        "enum": [
+                          "released",
+                          "execution",
+                          "design_locked",
+                          "design",
+                          "intake"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "stage"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "stage_observed_at": {
+                "anyOf": [
+                  {
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "project_id",
+              "path",
+              "category",
+              "category_source",
+              "pack_interface",
+              "retired",
+              "deadlines",
+              "stage",
+              "stage_observed_at"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "schema_version": {
+          "const": "research_swarm.portfolio_registry.v1"
+        }
+      },
+      "required": [
+        "schema_version",
+        "projects"
+      ],
+      "type": "object"
+    }
+  ]
+}

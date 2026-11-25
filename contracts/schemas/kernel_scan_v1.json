@@ -1,0 +1,282 @@
+{
+  "$id": "research_swarm.kernel_scan.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "as_of": {
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+      "type": "string"
+    },
+    "binding": {
+      "additionalProperties": false,
+      "properties": {
+        "directory_exists": {
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "embedded_copy",
+            "external_kernel_root",
+            "none"
+          ]
+        },
+        "points_at_reference": {
+          "type": "boolean"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "commits_examined": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "files": {
+      "items": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "class": {
+                  "const": "removed_in_reference"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "newest_matching_commit"
+              ]
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "gone_from_reference"
+              ]
+            },
+            "then": {
+              "properties": {
+                "class": {
+                  "const": "locally_modified"
+                }
+              },
+              "required": [
+                "against_fork_base",
+                "against_current"
+              ]
+            }
+          }
+        ],
+        "properties": {
+          "against_current": {
+            "additionalProperties": false,
+            "properties": {
+              "added": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "removed": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "added",
+              "removed"
+            ],
+            "type": "object"
+          },
+          "against_fork_base": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "added": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "removed": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "added",
+                  "removed"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "class": {
+            "enum": [
+              "identical_to_current",
+              "matches_history",
+              "locally_modified",
+              "project_only",
+              "absent_in_project",
+              "removed_in_reference"
+            ]
+          },
+          "gone_from_reference": {
+            "const": true,
+            "type": "boolean"
+          },
+          "later_commits_changed_path": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "newest_matching_commit": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "class"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "fork_base": {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "confidence": {
+          "enum": [
+            "heuristic",
+            "unavailable"
+          ]
+        },
+        "files_compared": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "match_count": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "commit",
+        "match_count",
+        "files_compared",
+        "confidence"
+      ],
+      "type": "object"
+    },
+    "historical_paths_absent_in_project": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "history": {
+      "enum": [
+        "available",
+        "unavailable"
+      ]
+    },
+    "history_truncated": {
+      "type": "boolean"
+    },
+    "interface_verdict": {
+      "enum": [
+        "admitted",
+        "not_admitted",
+        "invalid"
+      ]
+    },
+    "kernel_requires": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "kernel_root": {
+      "type": "string"
+    },
+    "kernel_version": {
+      "type": "string"
+    },
+    "max_commits": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "project_id": {
+      "pattern": "^[a-z][a-z0-9_-]{1,39}$",
+      "type": "string"
+    },
+    "project_path": {
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "research_swarm.kernel_scan.v1"
+    },
+    "skipped_symlinks": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "tree": {
+            "enum": [
+              "project",
+              "reference"
+            ]
+          }
+        },
+        "required": [
+          "tree",
+          "path"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "project_id",
+    "as_of",
+    "project_path",
+    "kernel_root",
+    "kernel_version",
+    "kernel_requires",
+    "interface_verdict",
+    "binding",
+    "history",
+    "history_truncated",
+    "commits_examined",
+    "max_commits",
+    "fork_base",
+    "files",
+    "skipped_symlinks",
+    "historical_paths_absent_in_project"
+  ],
+  "type": "object"
+}

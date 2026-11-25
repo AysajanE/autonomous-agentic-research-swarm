@@ -1,0 +1,8 @@
+{
+  "schema_version": "research_swarm.portfolio_contract_manifest.v1",
+  "sha256": {
+    "fact_probes.json": "d48da83283702cef3494b692422f9e1c708849327b19c1e7889fe30ed13c5132",
+    "kernel_surface.json": "35f58676f8971f3cc8af5349346c4349c438d34f77b846ee405e4c6e667da010",
+    "stages.json": "929d26578e6c6e0ebc84c6da951bf36dd9586d096707ff127a1a826224b5562d"
+  }
+}

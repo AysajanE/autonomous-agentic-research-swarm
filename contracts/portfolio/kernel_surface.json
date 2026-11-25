@@ -1,0 +1,4 @@
+{
+  "schema_version": "research_swarm.kernel_surface.v1",
+  "patterns": ["scripts/*.py", "contracts/framework.json", "contracts/kernel_interface.json", "contracts/prompts/**", "contracts/schemas/**", "contracts/program_templates/**", "contracts/rubrics/**", "docs/prompts/**"]
+}

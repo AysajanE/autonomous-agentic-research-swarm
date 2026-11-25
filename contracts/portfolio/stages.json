@@ -1,0 +1,13 @@
+{
+  "schema_version": "research_swarm.portfolio_stages.v1",
+  "vocabulary": ["released", "execution", "design_locked", "design", "intake", "unknown"],
+  "rules": [
+    {"stage": "released", "when": "release_manifest_exists"},
+    {"stage": "execution", "when": "run_manifest_exists_or_authoritative_task_state_not_backlog"},
+    {"stage": "design_locked", "when": "design_lock_exists"},
+    {"stage": "design", "when": "design_json_or_markdown_exists"},
+    {"stage": "intake", "when": "pack_or_project_manifest_exists"}
+  ],
+  "otherwise": {"stage": "unknown", "reason": "not_a_pack"},
+  "missing_lock_flag": "no_design_lock"
+}

@@ -1,0 +1,13 @@
+{
+  "rivals": [
+    {
+      "classification": "supported",
+      "id": "toy",
+      "status": "tested"
+    },
+    {
+      "id": "alternate",
+      "status": "declared"
+    }
+  ]
+}
