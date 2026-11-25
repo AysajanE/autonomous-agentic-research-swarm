@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "research_swarm.world_facts_exemptions.v1.schema",
+  "description": "Owner-attested exemptions for exactly one match-text hash. Runtime rejects duplicate hashes; result exemption references are one-based entry positions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "entries"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "research_swarm.world_facts_exemptions.v1"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "unit_sha256",
+          "reason",
+          "reviewed_by",
+          "attested_by",
+          "attested_at"
+        ],
+        "properties": {
+          "unit_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reviewed_by": {
+            "type": "string",
+            "minLength": 1
+          },
+          "attested_by": {
+            "type": "string",
+            "minLength": 1
+          },
+          "attested_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,1 @@
+Fictional owner attestation for synthetic tests only. No real-world fact is asserted.

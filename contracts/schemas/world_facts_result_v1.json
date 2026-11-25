@@ -1,0 +1,295 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "research_swarm.world_facts_result.v1.schema",
+  "description": "No manuscript text: only input hashes, positions, classes, coverage references, counts and refusal codes. Unreadable inputs have a null digest. Model-only findings are selected without changing the deterministic trigger predicate. Validation refusal yields fail; absent required inputs also yield fail.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "inputs",
+    "units",
+    "counts",
+    "sections",
+    "model_sweep",
+    "author_vendor",
+    "model_sweep_vendor",
+    "overall",
+    "errors"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "research_swarm.world_facts_result.v1"
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "role",
+          "file",
+          "sha256"
+        ],
+        "properties": {
+          "role": {
+            "enum": [
+              "registry",
+              "trigger_manifest",
+              "triggers",
+              "text",
+              "headings",
+              "sections",
+              "exemptions",
+              "model_sweep",
+              "evidence"
+            ]
+          },
+          "file": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "units": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "file",
+          "paragraph",
+          "first_line",
+          "unit_index",
+          "unit_sha256",
+          "classes",
+          "in_section",
+          "model_classes",
+          "status",
+          "registry_entry",
+          "exemption"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "minLength": 1
+          },
+          "paragraph": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "first_line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "unit_index": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "unit_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "classes": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "ethics_approval",
+                "licence_or_data_agreement",
+                "funding",
+                "acknowledgment",
+                "submission_or_venue_status",
+                "archive_deposit",
+                "affiliation",
+                "mixed_script_word"
+              ]
+            },
+            "uniqueItems": true
+          },
+          "in_section": {
+            "type": "boolean"
+          },
+          "model_classes": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "ethics_approval",
+                "licence_or_data_agreement",
+                "funding",
+                "acknowledgment",
+                "submission_or_venue_status",
+                "archive_deposit",
+                "affiliation",
+                "mixed_script_word"
+              ]
+            },
+            "uniqueItems": true
+          },
+          "status": {
+            "enum": [
+              "covered",
+              "exempted",
+              "uncovered"
+            ]
+          },
+          "registry_entry": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exemption": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "covered"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "registry_entry": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "exemption": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "exempted"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "exemption": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "registry_entry": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "uncovered"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "registry_entry": {
+                  "type": "null"
+                },
+                "exemption": {
+                  "type": "null"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "selected",
+        "triggered",
+        "in_section",
+        "model_listed",
+        "covered",
+        "exempted",
+        "uncovered"
+      ],
+      "properties": {
+        "selected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "triggered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "in_section": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "model_listed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "covered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exempted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "uncovered": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "sections": {
+      "enum": [
+        "checked",
+        "unchecked"
+      ]
+    },
+    "model_sweep": {
+      "enum": [
+        "consumed",
+        "absent"
+      ]
+    },
+    "author_vendor": {
+      "type": ["string", "null"]
+    },
+    "model_sweep_vendor": {
+      "type": ["string", "null"]
+    },
+    "overall": {
+      "enum": [
+        "fail",
+        "advisory_pass",
+        "pass"
+      ]
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "schema_version": "research_swarm.world_facts.v1",
+  "entries": [
+    {
+      "id": "fictional-empirical",
+      "category": "licence_or_data_agreement",
+      "statement": "The synthetic observations were provided under the fictional Example licence.",
+      "evidence": {
+        "path": "evidence.txt",
+        "sha256": "233506a00d41a60e3e2ed6892ad186e741353f1addedf48b11d452fc21934fef"
+      },
+      "attested_by": "fictional-owner",
+      "attested_at": "2026-11-25T00:00:00Z"
+    }
+  ]
+}

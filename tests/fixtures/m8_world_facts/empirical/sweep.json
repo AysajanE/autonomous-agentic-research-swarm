@@ -1,0 +1,19 @@
+{
+  "schema_version": "research_swarm.world_fact_model_sweep.v1",
+  "vendor": "claude",
+  "manuscripts": [
+    {
+      "file": "paper.txt",
+      "sha256": "33e557b7e6c168bec838536eb3f961b194aa9ff7c135079084d3d8283ca6d9d6"
+    }
+  ],
+  "sentences": [
+    {
+      "file": "paper.txt",
+      "paragraph": 4,
+      "unit_index": 1,
+      "unit_sha256": "13baea574260e6cb299490095cb245078054e5d98f29e47e03288d2a4778141b",
+      "pattern_class": "licence_or_data_agreement"
+    }
+  ]
+}
