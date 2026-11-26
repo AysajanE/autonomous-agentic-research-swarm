@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import argparse
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import datetime as dt
 from decimal import Decimal, InvalidOperation
 import difflib
@@ -42,6 +42,7 @@ from swarm_taskfile import TASK_SCHEMA_VERSION
 from swarm_taskfile import gate_command_violation
 from swarm_taskfile import lint_task_files
 from swarm_taskfile import load_prereg_lock
+from swarm_taskfile import _PREREG_HYPOTHESIS_RE
 from swarm_taskfile import extract_section as _extract_section
 from swarm_taskfile import parse_status_value as _parse_status_value
 from swarm_taskfile import parse_task_frontmatter as _parse_task_frontmatter
@@ -204,6 +205,146 @@ MANIFEST_BACKED_LOCAL_ETL_OUTPUT_PREFIXES = (
 class GateResult:
     ok: bool
     details: dict[str, object]
+    stage_status: str = "due"
+    due_when: dict[str, object] = field(default_factory=lambda: {"condition": "always"})
+
+    def __post_init__(self) -> None:
+        # Keep staging visible to existing consumers that serialize only details.
+        self.details.update(stage_status=self.stage_status, due_when=self.due_when)
+
+
+def _staged_result(details: dict[str, object], deferred: list[dict[str, object]]) -> GateResult:
+    failures = details.get("failures", [])
+    details["deferred_checks"] = deferred
+    return GateResult(
+        ok=not failures,
+        details=details,
+        stage_status="not_yet_due" if deferred else "due",
+        due_when={"all_of": deferred} if deferred else {"condition": "always"},
+    )
+
+
+def _program_tasks(repo: Path) -> list[dict[str, object]]:
+    records = []
+    exemptions, _ = _load_json_file(repo / HISTORICAL_EXEMPTIONS_PATH)
+    exempt_hashes = {item.get("path"): item.get("sha256")
+                     for item in (exemptions or {}).get("tasks", []) if isinstance(item, dict)}
+    if not (repo / ".orchestrator").is_dir():
+        return [{"stage_evidence_error": True}]
+    for folder in DEFAULT_ALLOWED_STATES:
+        for path in sorted((repo / ".orchestrator" / folder).glob("*.md")):
+            if path.name == "README.md":
+                continue
+            relative = path.relative_to(repo).as_posix()
+            try:
+                raw = path.read_bytes()
+                text = _read_text(path)
+                metadata = _parse_task_frontmatter(text)
+                exempt = exempt_hashes.get(relative) == hashlib.sha256(raw).hexdigest()
+                record = dict(metadata) if isinstance(metadata, dict) else {}
+                state = _parse_status_value(text, "State")
+                uncertain = not exempt and (not record or state not in DEFAULT_ALLOWED_STATES
+                                            or not isinstance(record.get("task_kind"), str))
+                records.append({**record, "state": state, "path": relative,
+                                "stage_exempt": exempt, "stage_evidence_error": uncertain})
+            except (OSError, UnicodeError, ValueError):
+                records.append({"path": relative, "stage_evidence_error": True})
+    return records
+
+
+def _reporting_started(repo: Path = Path(".")) -> bool:
+    # Historical tasks qualify for exemption only while their pinned bytes match.
+    return any(
+        task.get("stage_evidence_error") or (
+            not task.get("stage_exempt") and (
+                (task.get("task_kind") in {"writing", "manuscript"}
+                 or task.get("program_node") in {"results", "exhibits", "claims_map", "compliance_package"})
+                and task.get("state") != "backlog"
+            )
+        ) for task in _program_tasks(repo)
+    )
+
+
+def _hypothesis_links(task: dict[str, object]) -> set[str]:
+    scalar = task.get("hypothesis_id")
+    return set(_coerce_str_list(task.get("hypothesis_ids"))) | ({scalar.strip()} if isinstance(scalar, str) else set())
+
+
+def _outcome_due(identifier: str) -> tuple[bool, dict[str, object]]:
+    tasks = _program_tasks(Path("."))
+    testing = [task for task in tasks if identifier in _hypothesis_links(task)]
+    analysis = [task for task in tasks if task.get("task_kind") == "analysis" and not task.get("stage_exempt")]
+    completion = (
+        {"condition": "hypothesis_testing_task_terminal", "hypothesis_id": identifier,
+         "task_ids": sorted({str(task.get("task_id")) for task in testing}), "states": ["done"]}
+        if testing else
+        {"condition": "analysis_task_terminal", "task_ids": sorted({str(task.get("task_id"))
+         for task in analysis}), "states": ["done"]}
+    )
+    condition = {"subject": identifier, "any_of": [completion,
+        {"condition": "program_reporting_stage"}, {"condition": "stage_evidence_unavailable"},
+        {"condition": "release"},
+    ]}
+    return (_reporting_started()
+            or any(task.get("state") == "done" for task in (testing or analysis))), condition
+
+
+def _prelock_claims(claims: list[dict[str, object]], lock: dict[str, object]) -> dict[str, dict[str, object]]:
+    """Grandfather unchanged registrations by ancestry, never by commit dates."""
+    lock_path = PREREG_PHASE_FILES.get(str(lock.get("phase")))
+    if lock_path is None:
+        return {}
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+
+    history = git("log", "--full-history", "--reverse", "--topo-order", "--format=%H", "--", lock_path)
+    if history.returncode:
+        return {}
+    locked_revisions = []
+    for revision in history.stdout.splitlines():
+        snapshot = git("show", f"{revision}:./{lock_path}")
+        if snapshot.returncode == 0 and re.search(r"(?m)^status:\s*locked\s*$", snapshot.stdout):
+            locked_revisions.append(revision)
+    if locked_revisions:
+        # Independent copies of a lock cannot establish a shared registration boundary.
+        lock_revision = next((revision for revision in locked_revisions if all(
+            git("merge-base", "--is-ancestor", revision, other).returncode == 0
+            for other in locked_revisions)), None)
+        if lock_revision is None:
+            return {}
+        boundary = lock_revision
+    else:
+        # lock-prereg activates the working-tree file; its owner commits it later.
+        lock_revision = None
+        head = git("rev-parse", "HEAD")
+        if head.returncode:
+            return {}
+        boundary = head.stdout.strip()
+        snapshot = git("show", f"{boundary}:./contracts/claims.yaml")
+        try:
+            head_claims = json.loads(snapshot.stdout).get("claims", [])
+        except (ValueError, AttributeError):
+            return {}
+        claims = [claim for claim in claims if claim in head_claims]
+    history = git("log", "--reverse", "--topo-order", "--format=%H", "--", "contracts/claims.yaml")
+    policies: dict[str, dict[str, object]] = {}
+    for revision in history.stdout.splitlines():
+        if git("merge-base", "--is-ancestor", revision, boundary).returncode:
+            continue
+        snapshot = git("show", f"{revision}:./contracts/claims.yaml")
+        try:
+            old_claims = json.loads(snapshot.stdout).get("claims", [])
+        except (ValueError, AttributeError):
+            continue
+        for claim in claims:
+            identifier = str(claim.get("claim_id"))
+            if identifier not in policies and claim in old_claims:
+                policies[identifier] = {"policy": "registered_before_lock", "rules": "pre_analysis_lock",
+                                        "registration_evidence_commit": revision,
+                                        "first_lock_commit": lock_revision,
+                                        "registration_boundary_commit": boundary}
+    return policies
 
 
 @dataclass(frozen=True)
@@ -4532,6 +4673,7 @@ def _model_spec_is_ambiguous(path: Path = Path("contracts/model_spec.md")) -> bo
 
 def _modeling_prereg_result(claims: list[dict[str, object]]) -> GateResult:
     spec, spec_path, lock, failures = _active_experiment_spec()
+    deferred: list[dict[str, object]] = []
     active_hash = lock.get("body_sha256") if lock is not None else None
     applicable = [
         claim for claim in claims if claim.get("type") in {"computational", "counterfactual"}
@@ -4574,12 +4716,19 @@ def _modeling_prereg_result(claims: list[dict[str, object]]) -> GateResult:
         if isinstance(h, dict) and isinstance(h.get("hypothesis_id"), str)
     ]
     if proposition_ids and lock is not None and lock.get("active") is True:
-        outcomes_by_id, outcome_failures = _load_prereg_outcomes()
+        if Path("docs/prereg/outcomes.yaml").is_file() or any(_outcome_due(pid)[0] for pid in proposition_ids):
+            outcomes_by_id, outcome_failures = _load_prereg_outcomes()
+        else:
+            outcomes_by_id, outcome_failures = {}, []
         failures.extend(outcome_failures)
         for pid in sorted(set(proposition_ids)):
             outcome = outcomes_by_id.get(pid)
             if outcome is None:
-                failures.append(_science_failure("missing_proposition_outcome", subject=pid))
+                due, condition = _outcome_due(pid)
+                if due:
+                    failures.append(_science_failure("missing_proposition_outcome", subject=pid))
+                else:
+                    deferred.append(condition)
                 continue
             if outcome.get("outcome") not in TERMINAL_HYPOTHESIS_OUTCOMES:
                 failures.append(
@@ -4601,16 +4750,15 @@ def _modeling_prereg_result(claims: list[dict[str, object]]) -> GateResult:
             for failure in failures
             if failure.get("reason") not in {"invalid_lock_a_lock", "lock_a_lock_hash_mismatch"}
         ]
-    return GateResult(
-        ok=not failures,
-        details={
+    return _staged_result(
+        {
             "status": "no_modeling_claims_or_lock" if not applicable and lock is None else "ok",
             "active_lock_a_sha256": active_hash,
             "experiment_spec": spec_path.as_posix() if spec_path is not None else None,
             "experiment_spec_valid": spec is not None,
             "modeling_claim_count": len(applicable),
             "failures": failures,
-        },
+        }, deferred,
     )
 
 
@@ -4712,6 +4860,29 @@ def _active_statistical_config() -> tuple[
     if lock.get("active") is not True:
         return None, None, []
     body = str(lock.get("body", ""))
+    config, failures = _statistical_config_from_body(body)
+    return config, str(lock.get("body_sha256")), failures + _duplicate_hypothesis_failures(body)
+
+
+def validate_analysis_lock_body(body: str, *, repo: Path = Path(".")) -> list[dict[str, object]]:
+    """Validate phase 2b before activation; return the same failures as its gate.
+
+    The lock command must call this before writing the header or journaling an
+    activation/amendment. An empty list means all body-only checks pass.
+    Downstream outcomes, claims and artifacts are checked when their stages are due.
+    """
+    return _statistical_config_from_body(body, repo=repo)[1] + _duplicate_hypothesis_failures(body)
+
+
+def _duplicate_hypothesis_failures(body: str) -> list[dict[str, object]]:
+    identifiers = [match.group("id") for match in _PREREG_HYPOTHESIS_RE.finditer(body)]
+    return [_science_failure("duplicate_prereg_hypothesis", subject=identifier)
+            for identifier in sorted(set(identifiers)) if identifiers.count(identifier) > 1]
+
+
+def _statistical_config_from_body(
+    body: str, *, repo: Path = Path(".")
+) -> tuple[dict[str, object] | None, list[dict[str, object]]]:
     configs: list[dict[str, object]] = []
     failures: list[dict[str, object]] = []
     for match in _STATISTICAL_JSON_FENCE_RE.finditer(body):
@@ -4721,7 +4892,7 @@ def _active_statistical_config() -> tuple[
             failures.append(
                 _science_failure(
                     "invalid_statistical_reporting_json",
-                    subject=lock_path.as_posix(),
+                    subject=PREREG_PHASE_FILES["2b"],
                     actual=str(exc),
                 )
             )
@@ -4733,19 +4904,19 @@ def _active_statistical_config() -> tuple[
         failures.append(
             _science_failure(
                 "statistical_reporting_lock_object_required",
-                subject=lock_path.as_posix(),
+                subject=PREREG_PHASE_FILES["2b"],
                 expected="exactly one fenced JSON statistical_reporting object",
                 actual=len(configs),
             )
         )
-        return None, str(lock.get("body_sha256")), failures
+        return None, failures
     config = configs[0]
     allowed_vce = {"newey_west", "driscoll_kraay", "clustered", "two_way_clustered"}
-    if config.get("vce") not in allowed_vce:
+    if not isinstance(config.get("vce"), str) or config["vce"] not in allowed_vce:
         failures.append(
             _science_failure(
                 "invalid_prereg_vce",
-                subject=lock_path.as_posix(),
+                subject=PREREG_PHASE_FILES["2b"],
                 field="statistical_reporting.vce",
                 expected=sorted(allowed_vce),
                 actual=config.get("vce"),
@@ -4756,7 +4927,7 @@ def _active_statistical_config() -> tuple[
         failures.append(
             _science_failure(
                 "prereg_regime_break_config_required",
-                subject=lock_path.as_posix(),
+                subject=PREREG_PHASE_FILES["2b"],
                 field="statistical_reporting.regime_breaks",
             )
         )
@@ -4766,20 +4937,20 @@ def _active_statistical_config() -> tuple[
             failures.append(
                 _science_failure(
                     "invalid_prereg_regime_method",
-                    subject=lock_path.as_posix(),
+                    subject=PREREG_PHASE_FILES["2b"],
                     expected=expected_method,
                     actual=regime.get("method"),
                 )
             )
         try:
-            allowed_regime_series = set(_configured_regime_series())
+            allowed_regime_series = set(pack_value(load_pack_config(repo), "analysis.regime_series", list))
         except ValueError:
             allowed_regime_series = set()
-        if regime.get("series") not in allowed_regime_series:
+        if not isinstance(regime.get("series"), str) or regime["series"] not in allowed_regime_series:
             failures.append(
                 _science_failure(
                     "invalid_prereg_regime_series",
-                    subject=lock_path.as_posix(),
+                    subject=PREREG_PHASE_FILES["2b"],
                     actual=regime.get("series"),
                 )
             )
@@ -4789,7 +4960,7 @@ def _active_statistical_config() -> tuple[
                 failures.append(
                     _science_failure(
                         "invalid_prereg_regime_parameter",
-                        subject=lock_path.as_posix(),
+                        subject=PREREG_PHASE_FILES["2b"],
                         field=f"statistical_reporting.regime_breaks.{field}",
                         actual=value,
                     )
@@ -4799,7 +4970,7 @@ def _active_statistical_config() -> tuple[
         failures.append(
             _science_failure(
                 "invalid_prereg_spec_curve",
-                subject=lock_path.as_posix(),
+                subject=PREREG_PHASE_FILES["2b"],
                 field="statistical_reporting.specification_curve",
             )
         )
@@ -4813,20 +4984,20 @@ def _active_statistical_config() -> tuple[
             failures.append(
                 _science_failure(
                     "prereg_keying_multiverse_incomplete",
-                    subject=lock_path.as_posix(),
+                    subject=PREREG_PHASE_FILES["2b"],
                     expected="at least two keying variants",
                     actual=keying,
                 )
             )
         if (
-            config.get("vce") in {"clustered", "two_way_clustered"}
+            isinstance(config.get("vce"), str) and config["vce"] in {"clustered", "two_way_clustered"}
             and isinstance(keying, list)
             and "date_aggregate" in keying
         ):
             failures.append(
                 _science_failure(
                     "vce_incompatible_with_aggregate_variant",
-                    subject=lock_path.as_posix(),
+                    subject=PREREG_PHASE_FILES["2b"],
                     field="statistical_reporting.specification_curve.construction_variants.keying",
                     expected="no date_aggregate variant with clustered VCE",
                     actual=keying,
@@ -4836,7 +5007,7 @@ def _active_statistical_config() -> tuple[
             failures.append(
                 _science_failure(
                     "prereg_missingness_multiverse_incomplete",
-                    subject=lock_path.as_posix(),
+                    subject=PREREG_PHASE_FILES["2b"],
                     expected="at least two missingness variants",
                     actual=missingness,
                 )
@@ -4845,7 +5016,7 @@ def _active_statistical_config() -> tuple[
             failures.append(
                 _science_failure(
                     "prereg_analysis_variants_missing",
-                    subject=lock_path.as_posix(),
+                    subject=PREREG_PHASE_FILES["2b"],
                     actual=variants,
                 )
             )
@@ -4853,11 +5024,11 @@ def _active_statistical_config() -> tuple[
             failures.append(
                 _science_failure(
                     "invalid_prereg_survival_threshold",
-                    subject=lock_path.as_posix(),
+                    subject=PREREG_PHASE_FILES["2b"],
                     actual=threshold,
                 )
             )
-    return config, str(lock.get("body_sha256")), failures
+    return config, failures
 
 
 def _table_rows(path: Path) -> tuple[list[dict[str, object]], str | None]:
@@ -5226,11 +5397,34 @@ def gate_statistical_reporting() -> GateResult:
             },
         )
 
-    if not regime_path.is_file():
+    claims, claim_failures = _load_claim_ledger()
+    failures.extend(claim_failures)
+    lock, _ = load_prereg_lock(Path(PREREG_PHASE_FILES["2b"]), expected_phase="2b")
+    registration_policies = _prelock_claims(claims, lock or {})
+    current_claims = [claim for claim in claims if str(claim.get("claim_id")) not in registration_policies]
+    hypothesis_ids = {str(item.get("hypothesis_id")) for item in (lock or {}).get("hypotheses", [])}
+    analysis_tasks = [
+        task for task in _program_tasks(Path(".")) if task.get("task_kind") == "analysis"
+        and not task.get("stage_exempt")
+    ]
+    hypothesis_stages = [_outcome_due(identifier) for identifier in sorted(hypothesis_ids)]
+    completed_analysis = not hypothesis_ids and any(task.get("state") == "done" for task in analysis_tasks)
+    reporting_due = _reporting_started() or any(due for due, _ in hypothesis_stages) or completed_analysis or any(
+        claim.get("type") in {"descriptive", "associational", "causal"} for claim in current_claims
+    )
+    completion_conditions = [condition for _, condition in hypothesis_stages] or [
+        {"condition": "analysis_task_terminal", "task_ids": sorted(str(task.get("task_id")) for task in analysis_tasks),
+         "states": ["done"]}]
+    deferred = [] if reporting_due else [{"subject": "locked_regime_analysis", "any_of": completion_conditions + [
+        {"condition": "stage_evidence_unavailable"},
+        {"condition": "post_lock_estimate_registered"},
+        {"condition": "program_reporting_stage"}, {"condition": "release"},
+    ]}]
+    if reporting_due and not regime_path.is_file():
         failures.append(
             _science_failure("regime_break_manifest_required", subject=regime_path.as_posix())
         )
-    else:
+    elif reporting_due:
         regime_payload, regime_error = _load_json_file(regime_path)
         if regime_error is None and regime_payload is not None:
             locked_regime = config.get("regime_breaks")
@@ -5254,11 +5448,9 @@ def gate_statistical_reporting() -> GateResult:
                                 actual=regime_payload.get(field),
                             )
                         )
-    claims, claim_failures = _load_claim_ledger()
-    failures.extend(claim_failures)
     table_artifacts_by_claim: dict[str, list[Path]] = {}
     registered: dict[str, dict[str, object]] = {}
-    for claim in claims:
+    for claim in current_claims:
         claim_id = str(claim.get("claim_id"))
         artifacts = [
             Path(str(entry["path"]))
@@ -5308,6 +5500,8 @@ def gate_statistical_reporting() -> GateResult:
                     )
                 continue
             if claim_id not in registered:
+                if claim_id in registration_policies:
+                    continue
                 failures.append(
                     _science_failure("table_claim_id_not_registered", subject=f"{path.as_posix()}:{index + 1}", actual=claim_id)
                 )
@@ -5488,17 +5682,17 @@ def gate_statistical_reporting() -> GateResult:
                         )
                     )
 
-    return GateResult(
-        ok=not failures,
-        details={
+    return _staged_result(
+        {
             "status": "ok" if not failures else "failed",
             "active_lock_sha256": lock_sha,
             "declared_vce": config.get("vce"),
             "registered_estimate_count": len(registered),
+            "claim_registration_policies": registration_policies,
             "table_count": len(table_paths),
             "regime_manifest_checked": regime_path.is_file(),
             "failures": failures,
-        },
+        }, deferred,
     )
 
 
@@ -5510,7 +5704,8 @@ def gate_prereg_conformance(*, form: str | None = None) -> GateResult:
     if selected == "modeling":
         result = _modeling_prereg_result(claims)
         combined = failures + list(result.details.get("failures", []))
-        return GateResult(ok=not combined, details={**result.details, "failures": combined})
+        return _staged_result({**result.details, "failures": combined},
+                              list(result.details.get("deferred_checks", [])))
     lock_path = Path(PREREG_PHASE_FILES["2b"])
     lock, lock_error = load_prereg_lock(lock_path, expected_phase="2b")
     if lock_error is not None or lock is None:
@@ -5610,17 +5805,26 @@ def gate_prereg_conformance(*, form: str | None = None) -> GateResult:
         failures.append(_science_failure("duplicate_prereg_hypothesis", subject=hypothesis_id))
 
     outcomes_by_id: dict[str, dict[str, object]] = {}
+    deferred: list[dict[str, object]] = []
+    allowed_outcome_ids = set(hypothesis_ids)
+    if selected == "union":
+        modeling_lock, _ = _active_prereg_lock("lock_a")
+        allowed_outcome_ids.update(
+            item["hypothesis_id"] for item in (modeling_lock or {}).get("hypotheses", [])
+            if isinstance(item, dict) and isinstance(item.get("hypothesis_id"), str)
+        )
     if hypothesis_ids:
         outcomes_path = Path("docs/prereg/outcomes.yaml")
         outcomes_payload, outcomes_error = _load_json_file(outcomes_path)
         if outcomes_error is not None or outcomes_payload is None:
-            failures.append(
-                _science_failure(
-                    "invalid_prereg_outcomes",
-                    subject=outcomes_path.as_posix(),
-                    actual=outcomes_error,
+            if outcomes_path.exists() or any(_outcome_due(hid)[0] for hid in hypothesis_ids):
+                failures.append(
+                    _science_failure(
+                        "invalid_prereg_outcomes",
+                        subject=outcomes_path.as_posix(),
+                        actual=outcomes_error,
+                    )
                 )
-            )
         else:
             raw_outcomes = outcomes_payload.get("outcomes")
             if not isinstance(raw_outcomes, list):
@@ -5656,7 +5860,7 @@ def gate_prereg_conformance(*, form: str | None = None) -> GateResult:
                             _science_failure("duplicate_hypothesis_outcome", subject=hypothesis_id)
                         )
                     outcomes_by_id[hypothesis_id] = outcome
-                    if hypothesis_id not in set(hypothesis_ids):
+                    if hypothesis_id not in allowed_outcome_ids:
                         failures.append(
                             _science_failure("outcome_not_in_prereg", subject=hypothesis_id)
                         )
@@ -5689,9 +5893,11 @@ def gate_prereg_conformance(*, form: str | None = None) -> GateResult:
                         failures.append(anchor_failure)
         for hypothesis_id in sorted(set(hypothesis_ids)):
             if hypothesis_id not in outcomes_by_id:
-                failures.append(
-                    _science_failure("missing_hypothesis_outcome", subject=hypothesis_id)
-                )
+                due, condition = _outcome_due(hypothesis_id)
+                if due:
+                    failures.append(_science_failure("missing_hypothesis_outcome", subject=hypothesis_id))
+                else:
+                    deferred.append(condition)
 
     status = "ok"
     if not claims and not hypothesis_ids and not failures:
@@ -5699,15 +5905,15 @@ def gate_prereg_conformance(*, form: str | None = None) -> GateResult:
     if selected == "union":
         modeling_result = _modeling_prereg_result(claims)
         failures.extend(modeling_result.details.get("failures", []))
-    return GateResult(
-        ok=not failures,
-        details={
+        deferred.extend(modeling_result.details.get("deferred_checks", []))
+    return _staged_result(
+        {
             "status": status,
             "active_lock_sha256": active_hash,
             "confirmatory_claim_count": confirmatory_count,
             "hypothesis_count": len(set(hypothesis_ids)),
             "failures": failures,
-        },
+        }, deferred,
     )
 
 
@@ -9956,31 +10162,20 @@ def check_program_conformance(
     strict: bool | None = None,
     release_perimeter: bool = False,
 ) -> GateResult:
-    """Validate instantiated program-node metadata against the mode template.
-
-    The reference repository predates program-node metadata. It therefore stays
-    staged until phase 2b is actively locked or a Planner instantiates any task
-    with `program_id`/`program_node`. Fixture callers use ``strict=True`` to
-    exercise the fail-closed conformance path without manufacturing a lock.
-    """
+    """Validate declared nodes now, and require the complete mode floor at reporting."""
     repo = repo.resolve()
     mode = _parse_project_mode(repo / "contracts" / "project.yaml") or "empirical"
-    tagged_paths: list[Path] = []
-    for folder_name in ("backlog", "active", "done"):
-        folder = repo / ".orchestrator" / folder_name
-        for path in sorted(folder.glob("*.md")) if folder.is_dir() else []:
-            if path.name == "README.md":
-                continue
-            frontmatter = _parse_task_frontmatter(_read_text(path))
-            if isinstance(frontmatter, dict) and (
-                frontmatter.get("program_id") is not None
-                or frontmatter.get("program_node") is not None
-            ):
-                tagged_paths.append(path)
-    lock, lock_error = load_prereg_lock(
-        repo / PREREG_PHASE_FILES["2b"], expected_phase="2b"
-    )
-    lock_active = lock_error is None and lock is not None and lock.get("active") is True
+    task_records = _program_tasks(repo)
+    tagged_paths = [task["path"] for task in task_records
+                    if task.get("program_id") is not None or task.get("program_node") is not None]
+    full_due = strict is True or release_perimeter or _reporting_started(repo)
+    if not tagged_paths and not full_due:
+        return _staged_result(
+            {"status": "inactive_program_not_instantiated", "skipped": True, "mode": mode,
+             "template": f"contracts/program_templates/{mode}.yaml", "failures": []},
+            [{"subject": "required_program_template", "any_of": [
+                {"condition": "program_reporting_stage"}, {"condition": "release"}]}],
+        )
     if release_perimeter and not tagged_paths:
         return GateResult(
             ok=False,
@@ -9998,45 +10193,9 @@ def check_program_conformance(
                 ],
             },
         )
-    active = strict if strict is not None else bool(release_perimeter or lock_active or tagged_paths)
-    if not active:
-        return GateResult(
-            ok=True,
-            details={
-                "status": "inactive_program_not_instantiated",
-                "skipped": True,
-                "mode": mode,
-                "template": f"contracts/program_templates/{mode}.yaml",
-                "failures": [],
-            },
-        )
     template, failures = _load_program_template(repo, mode)
     if template is None:
         return GateResult(ok=False, details={"status": "invalid_template", "mode": mode, "failures": failures})
-
-    task_records: list[dict[str, object]] = []
-    for folder_name in ("backlog", "active", "done"):
-        folder = repo / ".orchestrator" / folder_name
-        for path in sorted(folder.glob("*.md")) if folder.is_dir() else []:
-            if path.name == "README.md":
-                continue
-            frontmatter = _parse_task_frontmatter(_read_text(path))
-            if not isinstance(frontmatter, dict):
-                continue
-            state = _parse_status_value(_read_text(path), "State") or folder_name
-            task_records.append(
-                {
-                    "path": path.relative_to(repo).as_posix(),
-                    "task_id": frontmatter.get("task_id"),
-                    "task_kind": frontmatter.get("task_kind"),
-                    "role": frontmatter.get("role"),
-                    "workstream": frontmatter.get("workstream"),
-                    "dependencies": _coerce_str_list(frontmatter.get("dependencies")),
-                    "program_id": frontmatter.get("program_id"),
-                    "program_node": frontmatter.get("program_node"),
-                    "state": state,
-                }
-            )
 
     tagged = [task for task in task_records if task.get("program_id") is not None or task.get("program_node") is not None]
     programs = template.get("programs")
@@ -10063,14 +10222,7 @@ def check_program_conformance(
         key = (program_id, node_id)
         node = expected.get(key)
         if node is None:
-            failures.append(
-                _science_failure(
-                    "mode_foreign_program_node",
-                    subject=subject,
-                    expected=mode,
-                    actual=f"{program_id}:{node_id}:{task.get('task_kind')}",
-                )
-            )
+            represented.setdefault(key, []).append(task)
             continue
         if task.get("task_kind") != node.get("task_kind"):
             failures.append(
@@ -10101,8 +10253,13 @@ def check_program_conformance(
             )
         represented.setdefault(key, []).append(task)
 
+    deferred: list[dict[str, object]] = []
     for key, node in expected.items():
         if node.get("required") is True and key not in represented:
+            if not full_due:
+                deferred.append({"subject": f"{key[0]}:{key[1]}", "any_of": [
+                    {"condition": "program_reporting_stage"}, {"condition": "release"}]})
+                continue
             failures.append(
                 _science_failure(
                     "required_program_node_missing",
@@ -10112,7 +10269,7 @@ def check_program_conformance(
             )
 
     for key, downstream_tasks in represented.items():
-        node = expected[key]
+        node = expected.get(key, {})
         for upstream_node in node.get("depends_on", []):
             upstream_key = (key[0], str(upstream_node))
             upstream_tasks = represented.get(upstream_key, [])
@@ -10120,6 +10277,11 @@ def check_program_conformance(
                 str(task["task_id"])
                 for task in upstream_tasks if isinstance(task.get("task_id"), str)
             }
+            if not upstream_tasks and not full_due:
+                deferred.append({"subject": f"{key[0]}:{key[1]}->{upstream_node}", "any_of": [
+                    {"condition": "program_node_declared", "program_id": key[0], "program_node": upstream_node},
+                    {"condition": "program_reporting_stage"}, {"condition": "release"}]})
+                continue
             for task in downstream_tasks:
                 declared = set(task.get("dependencies", []))
                 if not upstream_ids or not upstream_ids.issubset(declared):
@@ -10146,9 +10308,8 @@ def check_program_conformance(
                         )
                     )
 
-    return GateResult(
-        ok=not failures,
-        details={
+    return _staged_result(
+        {
             "status": "active",
             "release_perimeter": release_perimeter,
             "mode": mode,
@@ -10157,12 +10318,30 @@ def check_program_conformance(
             "tagged_task_count": len(tagged),
             "represented_node_count": len(represented),
             "failures": failures,
-        },
+        }, deferred,
     )
 
 
 def gate_program_conformance(*, release_perimeter: bool = False) -> GateResult:
-    return check_program_conformance(Path("."), release_perimeter=release_perimeter)
+    result = check_program_conformance(Path("."), release_perimeter=release_perimeter)
+    if release_perimeter:
+        # The release assembler already calls this perimeter gate. Keep its
+        # existing entry point closed to outstanding staged obligations.
+        readiness = gate_release_readiness(_collect_gate_results())
+        failures = list(result.details.get("failures", [])) + list(readiness.details["failures"])
+        return GateResult(ok=not failures, details={**result.details, "failures": failures})
+    return result
+
+
+def gate_release_readiness(results: dict[str, GateResult]) -> GateResult:
+    failures = []
+    for name, result in results.items():
+        if not result.ok:
+            failures.append(_science_failure("release_gate_failed", subject=name,
+                                             actual=result.details.get("failures", [])))
+        if result.stage_status == "not_yet_due":
+            failures.append(_science_failure("release_gate_not_yet_due", subject=name, actual=result.due_when))
+    return GateResult(ok=not failures, details={"failures": failures})
 
 
 def _paper_reference_paths(repo: Path) -> set[str]:
@@ -11032,9 +11211,18 @@ def check_venue_compliance(
                 failures.append(_m4c_failure("venue_compliance_venue_evidence_unresolved"))
 
     disclosure_path = repo / "reports/paper/disclosure.md"
-    expected_disclosure = generate_disclosure.generate_disclosure(repo)
-    if not disclosure_path.is_file() or disclosure_path.read_text(encoding="utf-8") != expected_disclosure:
-        failures.append(_m4c_failure("venue_compliance_disclosure_not_regenerable", subject="reports/paper/disclosure.md"))
+    try:
+        expected_disclosure = generate_disclosure.generate_disclosure(repo)
+    except (OSError, ValueError) as exc:
+        failures.append(_m4c_failure("journal_malformed", subject="reports/status/events/events.jsonl", actual=str(exc)))
+        expected_disclosure = None
+    if expected_disclosure is not None and (
+        not disclosure_path.is_file() or disclosure_path.read_text(encoding="utf-8") != expected_disclosure
+    ):
+        failures.append(_m4c_failure(
+            "venue_compliance_disclosure_not_regenerable", subject="reports/paper/disclosure.md",
+            expected=f"regenerate: python3.11 scripts/generate_disclosure.py --repo-root {shlex.quote(str(repo))}",
+        ))
 
     canonical = sections.get("canonical_section_ids")
     canonical_ids = {str(item) for item in canonical} if isinstance(canonical, list) else set()
@@ -11501,6 +11689,7 @@ def main(argv: list[str] | None = None) -> int:
     # --task-kind via a unique prefix like --task-k (verification-pass bypass).
     parser = argparse.ArgumentParser(prog="quality_gates.py", allow_abbrev=False)
     parser.add_argument("--json", action="store_true", help="Print machine-readable output")
+    parser.add_argument("--release", action="store_true", help="Require all staged obligations to be satisfied")
     parser.add_argument(
         "--repo",
         type=Path,
@@ -11513,27 +11702,42 @@ def main(argv: list[str] | None = None) -> int:
         help="Apply hybrid composition at one task-kind boundary; omitted means writing/release union",
     )
     args = parser.parse_args(argv)
+    if args.release and args.task_kind:
+        parser.error("--release requires the complete mode union; omit --task-kind")
 
     previous_cwd = Path.cwd()
     try:
         os.chdir(args.repo.resolve())
         results = _collect_gate_results(task_kind=args.task_kind)
+        if args.release:
+            results["release_readiness"] = gate_release_readiness(results)
     finally:
         os.chdir(previous_cwd)
     overall_ok = all(result.ok for result in results.values())
+    summary = {
+        "ok": sum(result.ok and result.stage_status == "due" for result in results.values()),
+        "not_yet_due": sum(result.ok and result.stage_status == "not_yet_due" for result in results.values()),
+        "failed": sum(not result.ok for result in results.values()),
+    }
 
     if args.json:
         payload = {
             "ok": overall_ok,
+            "summary": summary,
             "results": {
-                name: {"ok": result.ok, "details": result.details}
+                name: {"ok": result.ok, "stage_status": result.stage_status,
+                       "due_when": result.due_when, "details": result.details}
                 for name, result in results.items()
             },
         }
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
         for name, result in results.items():
-            print(f"[{name}] ok={result.ok} details={result.details}")
+            print(f"[{name}] ok={result.ok} stage_status={result.stage_status} details={result.details}")
+        print(f"summary: ok={summary['ok']} not_yet_due={summary['not_yet_due']} failed={summary['failed']}")
+        for name, result in results.items():
+            if result.stage_status == "not_yet_due":
+                print(f"not_yet_due: {name} due_when={json.dumps(result.due_when, sort_keys=True)}")
 
     return 0 if overall_ok else 1
 

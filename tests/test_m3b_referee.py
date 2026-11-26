@@ -1138,11 +1138,16 @@ class M3bRefereeTests(unittest.TestCase):
             )
             import test_release_assembly
 
-            manifest = test_release_assembly.release_assembly.assemble_release_manifest(
-                fixture.root,
-                __import__("datetime").date(2026, 7, 10),
-                allow_gate_failures=True,
-            )
+            # This fixture isolates waiver provenance, with placeholder science
+            # evidence. Keep the real referee perimeter while supplying the
+            # unrelated full-suite admission precondition.
+            release_gates = test_release_assembly.release_assembly._load_quality_gates_module()
+            with mock.patch.object(release_gates, "_collect_gate_results", return_value={"fixture": release_gates.GateResult(True, {})}):
+                manifest = test_release_assembly.release_assembly.assemble_release_manifest(
+                    fixture.root,
+                    __import__("datetime").date(2026, 7, 10),
+                    allow_gate_failures=True,
+                )
             self.assertEqual(
                 manifest["referee_evidence"]["evidence"][0]["owner_waiver"]["waiver_sha256"],
                 waiver_sha,

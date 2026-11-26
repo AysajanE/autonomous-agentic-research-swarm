@@ -13,12 +13,13 @@ from collections import Counter
 import hashlib
 import json
 from pathlib import Path
+import shlex
 from typing import Any, Iterable
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT = Path("reports/paper/disclosure.md")
-SCHEMA_VERSION = "research_swarm.generated_disclosure.v1"
+SCHEMA_VERSION = "research_swarm.generated_disclosure.v2"
 
 
 def _load_json(path: Path) -> dict[str, Any] | None:
@@ -29,11 +30,16 @@ def _load_json(path: Path) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def _source_record(repo: Path, path: Path) -> dict[str, object]:
-    return {
-        "path": path.relative_to(repo).as_posix(),
-        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-    }
+def _canonical(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _source_record(repo: Path, path: Path, facts: object = None) -> dict[str, object]:
+    if facts is None:
+        digest = {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    else:
+        digest = {"records_sha256": hashlib.sha256(_canonical(facts).encode("utf-8")).hexdigest()}
+    return {"path": path.relative_to(repo).as_posix(), **digest}
 
 
 def _iter_json_objects(paths: Iterable[Path]) -> Iterable[tuple[Path, dict[str, Any]]]:
@@ -51,12 +57,14 @@ def collect_disclosure_evidence(repo: Path) -> dict[str, object]:
     review_counts: Counter[tuple[str, str]] = Counter()
     human_edit_counts: Counter[str] = Counter()
     event_counts: Counter[str] = Counter()
+    journal_facts: list[dict[str, object]] = []
 
     run_glob = (repo / "reports/status/swarm_runs").glob("*.json")
     for path, payload in _iter_json_objects(run_glob):
-        sources.append(_source_record(repo, path))
         task = payload.get("task") if isinstance(payload.get("task"), dict) else {}
         executor = payload.get("executor") if isinstance(payload.get("executor"), dict) else {}
+        gates = payload.get("gates")
+        sources.append(_source_record(repo, path))
         model_counts[
             (
                 str(task.get("role") or "unlogged"),
@@ -65,7 +73,6 @@ def collect_disclosure_evidence(repo: Path) -> dict[str, object]:
                 str(executor.get("model_version") or executor.get("cli_version") or "unlogged"),
             )
         ] += 1
-        gates = payload.get("gates")
         if isinstance(gates, list):
             for gate in gates:
                 if not isinstance(gate, dict):
@@ -77,39 +84,50 @@ def collect_disclosure_evidence(repo: Path) -> dict[str, object]:
 
     review_glob = (repo / "reports/status/reviews").glob("*.json")
     for path, payload in _iter_json_objects(review_glob):
-        sources.append(_source_record(repo, path))
         reviewer = payload.get("reviewer") if isinstance(payload.get("reviewer"), dict) else {}
         decision = payload.get("decision") if isinstance(payload.get("decision"), dict) else {}
+        sources.append(_source_record(repo, path))
         review_counts[(str(reviewer.get("role") or "unlogged"), str(decision.get("outcome") or "unlogged"))] += 1
 
     annotation_glob = (repo / "reports/status/swarm_runs/annotations").glob("*.json")
     for path, payload in _iter_json_objects(annotation_glob):
-        sources.append(_source_record(repo, path))
         classification = payload.get("classification") or payload.get("provenance_class") or payload.get("type")
+        sources.append(_source_record(repo, path))
         if isinstance(classification, str):
             human_edit_counts[classification] += 1
 
     events_path = repo / "reports/status/events/events.jsonl"
     if events_path.is_file():
-        sources.append(_source_record(repo, events_path))
         for line in events_path.read_text(encoding="utf-8").splitlines():
             try:
                 event = json.loads(line)
-            except json.JSONDecodeError:
-                event_counts["invalid_event_record"] += 1
-                continue
+            except json.JSONDecodeError as exc:
+                raise ValueError("invalid compliance journal record") from exc
+            if not isinstance(event, dict):
+                raise ValueError("invalid compliance journal record: expected object")
             if isinstance(event, dict):
                 event_name = str(event.get("event") or event.get("type") or "untyped_event")
                 # Seeded-defect drills write to their OWN ledger, never here.  A
                 # drill event in the compliance journal is a regression, so FAIL
-                # CLOSED: the disclosure hash-binds this whole file as released
-                # provenance, and drill bytes must never be published as such.
+                # CLOSED: drill records cannot become released provenance.
                 if event_name.startswith("seeded_drill") or str(event.get("actor_session") or "") == "seeded-drill-kernel":
                     raise ValueError(
                         "seeded_drill event found in the compliance journal "
                         f"({events_path}); drills must write DRILL_JOURNAL_PATH only"
                     )
-                event_counts[event_name] += 1
+                if event_name in {
+                    "prereg_locked", "prereg_amendment", "containment_attested",
+                    "vendor_policy_acked", "binding_accepted", "binding_restored",
+                }:
+                    # Transport metadata and unrelated invocations are not facts
+                    # disclosed here. Preserve every substantive selected field.
+                    fact = {key: value for key, value in event.items()
+                            if key not in {"ts_utc", "actor_session", "schema_version"}}
+                    journal_facts.append(fact)
+                    event_counts[event_name] += 1
+        journal_facts.sort(key=_canonical)
+        if journal_facts:
+            sources.append(_source_record(repo, events_path, journal_facts))
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -140,7 +158,9 @@ def collect_disclosure_evidence(repo: Path) -> dict[str, object]:
             {"event": key, "event_count": count}
             for key, count in sorted(event_counts.items())
         ],
-        "event_journal_status": "present" if events_path.is_file() else "absent_not_fabricated",
+        "journal_facts": journal_facts,
+        "event_journal_status": "disclosed_facts_present" if journal_facts else "no_disclosed_facts",
+        "facts_sha256": hashlib.sha256(_canonical(sorted(sources, key=lambda item: str(item["path"]))).encode("utf-8")).hexdigest(),
         "sources": sorted(sources, key=lambda item: str(item["path"])),
     }
 
@@ -154,6 +174,7 @@ def render_disclosure(evidence: dict[str, object]) -> str:
         f"- Schema: `{evidence['schema_version']}`",
         f"- Generation policy: `{evidence['generation_policy']}`",
         f"- Event journal: `{evidence['event_journal_status']}`",
+        f"- Disclosed facts digest: `{evidence['facts_sha256']}`",
         "",
         "## Models and tools by execution role",
         "",
@@ -199,6 +220,13 @@ def render_disclosure(evidence: dict[str, object]) -> str:
     else:
         lines.append("- No separately classified human-edit annotation was present; none was inferred.")
 
+    lines.extend(["", "## Lock events, attestations and model bindings", ""])
+    facts = list(evidence.get("journal_facts", []))
+    for fact in facts:
+        lines.append(f"- `{_canonical(fact)}`")
+    if not facts:
+        lines.append("- No such facts were recorded; none were inferred.")
+
     lines.extend(
         [
             "",
@@ -212,7 +240,9 @@ def render_disclosure(evidence: dict[str, object]) -> str:
     )
     for source in evidence.get("sources", []):
         assert isinstance(source, dict)
-        lines.append(f"- `{source['path']}` — sha256 `{source['sha256']}`")
+        label = "file sha256" if "sha256" in source else "disclosed records sha256"
+        digest = source.get("sha256", source.get("records_sha256"))
+        lines.append(f"- `{source['path']}` — {label} `{digest}`")
     return "\n".join(lines) + "\n"
 
 
@@ -239,15 +269,17 @@ def main(argv: list[str] | None = None) -> int:
     repo = args.repo_root.resolve()
     expected = generate_disclosure(repo)
     output = args.output if args.output.is_absolute() else repo / args.output
+    display = output.relative_to(repo) if output.is_relative_to(repo) else output
     if args.check:
         if not output.is_file() or output.read_text(encoding="utf-8") != expected:
-            print(f"disclosure_not_regenerable:{output}")
+            print(f"disclosure_not_regenerable:{output}; regenerate: python3.11 scripts/generate_disclosure.py "
+                  f"--repo-root {shlex.quote(str(repo))} --output {shlex.quote(str(output))}")
             return 1
-        print(f"disclosure_regenerable:{output.relative_to(repo)}")
+        print(f"disclosure_regenerable:{display}")
         return 0
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(expected, encoding="utf-8")
-    print(f"generated_disclosure:{output.relative_to(repo)}")
+    print(f"generated_disclosure:{display}")
     return 0
 
 

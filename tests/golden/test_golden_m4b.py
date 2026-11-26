@@ -263,9 +263,8 @@ class GoldenM4bTests(unittest.TestCase):
             self.assertFalse(result.ok)
             self.assertIn("required_program_node_missing", _reasons(result))
 
-    def test_mode_foreign_program_node_fails_conformance(self) -> None:
-        # `theory:proof` exists only in the modeling template, so an empirical
-        # program fixture must reject it as foreign rather than count it by kind.
+    def test_additional_program_node_preserves_the_required_mode_floor(self) -> None:
+        # A planner may add nodes without removing the empirical template floor.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _program_fixture(root)
@@ -279,7 +278,9 @@ class GoldenM4bTests(unittest.TestCase):
             )
             result = quality_gates.check_program_conformance(root, strict=True)
             self.assertFalse(result.ok)
-            self.assertIn("mode_foreign_program_node", _reasons(result))
+            self.assertNotIn("mode_foreign_program_node", _reasons(result))
+            self.assertEqual(result.details["represented_node_count"], 1)
+            self.assertIn("required_program_node_missing", _reasons(result))
 
     def test_modeling_and_hybrid_templates_are_mode_selected_by_conformance(self) -> None:
         # Independently counted from the frozen shapes: modeling has 5 theory +
