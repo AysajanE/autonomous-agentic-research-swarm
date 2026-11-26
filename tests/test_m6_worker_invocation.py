@@ -873,6 +873,18 @@ class WorkerInvocationTests(unittest.TestCase):
             with chdir(root):
                 self.assertFalse(quality.gate_run_record_host_paths().ok)
 
+    def test_relative_identifiers_with_dash_letter_components_survive_the_writer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            self.fixture(root)
+            record = {"ownership": {"changed_paths": ["analysis/model-a/results.json", "data/plan-b/x.csv"]},
+                      "artifact_sha256": {"analysis/model-a/results.json": "0" * 64},
+                      "argv": ["gcc", "-L/srv/outside/lib", "-I/srv/outside/include"]}
+            redacted = swarm._redact_host_paths(record, root)
+            self.assertEqual(redacted["ownership"], record["ownership"])
+            self.assertEqual(redacted["artifact_sha256"], record["artifact_sha256"])
+            self.assertEqual(redacted["argv"], ["gcc", "-L<HOST_PATH>", "-I<HOST_PATH>"])
+
     def test_round3_path_forms_share_gate_and_writer_policy(self):
         harmless = ("a / b", "</div>", "> /dev/null", "/tmp")
         host_paths = ("/tmp/x", "/srv/evidence/network.json", "/Library/Frameworks/Python.framework/Versions/current/bin/python3.11")

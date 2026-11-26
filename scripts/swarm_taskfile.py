@@ -53,7 +53,8 @@ def run_record_host_paths(text: str) -> list[re.Match[str]]:
     URL paths (except file:), known placeholders, pinned executable roots and
     exact configuration/sandbox tokens are the only exemptions.
     """
-    boundary = r'(?:(?<![A-Za-z0-9_./~<\\])|(?<=\\n)|(?<=\\t)|(?<=\\")|(?<=-[A-Za-z]))'
+    # An option prefix counts only at a token start, so `plan-b/x.csv` stays a relative identifier.
+    boundary = r'(?:(?<![A-Za-z0-9_./~<\\])|(?<=\\n)|(?<=\\t)|(?<=\\")|(?<=(?<![\w./~-])-[A-Za-z]))'
     path_chars = r'''[^\s"'<>`\\,;)\]}]'''
     right = r'''(?=$|[\s"',;)\]}])'''
     allowed = {"/tmp", "/dev/null"} | {
