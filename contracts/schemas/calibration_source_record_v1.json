@@ -1,0 +1,205 @@
+{
+  "$id": "calibration_source_record_v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "accounting": {
+      "additionalProperties": false,
+      "properties": {
+        "dropped_nonwhitespace": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "manuscript_nonwhitespace": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "selected_nonwhitespace": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "selected_nonwhitespace",
+        "manuscript_nonwhitespace",
+        "dropped_nonwhitespace"
+      ],
+      "type": "object"
+    },
+    "definition_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "facts": {
+      "type": "object"
+    },
+    "item_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+      "type": "string"
+    },
+    "leak": {
+      "additionalProperties": false,
+      "properties": {
+        "document_sha256": {
+          "items": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "manuscript_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "marker_text_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "markers_checked": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "overlap_windows_checked": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "min_paragraph_chars": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "window_chars": {
+              "minimum": 80,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "window_chars",
+            "min_paragraph_chars"
+          ],
+          "type": "object"
+        },
+        "reference_sha256": {
+          "items": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "result": {
+          "const": "ok"
+        },
+        "short_paragraphs_checked": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "parameters",
+        "manuscript_sha256",
+        "marker_text_sha256",
+        "document_sha256",
+        "reference_sha256",
+        "overlap_windows_checked",
+        "short_paragraphs_checked",
+        "markers_checked",
+        "result"
+      ],
+      "type": "object"
+    },
+    "licence": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "licence_matched": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "parser": {
+      "additionalProperties": false,
+      "properties": {
+        "entity_guard": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "plan_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "public_before_assumed_cutoff": {
+      "type": "boolean"
+    },
+    "requests": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "sha256"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "response_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "training_cutoff_assumed": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "type": "string"
+    },
+    "version": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "definition_sha256",
+    "plan_sha256",
+    "item_id",
+    "version",
+    "requests",
+    "response_sha256",
+    "licence",
+    "licence_matched",
+    "parser",
+    "accounting",
+    "facts",
+    "leak",
+    "training_cutoff_assumed",
+    "public_before_assumed_cutoff"
+  ],
+  "type": "object"
+}

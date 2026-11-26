@@ -1,0 +1,111 @@
+{
+  "$id": "calibration_draw_v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "ineligible": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "item_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+            "type": "string"
+          },
+          "reasons": {
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "significance": {
+                "enum": [
+                  "assessment_terms_missing",
+                  "assessment_terms_empty"
+                ]
+              },
+              "strength": {
+                "enum": [
+                  "assessment_terms_missing",
+                  "assessment_terms_empty"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "item_id",
+          "reasons"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "listing_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "order": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "item_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+            "type": "string"
+          },
+          "key": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "empirical",
+              "modeling",
+              "hybrid"
+            ],
+            "type": "string"
+          },
+          "position": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stratum": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "key",
+          "position",
+          "stratum",
+          "mode"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "plan_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "probed_ids": {
+      "items": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+        "type": "string"
+      },
+      "type": "array",
+      "uniqueItems": true
+    },
+    "schema_version": {
+      "const": 1
+    }
+  },
+  "required": [
+    "schema_version",
+    "plan_sha256",
+    "listing_sha256",
+    "probed_ids",
+    "ineligible",
+    "order"
+  ],
+  "type": "object"
+}

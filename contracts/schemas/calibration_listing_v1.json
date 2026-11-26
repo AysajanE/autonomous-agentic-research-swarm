@@ -1,0 +1,147 @@
+{
+  "$id": "calibration_listing_v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "definition_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "plan_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "requests": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "rows": {
+      "items": {
+        "additionalProperties": {
+          "items": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "array"
+          ]
+        },
+        "properties": {
+          "ineligibility_reasons": {
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "significance": {
+                "enum": [
+                  "assessment_terms_missing",
+                  "assessment_terms_empty"
+                ]
+              },
+              "strength": {
+                "enum": [
+                  "assessment_terms_missing",
+                  "assessment_terms_empty"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "item_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+            "type": "string"
+          },
+          "published": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "response_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "significance_terms": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "status": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "strength_terms": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "subjects": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "version": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "version_date": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "version",
+          "published",
+          "version_date",
+          "status",
+          "subjects",
+          "strength_terms",
+          "significance_terms",
+          "response_sha256"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "total": {
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "plan_sha256",
+    "definition_sha256",
+    "total",
+    "rows",
+    "requests"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,162 @@
+{
+  "accounting": {
+    "dropped_nonwhitespace": 20,
+    "manuscript_nonwhitespace": 273,
+    "selected_nonwhitespace": 293
+  },
+  "definition_sha256": "9af5c1fdaa41f878b1d29c17ca9fcab636757e9957c0191df15e4581785228d7",
+  "facts": {
+    "accounting": {
+      "dropped_nonwhitespace": 20,
+      "manuscript_nonwhitespace": 273,
+      "selected_nonwhitespace": 293
+    },
+    "decision_date_source": "iso-8601-date",
+    "own_licences_checked": 0,
+    "root_responses_omitted": 1,
+    "selected_parts": {
+      "abstract": 1,
+      "app-group": 1,
+      "body": 1,
+      "ref-list": 1,
+      "sec": 2,
+      "title": 1
+    },
+    "sub_articles_by_role": {
+      "assessment": 1,
+      "review": 2
+    },
+    "typed_abstracts_omitted": 1,
+    "unknown_sub_articles": {
+      "author-response": 1
+    },
+    "unselected": {
+      "abstract": {
+        "characters": 0,
+        "elements": 1
+      },
+      "article-meta": {
+        "characters": 0,
+        "elements": 1
+      },
+      "back": {
+        "characters": 0,
+        "elements": 1
+      },
+      "contrib-group": {
+        "characters": 0,
+        "elements": 1
+      },
+      "date": {
+        "characters": 0,
+        "elements": 2
+      },
+      "day": {
+        "characters": 3,
+        "elements": 2
+      },
+      "event": {
+        "characters": 0,
+        "elements": 1
+      },
+      "event-desc": {
+        "characters": 24,
+        "elements": 1
+      },
+      "floats-group": {
+        "characters": 0,
+        "elements": 1
+      },
+      "front": {
+        "characters": 0,
+        "elements": 1
+      },
+      "history": {
+        "characters": 0,
+        "elements": 1
+      },
+      "journal-meta": {
+        "characters": 0,
+        "elements": 1
+      },
+      "license": {
+        "characters": 0,
+        "elements": 1
+      },
+      "month": {
+        "characters": 2,
+        "elements": 2
+      },
+      "p": {
+        "characters": 53,
+        "elements": 5
+      },
+      "permissions": {
+        "characters": 0,
+        "elements": 1
+      },
+      "pub-date": {
+        "characters": 0,
+        "elements": 1
+      },
+      "pub-history": {
+        "characters": 0,
+        "elements": 1
+      },
+      "sec": {
+        "characters": 0,
+        "elements": 1
+      },
+      "self-uri": {
+        "characters": 0,
+        "elements": 1
+      },
+      "title-group": {
+        "characters": 0,
+        "elements": 1
+      },
+      "year": {
+        "characters": 8,
+        "elements": 2
+      }
+    }
+  },
+  "item_id": "7",
+  "leak": {
+    "document_sha256": [
+      "208f84088f545bd4438435972b2077a10ee95d0cbd10c1c75dcafdeb1687907a",
+      "f24038ee5b55847ef347e168bdcdd493808cb7f9fbbbd75465b51b6c716eeff1",
+      "6fadb9cedc797d21cd21b7df66b371036c351842666385e741c58a5a3f2ed47c"
+    ],
+    "manuscript_sha256": "9d76edda913a6a2856e16d4706badd33334f0b4eecdadbaea03b288ccd50ebe2",
+    "marker_text_sha256": "464cc4879021ba30a687a07bc8b413643f8b5e7441ab3ff33813f1bccf552a81",
+    "markers_checked": 1,
+    "overlap_windows_checked": 0,
+    "parameters": {
+      "min_paragraph_chars": 30,
+      "window_chars": 80
+    },
+    "reference_sha256": [],
+    "result": "ok",
+    "short_paragraphs_checked": 3
+  },
+  "licence": "urn:synthetic:licence",
+  "licence_matched": "urn:synthetic:licence",
+  "parser": {
+    "entity_guard": "expat_2.7.4",
+    "name": "xml.etree.ElementTree",
+    "version": "3.11.14"
+  },
+  "plan_sha256": "050fdbd7fcdcc800ad9e15f37bf0b12510178c0665e86d3ccc0420b57173c149",
+  "public_before_assumed_cutoff": false,
+  "requests": [
+    {
+      "path": "sources/requests/2f7fb50c5e8a481da81871e2b167fa1a/requests.jsonl",
+      "sha256": "614a9b2cc914e432566d4e954c7049dae037dc67c3fc204287736baf6539e211"
+    }
+  ],
+  "response_sha256": "08a11d1fd9486492f6f8a5c771dc64ddba093e8939b2a81932b4c0a457eba4bf",
+  "schema_version": 1,
+  "training_cutoff_assumed": "2024-01-01",
+  "version": "1"
+}

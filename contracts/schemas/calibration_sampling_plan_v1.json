@@ -1,0 +1,354 @@
+{
+  "$id": "calibration_sampling_plan_v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "eligibility": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "op": {
+            "enum": [
+              "eq",
+              "in",
+              "not_in",
+              "gte",
+              "lte",
+              "any_in",
+              "none_in"
+            ],
+            "type": "string"
+          },
+          "value": {
+            "items": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            },
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "field",
+          "op",
+          "value"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "excluded_ids": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "item_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+            "type": "string"
+          },
+          "reason": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+      "type": "string"
+    },
+    "item_version": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "leak": {
+      "additionalProperties": false,
+      "properties": {
+        "min_paragraph_chars": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "window_chars": {
+          "minimum": 80,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "window_chars",
+        "min_paragraph_chars"
+      ],
+      "type": "object"
+    },
+    "licence_allow": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "limits": {
+      "additionalProperties": false,
+      "properties": {
+        "max_manuscript_chars": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "min_manuscript_chars": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "min_manuscript_chars",
+        "max_manuscript_chars"
+      ],
+      "type": "object"
+    },
+    "mode_rule": {
+      "items": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "any_of": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "field": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "mode": {
+                "enum": [
+                  "empirical",
+                  "modeling",
+                  "hybrid"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "field",
+              "any_of",
+              "mode"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "default": {
+                "enum": [
+                  "empirical",
+                  "modeling",
+                  "hybrid"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "default"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "outcome_kind": {
+      "enum": [
+        "graded",
+        "decision"
+      ],
+      "type": "string"
+    },
+    "providers": {
+      "additionalProperties": false,
+      "properties": {
+        "decision": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "manuscript": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "manuscript",
+        "decision"
+      ],
+      "type": "object"
+    },
+    "require_keys": {
+      "type": "boolean"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "seed": {
+      "type": "string"
+    },
+    "source_definition_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "strata": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+            "type": "string"
+          },
+          "size": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "where": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "field": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "op": {
+                  "enum": [
+                    "eq",
+                    "in",
+                    "not_in",
+                    "gte",
+                    "lte",
+                    "any_in",
+                    "none_in"
+                  ],
+                  "type": "string"
+                },
+                "value": {
+                  "items": {
+                    "type": [
+                      "string",
+                      "number",
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean",
+                    "array",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "field",
+                "op",
+                "value"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "where",
+          "size"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "timing": {
+      "enum": [
+        "retrospective",
+        "prospective"
+      ],
+      "type": "string"
+    },
+    "training_cutoff_assumed": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "type": "string"
+    },
+    "venue_profile_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+      "type": "string"
+    },
+    "window": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "type": "string"
+        },
+        "start": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "source_definition_sha256",
+    "eligibility",
+    "excluded_ids",
+    "seed",
+    "strata",
+    "item_version",
+    "mode_rule",
+    "providers",
+    "licence_allow",
+    "timing",
+    "outcome_kind",
+    "venue_profile_id",
+    "limits",
+    "leak",
+    "require_keys",
+    "training_cutoff_assumed"
+  ],
+  "type": "object"
+}
