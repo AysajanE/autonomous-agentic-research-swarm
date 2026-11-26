@@ -1,0 +1,88 @@
+{
+  "version": "0.1.0",
+  "sandboxed": true,
+  "judgement": "accepted",
+  "report": {
+    "resolve_dependencies": {
+      "judgement": "success",
+      "output": {
+        "proc": {
+          "stdout": "fixture output",
+          "stderr": ""
+        }
+      }
+    },
+    "build_challenge": {
+      "judgement": "skipped",
+      "output": {
+        "str": {
+          "string": ""
+        }
+      }
+    },
+    "build_solution": {
+      "judgement": "success",
+      "output": {
+        "proc": {
+          "stdout": "fixture output",
+          "stderr": ""
+        }
+      }
+    },
+    "export_challenge": {
+      "judgement": "skipped",
+      "output": {
+        "str": {
+          "string": ""
+        }
+      }
+    },
+    "export_solution": {
+      "judgement": "success",
+      "output": {
+        "proc": {
+          "stdout": "fixture output",
+          "stderr": ""
+        }
+      }
+    },
+    "compare_statements": {
+      "judgement": "success",
+      "output": {
+        "proc": {
+          "stdout": "fixture output",
+          "stderr": ""
+        }
+      }
+    },
+    "check_axioms": {
+      "judgement": "success",
+      "output": {
+        "proc": {
+          "stdout": "fixture output",
+          "stderr": ""
+        }
+      }
+    },
+    "kernel_reports": {
+      "Lean default": {
+        "judgement": "success",
+        "output": {
+          "proc": {
+            "stdout": "fixture output",
+            "stderr": ""
+          }
+        }
+      },
+      "Fixture external": {
+        "judgement": "success",
+        "output": {
+          "proc": {
+            "stdout": "fixture output",
+            "stderr": ""
+          }
+        }
+      }
+    }
+  }
+}

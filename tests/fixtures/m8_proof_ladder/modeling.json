@@ -1,0 +1,8 @@
+{
+  "mode": "modeling",
+  "claims": [
+    {"claim_id": "TH-HEAD", "type": "theoretical", "headline": true, "fixture_level": "P4"},
+    {"claim_id": "TH-SUPPORT", "type": "theoretical", "fixture_level": "P2"},
+    {"claim_id": "TH-SYMBOLIC", "type": "theoretical", "fixture_level": "P3"}
+  ]
+}

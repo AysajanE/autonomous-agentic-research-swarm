@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Offline comparator protocol fixture; scenarios live beside this executable."""
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+scenario = json.loads(Path(__file__).with_name("scenario.json").read_text())
+if sys.stdin.read() or os.environ.get("GIT_ALLOW_PROTOCOL") != "" or not os.environ.get("ELAN_TOOLCHAIN"):
+    sys.exit(91)
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("Lake fixture comparator")
+    sys.exit(0)
+if args == ["comparator", "--help"]:
+    print("unknown command" if scenario.get("no_comparator") else "lake comparator --json --paranoid" +
+          ("" if scenario.get("no_challenge_export") else " --challenge-from-export"))
+    sys.exit(1 if scenario.get("no_comparator") else 0)
+if args[:1] == ["build"]:
+    assert args == ["build", "Challenge"]
+    assert set(p.name for p in Path.cwd().iterdir()) <= {"lakefile.toml", "lean-toolchain", "lake-manifest.json", "Challenge.lean", "Helper.lean", ".lake", "Sub"}
+    Path(".lake/build").mkdir(parents=True, exist_ok=True)
+    Path(".lake/build/fixture.olean").write_text("temporary closure output")
+    for name in scenario.get("build_files", []):
+        target = Path(name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("temporary Lake output")
+    print("fixture surface build; cwd=" + str(Path.cwd()))
+    print(scenario.get("build_stdout", ""))
+    print(scenario.get("build_stderr", ""), file=sys.stderr)
+    sys.exit(scenario.get("build_exit", 0))
+if args == ["env"]:
+    print("LEAN_PATH=.lake/build/lib/lean")
+    print("PATH=" + os.environ["PATH"])
+    sys.exit(0)
+if args[:1] == ["comparator"]:
+    assert "--json" in args
+    assert not Path(".lake/build/fixture.olean").exists()
+    assert not Path("comparator.json").exists()
+    config = json.loads(Path(args[args.index("--config") + 1]).read_text())
+    assert config["permitted_axioms"] == ["propext", "Quot.sound", "Classical.choice"]
+    assert "definition_names" not in config
+    assert "--challenge-from-export" in args
+    export = Path(args[args.index("--challenge-from-export") + 1])
+    assert export.read_bytes() == b'{"fixture":"surface-only export"}\n'
+    if scenario.get("timeout"):
+        print("fixture timeout diagnostic", flush=True)
+        time.sleep(30)
+    if "raw" in scenario:
+        print(scenario["raw"])
+    else:
+        report = scenario["report"]
+        report["report"].setdefault("config", config)
+        print(json.dumps(report))
+    sys.exit(scenario.get("exit", 0))
+sys.exit(93)

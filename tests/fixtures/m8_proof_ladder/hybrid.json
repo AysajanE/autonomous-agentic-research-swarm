@@ -1,0 +1,7 @@
+{
+  "mode": "hybrid",
+  "claims": [
+    {"claim_id": "TH-COMPONENT", "type": "theoretical", "fixture_level": "P2"},
+    {"claim_id": "CF-RESULT", "type": "counterfactual", "headline": true, "supporting_claims": ["TH-COMPONENT"]}
+  ]
+}
