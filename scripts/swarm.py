@@ -37,14 +37,18 @@ import hashlib
 from functools import wraps
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
 import signal
 import shlex
+import shutil
 import subprocess
 import sys
 import time
+import threading
+import tempfile
 import uuid
 from typing import Any, Iterable
 
@@ -60,6 +64,7 @@ import literature
 from calibrate_referee import calibration_report_failures
 from generate_revision_tasks import generate_revision_tasks
 from swarm_taskfile import WorktreeCollisionError
+from swarm_taskfile import HOST_CONFIGURATION_ALLOWLIST, _redact_host_paths
 from swarm_taskfile import PREREG_LOCK_SCHEMA_VERSION
 from swarm_taskfile import PREREG_PHASE_FILES
 from swarm_taskfile import gate_command_violation
@@ -70,6 +75,7 @@ from swarm_taskfile import extract_section as _extract_section
 from swarm_taskfile import lint_task_files
 from swarm_taskfile import load_prereg_lock
 from swarm_taskfile import parse_wall_clock_seconds
+from swarm_taskfile import parse_token_count
 from swarm_taskfile import parse_status_value as _parse_status_value
 from swarm_taskfile import parse_task_frontmatter as _parse_task_frontmatter
 from swarm_taskfile import parse_task_id_from_branch as _parse_task_id_from_branch
@@ -85,7 +91,7 @@ EXECUTOR_SESSION_SCHEMA_VERSION = "research_swarm.executor_session.v1"
 EMPTY_MCP_CONFIG = '{"mcpServers":{}}'
 MOCK_PLANNER_SCHEMA_VERSION = "research_swarm.mock_planner.v1"
 MOCK_REFEREE_SCHEMA_VERSION = "research_swarm.mock_referee.v1"
-REFEREE_REPORT_SCHEMA_VERSION = "research_swarm.referee_report.v1"
+REFEREE_REPORT_SCHEMA_VERSION = "research_swarm.referee_report.v2"
 REFEREE_CALIBRATION_SCHEMA_VERSION = "research_swarm.referee_calibration.v1"
 PLAN_APPROVAL_PENDING_PATH = Path(".swarm/plan_approval_pending.json")
 PREREG_AMENDMENT_SCHEMA_VERSION = "research_swarm.prereg_amendment.v1"
@@ -93,6 +99,7 @@ PREREG_AMENDMENT_SCHEMA_VERSION = "research_swarm.prereg_amendment.v1"
 EXECUTOR_LOG_MAX_BYTES = 128 * 1024
 EXECUTOR_LOG_SEGMENT_BYTES = 64 * 1024
 EXECUTOR_SESSION_SEGMENT_BYTES = 16 * 1024
+DEFAULT_WORKER_TIMEOUT_SECONDS = 4 * 60 * 60
 
 DEFAULT_REVIEW_MIN_SEPARATION_SECONDS = 60
 DEFAULT_REPLAN_FAILURE_THRESHOLD = 2
@@ -236,6 +243,11 @@ class ExecutorOutcome:
     wall_clock_seconds: float
     usage: dict[str, object] | None
     transcript_path: str | None
+    model: str | None = None
+    reasoning_effort: str | None = None
+    stderr_tail: str = ""
+    raw_output: bytes | None = None
+    stderr: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -244,6 +256,8 @@ class PlannerOutcome:
     stdout: str
     proposals: list[dict[str, object]]
     binding: dict[str, object] | None = None
+    host_configuration: dict[str, object] | None = None
+    transcript: dict[str, object] | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -253,6 +267,8 @@ class RefereeOutcome:
     referee_family: str
     payload: dict[str, object]
     binding: dict[str, object] | None = None
+    host_configuration: dict[str, object] | None = None
+    transcript: dict[str, object] | None = None
 
 
 def _utc_now_iso() -> str:
@@ -296,7 +312,8 @@ def _record_swarm_event(
         event_repo_raw = os.environ.get("SWARM_EVENT_REPO_ROOT", "").strip()
         event_repo = Path(event_repo_raw).expanduser().resolve() if event_repo_raw else repo
         writer = swarm_events.escalate if escalation else swarm_events.append_event
-        return writer(event_repo, event, actor_session=_ACTOR_SESSION_ID)
+        return writer(event_repo, _redact_host_paths(_redact_host_paths(event, repo), event_repo),
+                      actor_session=_ACTOR_SESSION_ID)
     except Exception as exc:
         print(
             f"[warn] event journal failed event={event.get('event')} "
@@ -347,16 +364,19 @@ def _run(
     capture: bool = False,
     env: dict[str, str] | None = None,
     timeout_seconds: int | None = None,
+    merge_stderr: bool = True,
+    inherit_terminal: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     kwargs: dict[str, Any] = {
         "cwd": str(cwd) if cwd else None,
         "check": check,
         "text": True,
         "env": env,
+        "stdin": None if inherit_terminal else subprocess.DEVNULL,
     }
     if capture:
         kwargs["stdout"] = subprocess.PIPE
-        kwargs["stderr"] = subprocess.STDOUT
+        kwargs["stderr"] = subprocess.STDOUT if merge_stderr else subprocess.PIPE
     if timeout_seconds is None:
         return subprocess.run(cmd, timeout=None, **kwargs)
 
@@ -368,17 +388,12 @@ def _run(
             stdout, stderr = proc.communicate(timeout=timeout_seconds)
         except subprocess.TimeoutExpired as exc:
             try:
-                os.killpg(proc.pid, signal.SIGTERM)
+                # Kill before reaping the leader: otherwise a child that
+                # ignores SIGTERM can outlive a completed communicate().
+                os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            try:
-                stdout, stderr = proc.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                stdout, stderr = proc.communicate()
+            stdout, stderr = proc.communicate()
             exc.stdout = stdout
             exc.stderr = stderr
             raise
@@ -399,46 +414,247 @@ def _invoke_executor(
     command: list[str],
     cwd: Path,
     timeout_seconds: int | None,
+    merge_stderr: bool = True,
+    env: dict[str, str] | None = None,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    return _run(
-        command,
-        cwd=cwd,
-        capture=True,
-        check=False,
-        timeout_seconds=timeout_seconds,
-    )
+    """One process runner; kill the session on timeout or unsuccessful exit."""
+    # Files retain exact bytes and do not wait for descendants to close pipes.
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        with subprocess.Popen(command, cwd=str(cwd), env=env,
+                              stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+                              stdout=output, stderr=subprocess.STDOUT if merge_stderr else errors,
+                              start_new_session=True) as proc:
+            expired = False
+            try:
+                proc.communicate(input=input_text.encode("utf-8") if input_text is not None else None,
+                                 timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                expired = True
+            finally:
+                if expired or proc.returncode != 0:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                proc.wait()
+            output.seek(0)
+            errors.seek(0)
+            raw_stdout, raw_stderr = output.read(), errors.read()
+    if expired:
+        raise subprocess.TimeoutExpired(command, timeout_seconds, output=raw_stdout, stderr=raw_stderr)
+    cp = subprocess.CompletedProcess(command, proc.returncode,
+        raw_stdout.decode("utf-8", errors="replace"), raw_stderr.decode("utf-8", errors="replace"))
+    cp.raw_stdout, cp.raw_stderr = raw_stdout, raw_stderr
+    return cp
 
 
-def _parse_codex_usage(stdout: str) -> dict[str, object] | None:
-    """Best-effort parser for token splits printed by the Codex CLI.
-
-    A total-only ``tokens used`` line is deliberately not attributed to either
-    input or output: doing so would make cost estimation look more precise than
-    the executor output permits.
-    """
-    if not isinstance(stdout, str) or not stdout:
+def _parse_codex_usage(stderr: str) -> dict[str, object] | None:
+    """Only the tool's final stderr trailer measures usage; prose is untrusted."""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    if len(lines) < 2 or lines[-2] != "tokens used":
         return None
-
-    number = r"(\d[\d,_]*)"
-    input_matches = re.findall(
-        rf"\binput(?:\s+tokens?)?\s*[:=]\s*{number}",
-        stdout,
-        flags=re.IGNORECASE,
-    )
-    output_matches = re.findall(
-        rf"\boutput(?:\s+tokens?)?\s*[:=]\s*{number}",
-        stdout,
-        flags=re.IGNORECASE,
-    )
-    if not input_matches and not output_matches:
+    if not re.fullmatch(r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)", lines[-1]):
         return None
+    return {"source": "executor_reported", "total_tokens": int(lines[-1].replace(",", ""))}
 
-    usage: dict[str, object] = {"source": "parsed"}
-    if input_matches:
-        usage["input_tokens"] = int(input_matches[-1].replace(",", "").replace("_", ""))
-    if output_matches:
-        usage["output_tokens"] = int(output_matches[-1].replace(",", "").replace("_", ""))
-    return usage
+
+def _codex_banner(stderr: str) -> str:
+    lines = stderr.splitlines()
+    # Only these CLI preambles may precede the startup banner delimiter.
+    start = 0
+    while start < len(lines) and (
+        lines[start] == "Reading additional input from stdin..."
+        or lines[start].startswith("OpenAI Codex v")
+    ):
+        start += 1
+    if start == len(lines) or lines[start] != "--------":
+        return ""
+    try:
+        return "\n".join(lines[start + 1:lines.index("--------", start + 1)])
+    except ValueError:
+        return ""
+
+
+def _codex_outcome(cp, repo: Path, elapsed: float) -> ExecutorOutcome:
+    stderr, stdout = cp.stderr or "", cp.stdout or ""
+    banner = _codex_banner(stderr)
+    def field(label):
+        match = re.search(rf"(?m)^{label}:\s*([^\r\n]+)", banner)
+        return match.group(1).strip() if match else None
+    return ExecutorOutcome(cp.returncode, stderr + "\n" + stdout if stderr else stdout,
+        elapsed, _parse_codex_usage(stderr), None, model=field("model"),
+        reasoning_effort=field("reasoning effort"),
+        stderr_tail=str(_redact_host_paths(stderr, repo))[-2000:],
+        raw_output=((getattr(cp, "raw_stderr", stderr.encode()) + b"\n") if stderr else b"")
+                   + getattr(cp, "raw_stdout", stdout.encode()), stderr=stderr)
+
+
+def _host_configuration(backend: str, evidence: dict | None = None) -> dict:
+    def configured(name):
+        root_variable = "CODEX_HOME" if backend == "codex" else "CLAUDE_CONFIG_DIR"
+        if name.startswith(f"~/.{backend}/") and os.environ.get(root_variable):
+            relative = name.split(f"~/.{backend}/", 1)[1]
+            return f"${root_variable}/{relative}", Path(os.environ[root_variable]).expanduser() / relative
+        if name.startswith("~/"):
+            return name, Path.home().resolve() / name[2:]
+        return name, Path(name)
+    paths, files = [], []
+    for name in HOST_CONFIGURATION_ALLOWLIST.get(backend, ()):
+        try:
+            paths.append(configured(name))
+        except (OSError, ValueError, RuntimeError):
+            files.append({"path": name, "exists": False, "size_bytes": None,
+                          "sha256": None, "reason": "unreadable"})
+    allowed = {Path(os.path.abspath(path)) for _, path in paths}
+    for _, path in paths:
+        try:
+            # Resolve directory aliases, never grant an arbitrary file target.
+            allowed.add(path.parent.resolve() / path.name)
+        except (OSError, ValueError, RuntimeError):
+            pass
+    for name, path in paths:
+        item = {"path": name, "exists": False, "size_bytes": None, "sha256": None}
+        try:
+            item["exists"] = os.path.lexists(path)
+            resolved = path.resolve()
+            symlink = resolved != Path(os.path.abspath(path))
+            if item["exists"] and symlink and resolved not in allowed:
+                item.update(symlink=True, reason="symlink_target_not_allowlisted")
+            elif item["exists"]:
+                if not resolved.is_file():
+                    item["reason"] = "not_regular_file"
+                else:
+                    raw = resolved.read_bytes()
+                    item.update(size_bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+                    if symlink:
+                        item["symlink"] = True
+        except (OSError, ValueError, RuntimeError):
+            item["reason"] = "unreadable"
+        files.append(item)
+    return {"mode": "isolated_profile" if evidence else "user_level_loaded", "backend": backend, "files": files}
+
+
+def _confinement_evidence(raw_path: object, repo: Path) -> dict | None:
+    if not raw_path:
+        return None
+    path = Path(str(raw_path)).expanduser()
+    if not path.is_absolute():
+        path = repo / path
+    raw = path.read_bytes()
+    payload = json.loads(raw)
+    if not isinstance(payload, dict) or payload.get("enforced") is not True:
+        raise ValueError("confinement_evidence_not_enforced")
+    return {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest(), "enforced": True}
+
+
+def _network_record(stderr: str, allow_network: bool, evidence: dict | None = None) -> tuple[dict, bool]:
+    # Only the startup banner is authority, never prose/tool output later on.
+    startup = _codex_banner(stderr)
+    match = re.search(r"(?m)^sandbox:[^\r\n]*", startup)
+    reported = match.group(0) if match else None
+    enabled = None
+    if reported:
+        if "network access enabled" in reported or "danger-full-access" in reported:
+            enabled = True
+        elif "network access disabled" in reported or re.search(r"sandbox:\s*(?:workspace-write|read-only)(?:\s*\[.*\])?\s*$", reported):
+            enabled = False
+    mismatch = enabled is not None and enabled != allow_network
+    # Unknown preambles can only add a contradiction, never grant enforcement
+    # or populate reported fields from an unaccepted banner.
+    if not allow_network:
+        lines = stderr.splitlines()
+        try:
+            start = lines.index("--------")
+            block = "\n".join(lines[start + 1:lines.index("--------", start + 1)])
+        except ValueError:
+            block = ""
+        if block:
+            mismatch = mismatch or bool(re.search(
+                r"(?m)^sandbox:[^\r\n]*(?:network access enabled|danger-full-access)", block))
+    return {"declared_allow_network": allow_network, "reported": reported,
+            "enforcement": "os_confined" if evidence else (
+                "executor_sandbox_reported" if enabled is not None and not mismatch else "requested_only"),
+            "confinement_evidence": evidence}, mismatch
+
+
+def _transcript_record(repo: Path, run_id: str, output: object) -> dict:
+    raw = _executor_output_bytes(output)
+    path, digest = _write_executor_log(repo=repo, run_id=run_id, output=raw)
+    # The tail includes the final response in the executor's visible format.
+    visible = raw.decode("utf-8", errors="replace")
+    try:
+        envelope_text, separator, stderr = visible.partition("\n[stderr]\n")
+        envelope = _redact_host_paths(json.loads(envelope_text), repo)
+        if isinstance(envelope, dict):
+            visible = json.dumps(envelope, ensure_ascii=False) + separator + str(_redact_host_paths(stderr, repo))
+        if isinstance(envelope, dict) and isinstance(envelope.get("result"), str):
+            # Preserve the visible final response even when a large telemetry
+            # object follows it in the JSON envelope.
+            visible = envelope["result"][-12000:] + "\n[envelope tail]\n" + visible[-4000:]
+    except ValueError:
+        pass
+    excerpt = str(_redact_host_paths(visible, repo))
+    excerpt = excerpt.encode("utf-8")[-EXECUTOR_SESSION_SEGMENT_BYTES:].decode("utf-8", errors="ignore")
+    return {"store_path": path, "sha256": digest, "size_bytes": len(raw), "excerpt": excerpt}
+
+
+def _read_run_transcript(repo: Path, manifest: dict) -> tuple[str, str]:
+    record = manifest.get("transcript")
+    if isinstance(record, dict):
+        rel = record.get("store_path")
+        if not isinstance(rel, str) or not rel.startswith(".swarm/run_store/") or ".." in Path(rel).parts:
+            raise ValueError("transcript_store_path_invalid")
+        path = repo / rel
+        if path.is_file():
+            raw = path.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != record.get("sha256") or len(raw) != record.get("size_bytes"):
+                raise ValueError("transcript_binding_failed")
+            return raw.decode("utf-8", errors="replace"), "run_store"
+        return str(record.get("excerpt", "")), "excerpt_only"
+    commands = manifest.get("commands", {})
+    rel = commands.get("executor_log_path")
+    if isinstance(rel, str) and (repo / rel).is_file():
+        raw = (repo / rel).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != commands.get("executor_log_sha256"):
+            raise ValueError(f"executor_log_binding_failed:sha256_mismatch:{rel}")
+        return raw.decode("utf-8", errors="replace"), "legacy_log"
+    raise ValueError("executor_log_binding_missing")
+
+
+def _transcript_source(repo: Path, manifest: dict) -> str:
+    try:
+        return _read_run_transcript(repo, manifest)[1]
+    except ValueError:
+        # Integrity checks separately reject a missing or corrupt binding. A
+        # failed review must still be writable, including manual/backfill runs.
+        return "unavailable"
+
+
+def _record_role_call(role: str):
+    def decorate(function):
+        @wraps(function)
+        def invoke(*args, **kwargs):
+            repo = kwargs["repo"]
+            backend = kwargs.get("backend") or getattr(kwargs.get("args"), "planner_backend", "mock")
+            host = _host_configuration("claude" if backend == "mock" else backend)
+            outcome = function(*args, **kwargs)
+            binding = outcome.binding or {}
+            host = binding.get("host_configuration", host)
+            transcript = binding.get("transcript") or _transcript_record(repo, f"{role}_{uuid.uuid4().hex}", outcome.stdout)
+            usage = {key: binding[key] for key in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                     "cache_creation_input_tokens", "cost_usd") if binding.get(key) is not None}
+            usage["source"] = "executor_reported" if usage else "unavailable"
+            if isinstance(usage.get("cache_read_input_tokens"), int):
+                usage["cached_input_tokens"] = usage["cache_read_input_tokens"]
+            if all(isinstance(usage.get(key), int) for key in ("input_tokens", "output_tokens")):
+                usage["total_tokens"] = sum(usage.get(key, 0) for key in (
+                    "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+            _record_swarm_event(repo, _redact_host_paths({"event": f"{role}_call_record", "role": role,
+                                "backend": backend, "host_configuration": host, "transcript": transcript, "usage": usage}, repo))
+            return dataclasses.replace(outcome, host_configuration=host, transcript=transcript)
+        return invoke
+    return decorate
 
 
 def _mock_transcript_relpath(task_id: str) -> str:
@@ -469,9 +685,11 @@ def _mock_usage(raw_usage: object) -> dict[str, object] | None:
     if not isinstance(raw_usage, dict):
         raise ValueError("mock_usage_invalid")
     usage: dict[str, object] = {"source": "mock_transcript"}
-    for key in ("input_tokens", "output_tokens"):
+    for key in ("input_tokens", "cached_input_tokens", "output_tokens", "total_tokens", "cost_usd"):
+        if key not in raw_usage:
+            continue
         value = raw_usage.get(key)
-        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0 or not math.isfinite(value):
             raise ValueError(f"mock_usage_invalid:{key}")
         usage[key] = value
     return usage
@@ -591,6 +809,9 @@ def _execute_task(
     timeout_seconds: int | None,
 ) -> ExecutorOutcome:
     started = time.perf_counter()
+    model = effort = None
+    stderr_tail = ""
+    raw_output = None
     if backend == "mock":
         returncode, stdout, usage, transcript_path = _run_mock_transcript(repo=repo, task=task)
     elif backend == "codex":
@@ -607,10 +828,39 @@ def _execute_task(
                 workdir=repo,
             )
         )
-        cp = _invoke_executor(command=command, cwd=repo, timeout_seconds=timeout_seconds)
-        returncode = cp.returncode
+        cp = _invoke_executor(command=command, cwd=repo, timeout_seconds=timeout_seconds, merge_stderr=False)
+        return _codex_outcome(cp, repo, max(0.0, time.perf_counter() - started))
+    elif backend == "claude":
+        command = getattr(args, "_executor_command", None) or _claude_executor_argv(repo, task.role)
+        cp = _invoke_executor(command=[*command, prompt], cwd=repo, timeout_seconds=timeout_seconds, merge_stderr=False)
         stdout = cp.stdout or ""
-        usage = _parse_codex_usage(stdout)
+        raw_output = getattr(cp, "raw_stdout", stdout.encode())
+        returncode = cp.returncode
+        try:
+            envelope = json.loads(stdout)
+            response, metrics = swarm_events.parse_claude_envelope(stdout)
+        except ValueError as exc:
+            if str(exc) == "claude_resolved_model_missing" and isinstance(envelope.get("result"), str):
+                reported_usage = envelope.get("usage", {})
+                metrics = {**reported_usage, "cost_usd": envelope.get("total_cost_usd"),
+                           "primary_model": None, "is_error": envelope.get("is_error") is True}
+            else:
+                return ExecutorOutcome(returncode or 1, stdout, time.perf_counter() - started,
+                    {"source": "unavailable"}, None,
+                    stderr_tail=str(_redact_host_paths(cp.stderr or "", repo))[-2000:], raw_output=raw_output)
+        usage = {key: metrics[key] for key in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                 "cache_creation_input_tokens", "cost_usd") if metrics.get(key) is not None}
+        usage["source"] = "executor_reported" if usage else "unavailable"
+        if isinstance(usage.get("cache_read_input_tokens"), int):
+            usage["cached_input_tokens"] = usage["cache_read_input_tokens"]
+        counters = [usage.get(key) for key in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")]
+        if all(isinstance(value, int) and not isinstance(value, bool) for value in counters[:2]):
+            usage["total_tokens"] = sum(value for value in counters if isinstance(value, int))
+        model = metrics.get("primary_model")
+        effort = envelope.get("reasoning_effort")
+        if metrics.get("is_error"):
+            returncode = returncode or 1
+        stderr_tail = str(_redact_host_paths(cp.stderr or "", repo))[-2000:]
         transcript_path = None
     else:
         raise ValueError(f"unsupported_executor_backend:{backend}")
@@ -621,6 +871,10 @@ def _execute_task(
         wall_clock_seconds=max(0.0, time.perf_counter() - started),
         usage=usage,
         transcript_path=transcript_path,
+        model=model,
+        reasoning_effort=effort,
+        stderr_tail=stderr_tail,
+        raw_output=raw_output,
     )
 
 
@@ -631,6 +885,7 @@ def _planner_trigger_id(context: dict[str, object]) -> str:
     return value
 
 
+@_record_role_call("planner")
 def _invoke_planner(
     *,
     mode: str,
@@ -702,14 +957,14 @@ def _invoke_planner(
                                     for path in (load_framework_contract(repo).prompt_charters["planner"],
                                                  repo / "contracts/program_templates" / f"{research_mode}.yaml")},
             )
-        except subprocess.TimeoutExpired:
-            return PlannerOutcome(1, "planner_timeout", [])
+        except subprocess.TimeoutExpired as exc:
+            return PlannerOutcome(1, "planner_timeout", [], getattr(exc, "call_record", None))
         except (OSError, ValueError) as exc:
-            return PlannerOutcome(1, str(exc), [])
+            return PlannerOutcome(1, str(exc), [], getattr(exc, "call_record", None))
         proposals = _extract_planner_proposals(response)
         if proposals is None:
             return PlannerOutcome(1, "planner_output_unparseable", [], binding)
-        return PlannerOutcome(0, response[-4000:], proposals, binding)
+        return PlannerOutcome(0, response, proposals, binding)
 
     raise ValueError(f"unsupported_planner_backend:{backend}")
 
@@ -885,6 +1140,8 @@ def _referee_family(tool: object) -> str | None:
     if not isinstance(tool, str) or not tool.strip():
         return None
     normalized = tool.strip().lower()
+    if normalized in {"manual", "operator_backfill", "legacy_backfill"}:
+        return None
     if "claude" in normalized or "anthropic" in normalized:
         return "claude"
     if "codex" in normalized or "openai" in normalized:
@@ -894,6 +1151,13 @@ def _referee_family(tool: object) -> str | None:
     if normalized == "mock":
         return "mock"
     return normalized
+
+
+def _executor_authoring_family(executor: dict) -> str | None:
+    vendor = executor.get("author_vendor", executor.get("tool"))
+    if vendor is None and executor.get("tool") == "mock":
+        vendor = "mock"
+    return _referee_family(vendor)
 
 
 def _load_referee_rubric(repo: Path, task_kind: str, *, manuscript: bool = False) -> tuple[dict[str, object], Path]:
@@ -1417,6 +1681,7 @@ def _claude_referee_argv(repo: Path, referee_family: str = "claude") -> list[str
     ]
 
 
+@_record_role_call("referee")
 def _invoke_referee(
     *,
     context: dict[str, object],
@@ -1478,17 +1743,17 @@ def _invoke_referee(
                 rubric_sha256s={path.relative_to(repo).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                                 for path in sorted((repo / "contracts/rubrics").glob("*.yaml"))},
             )
-        except subprocess.TimeoutExpired:
-            return RefereeOutcome(1, "referee_timeout", family, {})
+        except subprocess.TimeoutExpired as exc:
+            return RefereeOutcome(1, "referee_timeout", family, {}, getattr(exc, "call_record", None))
         except (OSError, ValueError) as exc:
-            return RefereeOutcome(1, str(exc), family, {})
+            return RefereeOutcome(1, str(exc), family, {}, getattr(exc, "call_record", None))
         payload = _extract_referee_payload(response)
         if payload is None:
             return RefereeOutcome(1, "referee_output_unparseable", family, {}, binding)
         returned_family = payload.get("referee_family")
         if returned_family != family:
             return RefereeOutcome(1, f"referee_family_mismatch:{returned_family}!={family}", family, payload, binding)
-        return RefereeOutcome(0, response[-4000:], family, payload, binding)
+        return RefereeOutcome(0, response, family, payload, binding)
 
     raise ValueError(f"unsupported_referee_backend:{backend}")
 
@@ -1631,14 +1896,13 @@ def _executor_output_bytes(output: object) -> bytes:
 
 def _write_executor_log(*, repo: Path, run_id: str, output: object) -> tuple[str, str]:
     raw = _executor_output_bytes(output)
-    if len(raw) > EXECUTOR_LOG_MAX_BYTES:
-        truncated_bytes = len(raw) - (2 * EXECUTOR_LOG_SEGMENT_BYTES)
-        marker = f"\n...[truncated {truncated_bytes} bytes]...\n".encode("utf-8")
-        raw = raw[:EXECUTOR_LOG_SEGMENT_BYTES] + marker + raw[-EXECUTOR_LOG_SEGMENT_BYTES:]
-
-    log_path = repo / "reports" / "status" / "swarm_runs" / "logs" / f"{run_id}.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_bytes(raw)
+    log_path = repo / ".swarm" / "run_store" / f"{run_id}.log"
+    if (repo / ".swarm").is_symlink() or log_path.parent.is_symlink():
+        raise ValueError("transcript_store_symlink")
+    log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with log_path.open("xb") as handle:
+        os.chmod(log_path, 0o600)
+        handle.write(raw)
     return log_path.relative_to(repo).as_posix(), hashlib.sha256(raw).hexdigest()
 
 
@@ -1672,31 +1936,29 @@ def _write_executor_session(
     usage: dict[str, object],
 ) -> str:
     raw = _executor_output_bytes(stdout)
-    head = raw[:EXECUTOR_SESSION_SEGMENT_BYTES].decode("utf-8", errors="replace")
-    tail = raw[-EXECUTOR_SESSION_SEGMENT_BYTES:].decode("utf-8", errors="replace")
+    tail = str(_redact_host_paths(raw.decode("utf-8", errors="replace"), repo))
+    tail = tail.encode("utf-8")[-EXECUTOR_SESSION_SEGMENT_BYTES:].decode("utf-8", errors="ignore")
     session_path = repo / "reports" / "status" / "swarm_runs" / "sessions" / f"{run_id}.json"
     _write_json(
         session_path,
-        {
+        _redact_host_paths({
             "schema_version": EXECUTOR_SESSION_SCHEMA_VERSION,
             "run_id": run_id,
             "backend": backend,
-            "argv": _redact_argv_env_values(argv),
+            "argv": _redact_host_paths(_redact_argv_env_values(argv), repo),
             "returncode": returncode,
             "wall_clock_seconds": wall_clock_seconds,
-            "stdout_head": head,
+            "stdout_head": "",
             "stdout_tail": tail,
             "stdout_sha256": hashlib.sha256(raw).hexdigest(),
             "usage": usage,
-        },
+        }, repo),
     )
     return session_path.relative_to(repo).as_posix()
 
 
-def _usage_with_cost_estimate(
+def _captured_usage(
     *,
-    repo: Path,
-    model: object,
     wall_clock_seconds: float,
     captured_usage: dict[str, object] | None,
 ) -> dict[str, object]:
@@ -1707,39 +1969,8 @@ def _usage_with_cost_estimate(
     if captured_usage is not None:
         usage.update(captured_usage)
 
-    input_tokens = usage.get("input_tokens")
-    output_tokens = usage.get("output_tokens")
-    if not (
-        isinstance(model, str)
-        and model
-        and isinstance(input_tokens, int)
-        and not isinstance(input_tokens, bool)
-        and isinstance(output_tokens, int)
-        and not isinstance(output_tokens, bool)
-    ):
-        return usage
-
-    try:
-        framework = json.loads(_read_text(repo / "contracts" / "framework.json"))
-    except (OSError, json.JSONDecodeError):
-        return usage
-    pricing = framework.get("pricing") if isinstance(framework, dict) else None
-    model_pricing = pricing.get(model) if isinstance(pricing, dict) else None
-    if not isinstance(model_pricing, dict):
-        return usage
-    input_rate = model_pricing.get("input_per_mtok_usd")
-    output_rate = model_pricing.get("output_per_mtok_usd")
-    if not (
-        isinstance(input_rate, (int, float))
-        and not isinstance(input_rate, bool)
-        and isinstance(output_rate, (int, float))
-        and not isinstance(output_rate, bool)
-    ):
-        return usage
-
-    estimated = ((input_tokens * float(input_rate)) + (output_tokens * float(output_rate))) / 1_000_000
-    usage["estimated_cost_usd"] = round(estimated, 4)
-    usage["pricing_source"] = "framework_contract"
+    if "total_tokens" not in usage and all(isinstance(usage.get(key), int) for key in ("input_tokens", "output_tokens")):
+        usage["total_tokens"] = sum(int(usage[key]) for key in ("input_tokens", "output_tokens"))
     return usage
 
 
@@ -2821,11 +3052,11 @@ def ensure_worktree(*, repo: Path, task: Task, worktree_parent: Path, base_ref: 
     return worktree_path, branch
 
 
-def _tmux(*args: str, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess[str]:
+def _tmux(*args: str, check: bool = True, capture: bool = False, inherit_terminal: bool = False) -> subprocess.CompletedProcess[str]:
     tmux = _which_or_none("tmux")
     if tmux is None:
         raise SystemExit("tmux_not_found")
-    return _run([tmux, *args], check=check, capture=capture)
+    return _run([tmux, *args], check=check, capture=capture, inherit_terminal=inherit_terminal)
 
 
 def _tmux_ensure_session(session: str, start_dir: Path) -> None:
@@ -3689,19 +3920,10 @@ def _judge_manifest_integrity_failures(
     # durable log it hashes — fabricating provenance requires fabricating a
     # coherent hashed log too, and drift after the run is visible.
     if manifest.get("provenance_class") == "executor_run":
-        commands_block = manifest.get("commands") if isinstance(manifest.get("commands"), dict) else {}
-        log_rel = commands_block.get("executor_log_path")
-        log_sha = commands_block.get("executor_log_sha256")
-        if not isinstance(log_rel, str) or not log_rel or not isinstance(log_sha, str) or not log_sha:
-            failures.append("executor_log_binding_missing")
-        else:
-            log_path = repo / log_rel
-            if not log_path.is_file():
-                failures.append(f"executor_log_binding_failed:missing:{log_rel}")
-            else:
-                actual = hashlib.sha256(log_path.read_bytes()).hexdigest()
-                if actual != log_sha:
-                    failures.append(f"executor_log_binding_failed:sha256_mismatch:{log_rel}")
+        try:
+            _read_run_transcript(repo, manifest)
+        except ValueError as exc:
+            failures.append(str(exc))
 
     return failures
 
@@ -3789,12 +4011,69 @@ def _codex_exec_cmd(
     if unattended:
         cmd.extend(["-a", "never"])
     cmd.extend(["exec", "--sandbox", sandbox])
-    if model:
-        cmd.extend(["-m", model])
-    if allow_network:
-        cmd.extend(["-c", "sandbox_workspace_write.network_access=true"])
+    cmd.extend(["-c", f"sandbox_workspace_write.network_access={str(allow_network).lower()}"])
     cmd.extend(["-C", str(workdir), prompt])
     return cmd
+
+
+def _claude_executor_argv(repo: Path, role: str) -> list[str]:
+    framework = json.loads(_read_text(repo / "contracts/framework.json"))
+    config = framework.get("executors", {}).get(role.lower())
+    if not isinstance(config, dict) or config.get("backend") != "claude":
+        raise ValueError(f"executor_routing_missing:{role.lower()}")
+    return [config.get("command", "claude"), "--print", "--output-format", "json",
+            *swarm_events.claude_model_args(framework, config),
+            "--strict-mcp-config", "--mcp-config", EMPTY_MCP_CONFIG,
+            "--tools", "Read,Glob,Grep,Edit,Write,Bash",
+            "--permission-mode", "bypassPermissions"]
+
+
+def _executor_record_argv(command: list[str], backend: str) -> list[str]:
+    if backend == "codex" and command:
+        digest = hashlib.sha256(command[-1].encode("utf-8")).hexdigest()
+        return [*command[:-1], f"<prompt sha256={digest}>"]
+    return list(command)
+
+
+def _worker_timeout(args: argparse.Namespace, frontmatter: dict) -> float | None:
+    override = getattr(args, "max_worker_seconds", None)
+    if getattr(args, "no_worker_timeout", False):
+        if getattr(args, "unattended", False):
+            raise ValueError("worker_time_limit_required")
+        return None
+    # Old programmatic callers used zero to mean unspecified. It now selects
+    # the safe default; only the explicit attended flag can remove the limit.
+    seconds = override or frontmatter.get("max_worker_seconds")
+    if isinstance(seconds, str):
+        try:
+            seconds = float(seconds)
+        except ValueError:
+            raise ValueError("worker_time_limit_invalid") from None
+    if seconds is None:
+        budgets = frontmatter.get("budgets", {})
+        seconds = parse_wall_clock_seconds(budgets.get("max_wall_clock")) if isinstance(budgets, dict) else None
+    if seconds is None:
+        seconds = DEFAULT_WORKER_TIMEOUT_SECONDS
+    if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("worker_time_limit_invalid")
+    return float(seconds)
+
+
+def _project_interpreter(repo: Path) -> dict:
+    """Makefile is the single declaration; resolve once before any gate runs."""
+    path = repo / "Makefile"
+    matches = re.findall(r"(?m)^PYTHON\s*\?=\s*(\S+)\s*$", path.read_text()) if path.is_file() else []
+    if len(matches) != 1 or matches[0] != "python3.11":
+        raise ValueError("interpreter_mismatch:project_declaration")
+    resolved = shutil.which(matches[0])
+    if not resolved:
+        raise ValueError("interpreter_mismatch:project_interpreter_missing")
+    resolved = str(Path(resolved).resolve())
+    cp = _run([resolved, "--version"], capture=True, check=False, timeout_seconds=10)
+    version = (cp.stdout or "").strip()
+    if cp.returncode or not re.fullmatch(r"Python 3\.11\.\d+", version):
+        raise ValueError("interpreter_mismatch:project_version")
+    return {"path": resolved, "version": version}
 
 
 _SANDBOX_DENY_NETWORK_PROFILE = "(version 1)(allow default)(deny network*)"
@@ -3811,10 +4090,10 @@ def _network_deny_wrapper() -> tuple[str, ...] | None:
     wrapper: tuple[str, ...] | None = None
     if sys.platform == "darwin" and _which_or_none("sandbox-exec"):
         candidate = ("sandbox-exec", "-p", _SANDBOX_DENY_NETWORK_PROFILE)
-        if subprocess.run([*candidate, "true"], capture_output=True, text=True).returncode == 0:
+        if subprocess.run([*candidate, "true"], stdin=subprocess.DEVNULL, capture_output=True, text=True).returncode == 0:
             wrapper = candidate
     elif sys.platform.startswith("linux") and _which_or_none("unshare"):
-        if subprocess.run(["unshare", "-n", "true"], capture_output=True, text=True).returncode == 0:
+        if subprocess.run(["unshare", "-n", "true"], stdin=subprocess.DEVNULL, capture_output=True, text=True).returncode == 0:
             wrapper = ("unshare", "-n")
     _NETWORK_DENY_WRAPPER = wrapper
     return wrapper
@@ -3872,6 +4151,12 @@ def _run_gates(
     outputs: list[dict[str, object]] = []
     all_ok = True
     deny_wrapper = _network_deny_wrapper()
+    try:
+        project_python = _project_interpreter(repo)
+        interpreter_error = None
+    except (OSError, ValueError) as exc:
+        project_python = {"path": None, "version": None}
+        interpreter_error = str(exc)
 
     for gate in gates:
         started = time.monotonic()
@@ -3886,6 +4171,7 @@ def _run_gates(
             "output_head": "",
             "output_tail": "",
             "constraint_violation": None,
+            "interpreter": project_python,
         }
         try:
             argv = shlex.split(gate)
@@ -3934,6 +4220,16 @@ def _run_gates(
             outputs.append(record)
             all_ok = False
             continue
+
+        if interpreter_error:
+            record["constraint_violation"] = interpreter_error
+            outputs.append(record)
+            all_ok = False
+            continue
+        if interpreter in {"python", "python3"}:
+            argv[0] = str(project_python["path"])
+        elif interpreter == "make":
+            argv.append(f"PYTHON={project_python['path']}")
 
         full_argv = [*(deny_wrapper or ()), *argv]
         try:
@@ -4040,14 +4336,15 @@ def _run_manifest_spend(directory: Path) -> float | str:
             except (OSError, json.JSONDecodeError):
                 continue
             usage = data.get("usage") if isinstance(data, dict) else None
-            value = usage.get("estimated_cost_usd") if isinstance(usage, dict) else None
+            value = usage.get("cost_usd") if isinstance(usage, dict) else None
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 values.append(float(value))
     return sum(values) if values else "unknown"
 
 
 def _render_status_text(payload: dict[str, object]) -> str:
-    lines = ["Swarm status"]
+    lines = ["Swarm status", "usage: " + json.dumps(payload.get("usage", {}), sort_keys=True),
+             "agent_usage: " + json.dumps(payload.get("agent_usage", {}), sort_keys=True)]
     states = payload["states"]
     assert isinstance(states, dict)
     for state in DEFAULT_ALLOWED_STATES:
@@ -4466,6 +4763,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         )
 
     events, malformed_count = swarm_events.read_events(repo)
+    usage_summary = _costs_payload(contract.run_manifest_dir, repo=repo)
     payload: dict[str, object] = {
         "states": states,
         "quarantined": quarantined,
@@ -4480,6 +4778,8 @@ def cmd_status(args: argparse.Namespace) -> int:
             "last_event_timestamp": events[-1].get("ts_utc") if events else None,
         },
         "spend": _run_manifest_spend(contract.run_manifest_dir),
+        "usage": usage_summary["total"],
+        "agent_usage": usage_summary["agent_calls"],
         "pending_bindings": swarm_events.pending_bindings(repo),
         "missing_bindings": swarm_events.missing_bindings(repo),
     }
@@ -4541,63 +4841,32 @@ def cmd_lit_review(args: argparse.Namespace) -> int:
     return returncode
 
 
+COST_COUNTERS = ("input_tokens", "cached_input_tokens", "output_tokens", "total_tokens", "cost_usd")
+
+
 def _new_cost_bucket() -> dict[str, object]:
-    return {
-        "run_count": 0,
-        "wall_clock_seconds": 0.0,
-        "runs_without_usage": 0,
-        "_input_tokens": 0,
-        "_input_seen": False,
-        "_output_tokens": 0,
-        "_output_seen": False,
-        "_estimated_cost_usd": 0.0,
-        "_cost_seen": False,
-    }
+    return {"run_count": 0, "wall_clock_seconds": 0.0, "runs_without_usage": 0}
 
 
 def _add_cost_record(bucket: dict[str, object], usage: object) -> None:
-    bucket["run_count"] = int(bucket["run_count"]) + 1
+    bucket["run_count"] += 1
     if not isinstance(usage, dict):
-        bucket["runs_without_usage"] = int(bucket["runs_without_usage"]) + 1
+        bucket["runs_without_usage"] += 1
         return
-
-    wall_clock = usage.get("wall_clock_seconds")
-    source = usage.get("source")
-    if isinstance(wall_clock, (int, float)) and not isinstance(wall_clock, bool):
-        bucket["wall_clock_seconds"] = float(bucket["wall_clock_seconds"]) + float(wall_clock)
-    if not isinstance(source, str) or source == "unavailable":
-        bucket["runs_without_usage"] = int(bucket["runs_without_usage"]) + 1
-
-    input_tokens = usage.get("input_tokens")
-    if isinstance(input_tokens, int) and not isinstance(input_tokens, bool):
-        bucket["_input_tokens"] = int(bucket["_input_tokens"]) + input_tokens
-        bucket["_input_seen"] = True
-    output_tokens = usage.get("output_tokens")
-    if isinstance(output_tokens, int) and not isinstance(output_tokens, bool):
-        bucket["_output_tokens"] = int(bucket["_output_tokens"]) + output_tokens
-        bucket["_output_seen"] = True
-    estimated_cost = usage.get("estimated_cost_usd")
-    if isinstance(estimated_cost, (int, float)) and not isinstance(estimated_cost, bool):
-        bucket["_estimated_cost_usd"] = float(bucket["_estimated_cost_usd"]) + float(estimated_cost)
-        bucket["_cost_seen"] = True
+    bucket["wall_clock_seconds"] += float(usage.get("wall_clock_seconds", 0) or 0)
+    if usage.get("source", "unavailable") == "unavailable":
+        bucket["runs_without_usage"] += 1
+    for key in COST_COUNTERS:
+        value = usage.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
+            bucket[key] = bucket.get(key, 0) + value
 
 
 def _finalize_cost_bucket(bucket: dict[str, object]) -> dict[str, object]:
-    result: dict[str, object] = {
-        "run_count": int(bucket["run_count"]),
-        "wall_clock_seconds": round(float(bucket["wall_clock_seconds"]), 6),
-        "runs_without_usage": int(bucket["runs_without_usage"]),
-    }
-    if bucket["_input_seen"]:
-        result["input_tokens"] = int(bucket["_input_tokens"])
-    if bucket["_output_seen"]:
-        result["output_tokens"] = int(bucket["_output_tokens"])
-    if bucket["_cost_seen"]:
-        result["estimated_cost_usd"] = round(float(bucket["_estimated_cost_usd"]), 4)
-    return result
+    return {key: round(value, 6) if isinstance(value, float) else value for key, value in bucket.items()}
 
 
-def _costs_payload(run_manifest_dir: Path) -> dict[str, object]:
+def _costs_payload(run_manifest_dir: Path, *, repo: Path | None = None) -> dict[str, object]:
     total = _new_cost_bucket()
     dimensions: dict[str, dict[str, dict[str, object]]] = {
         "by_task_id": {},
@@ -4631,19 +4900,35 @@ def _costs_payload(run_manifest_dir: Path) -> dict[str, object]:
                 bucket = dimensions[dimension].setdefault(key, _new_cost_bucket())
                 _add_cost_record(bucket, usage)
 
+    agent_calls = _new_cost_bucket()
+    if repo is not None:
+        for event in swarm_events.read_events(repo)[0]:
+            if event.get("event") not in {"planner_invocation", "referee_invocation", "integrity_audit_invocation"}:
+                continue
+            binding = event.get("binding", {})
+            if not isinstance(binding, dict):
+                continue
+            usage = {key: binding.get(key) for key in COST_COUNTERS}
+            usage["cached_input_tokens"] = binding.get("cache_read_input_tokens")
+            usage["wall_clock_seconds"] = binding.get("wall_clock_seconds", 0)
+            usage["source"] = "executor_reported" if any(usage.get(key) is not None for key in COST_COUNTERS) else "unavailable"
+            if all(isinstance(usage.get(key), int) for key in ("input_tokens", "output_tokens")):
+                usage["total_tokens"] = sum(binding.get(key, 0) or 0 for key in (
+                    "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+            _add_cost_record(agent_calls, usage)
     return {
         dimension: {
             key: _finalize_cost_bucket(bucket)
             for key, bucket in sorted(buckets.items())
         }
         for dimension, buckets in dimensions.items()
-    } | {"total": _finalize_cost_bucket(total)}
+    } | {"total": _finalize_cost_bucket(total), "agent_calls": _finalize_cost_bucket(agent_calls)}
 
 
 def _render_costs_text(payload: dict[str, object]) -> str:
     lines = [
         "Swarm costs",
-        "dimension        group                 runs   wall_s       input      output     cost_usd  missing",
+        "dimension        group                 runs   wall_s       input      output       total     cost_usd  missing",
     ]
     for dimension in ("by_task_id", "by_workstream", "by_model"):
         buckets = payload.get(dimension)
@@ -4658,7 +4943,8 @@ def _render_costs_text(payload: dict[str, object]) -> str:
                 f"{float(bucket.get('wall_clock_seconds', 0.0)):>9.3f} "
                 f"{str(bucket.get('input_tokens', '-')):>11} "
                 f"{str(bucket.get('output_tokens', '-')):>11} "
-                f"{str(bucket.get('estimated_cost_usd', '-')):>12} "
+                f"{str(bucket.get('total_tokens', '-')):>11} "
+                f"{str(bucket.get('cost_usd', '-')):>12} "
                 f"{int(bucket.get('runs_without_usage', 0)):>8}"
             )
     total = payload.get("total") if isinstance(payload.get("total"), dict) else {}
@@ -4668,9 +4954,11 @@ def _render_costs_text(payload: dict[str, object]) -> str:
         f"{float(total.get('wall_clock_seconds', 0.0)):>9.3f} "
         f"{str(total.get('input_tokens', '-')):>11} "
         f"{str(total.get('output_tokens', '-')):>11} "
-        f"{str(total.get('estimated_cost_usd', '-')):>12} "
+        f"{str(total.get('total_tokens', '-')):>11} "
+        f"{str(total.get('cost_usd', '-')):>12} "
         f"{int(total.get('runs_without_usage', 0)):>8}"
     )
+    lines.append("Planner/referee/audit calls: " + json.dumps(payload.get("agent_calls", {}), sort_keys=True))
     return "\n".join(lines)
 
 
@@ -4680,7 +4968,7 @@ def cmd_costs(args: argparse.Namespace) -> int:
         run_manifest_dir = load_framework_contract(repo).run_manifest_dir
     except (OSError, SystemExit):
         run_manifest_dir = repo / "reports" / "status" / "swarm_runs"
-    payload = _costs_payload(run_manifest_dir)
+    payload = _costs_payload(run_manifest_dir, repo=repo)
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
@@ -4731,7 +5019,7 @@ def cmd_referee_task(args: argparse.Namespace) -> int:
 
     run_manifest_path, run_manifest = _latest_referee_run_manifest(contract, task.task_id)
     executor = run_manifest.get("executor") if isinstance(run_manifest.get("executor"), dict) else {}
-    authoring_family = _referee_family(executor.get("tool"))
+    authoring_family = _executor_authoring_family(executor)
     if authoring_family is None:
         _record_swarm_event(
             repo,
@@ -4821,6 +5109,12 @@ def cmd_referee_task(args: argparse.Namespace) -> int:
         for key in ("sha256", "ledger_sha256")
         if isinstance(item.get(key), str) and item.get(key)
     }
+    # Only the bounded text committed with this candidate is referee input.
+    transcript = run_manifest.get("transcript")
+    excerpt = transcript.get("excerpt") if isinstance(transcript, dict) else None
+    worker_transcript_source = "excerpt_only" if isinstance(excerpt, str) and excerpt else "unavailable"
+    context["worker_transcript"] = {"transcript": worker_transcript_source,
+        "text": excerpt if isinstance(excerpt, str) else ""}
     context = dict(_redact_sample_hashes(context, target_hashes))
     run_manifest_sha256 = hashlib.sha256(run_manifest_path.read_bytes()).hexdigest()
     invocation_event = _record_swarm_event(
@@ -4920,7 +5214,10 @@ def cmd_referee_task(args: argparse.Namespace) -> int:
     }
     if outcome.binding is not None:
         report["binding"] = outcome.binding
-    _write_json(report_path, report)
+    report["host_configuration"] = outcome.host_configuration
+    report["transcript"] = outcome.transcript
+    report["worker_transcript"] = worker_transcript_source
+    _write_json(report_path, _redact_host_paths(report, repo))
 
     if validation_failures:
         for failure in validation_failures:
@@ -5286,6 +5583,8 @@ def _referee_review_failures(
     manifest = json.loads(run_manifest_path.read_text()) if run_manifest_path is not None and run_manifest_path.is_file() else {}
     executor = manifest.get("executor", {})
     live_run = executor.get("tool") != "mock" and manifest.get("contains_mock_science") is not True
+    if _executor_authoring_family(executor) is None:
+        failures.append("referee_authoring_family_unknown")
     for family, (_, report) in sorted(votes.items()):
         if report.get("backend") not in {"live", "mock"}:
             failures.append(f"referee_backend_kind_invalid:{family}")
@@ -6443,7 +6742,9 @@ def _supervisor_run_namespace(args: argparse.Namespace, task_id: str, repair_con
         skip_executor=False,
         record_session=False,
         force_deps=False,
-        max_worker_seconds=int(getattr(args, "max_worker_seconds", 0)),
+        max_worker_seconds=getattr(args, "max_worker_seconds", None),
+        no_worker_timeout=bool(getattr(args, "no_worker_timeout", False)),
+        confinement_evidence=getattr(args, "confinement_evidence", None),
         repair_context=repair_context,
         create_pr=False,
         final_state="ready_for_review",
@@ -6496,7 +6797,7 @@ def _usage_records(repo: Path) -> tuple[float | None, int]:
     values: list[float] = []
     for payload in manifests_by_run.values():
         usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
-        value = usage.get("estimated_cost_usd")
+        value = usage.get("cost_usd")
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             values.append(float(value))
     return (sum(values), len(values)) if values else (None, 0)
@@ -6676,7 +6977,7 @@ def cmd_tick(args: argparse.Namespace) -> int:
             "--base-branch",
             args.base_branch,
             "--executor-backend",
-            getattr(args, "executor_backend", "codex"),
+            getattr(args, "executor_backend", None) or _task_frontmatter(task).get("executor_backend", "codex"),
             "--codex-sandbox",
             args.codex_sandbox,
             "--final-state",
@@ -6688,8 +6989,12 @@ def cmd_tick(args: argparse.Namespace) -> int:
             command.append("--contains-mock-science")
         if args.codex_model:
             command.extend(["--codex-model", args.codex_model])
-        if args.max_worker_seconds:
+        if args.max_worker_seconds is not None:
             command.extend(["--max-worker-seconds", str(args.max_worker_seconds)])
+        if getattr(args, "no_worker_timeout", False):
+            command.append("--no-worker-timeout")
+        if getattr(args, "confinement_evidence", None):
+            command.extend(["--confinement-evidence", str(args.confinement_evidence.resolve())])
         if args.create_pr:
             command.append("--create-pr")
 
@@ -7483,7 +7788,7 @@ def _step_referee(
             ] if isinstance(panel, list) else []
             manifest = context.get("manifest")
             executor = manifest.get("executor") if isinstance(manifest, dict) and isinstance(manifest.get("executor"), dict) else {}
-            authoring_family = _referee_family(executor.get("tool"))
+            authoring_family = _executor_authoring_family(executor)
             eligible = [family for family in configured if family != authoring_family]
             if (
                 _task_is_manuscript_surface(task)
@@ -8050,12 +8355,10 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
         log_rel = commands_block2.get("executor_log_path")
         log_sha = commands_block2.get("executor_log_sha256")
         if manifest.get("provenance_class") == "executor_run":
-            if not isinstance(log_rel, str) or not isinstance(log_sha, str):
-                recheck_failures.append("executor_log_binding_missing")
-            else:
-                log_path = worktree_path / log_rel
-                if not log_path.is_file() or hashlib.sha256(log_path.read_bytes()).hexdigest() != log_sha:
-                    recheck_failures.append("executor_log_binding_failed")
+            try:
+                _read_run_transcript(worktree_path, manifest)
+            except ValueError as exc:
+                recheck_failures.append(str(exc))
 
         base_ref = _resolve_base_ref_for_diff(cwd=worktree_path, base_branch=args.base_branch, remote=args.remote)
         task_file_rel = branch_task.path.relative_to(worktree_path).as_posix()
@@ -9255,8 +9558,9 @@ def cmd_tmux_start(args: argparse.Namespace) -> int:
         "--final-state",
         args.final_state,
     ]
-    command.extend(["--executor-backend", args.executor_backend,
-                    "--planner-backend", args.planner_backend,
+    if args.executor_backend:
+        command.extend(["--executor-backend", args.executor_backend])
+    command.extend(["--planner-backend", args.planner_backend,
                     "--referee-backend", args.referee_backend])
     if args.allow_mock_science:
         command.append("--allow-mock-science")
@@ -9266,8 +9570,12 @@ def cmd_tmux_start(args: argparse.Namespace) -> int:
         command.append("--unattended")
     if args.codex_model:
         command.extend(["--codex-model", args.codex_model])
-    if args.max_worker_seconds:
+    if args.max_worker_seconds is not None:
         command.extend(["--max-worker-seconds", str(args.max_worker_seconds)])
+    if getattr(args, "no_worker_timeout", False):
+        command.append("--no-worker-timeout")
+    if getattr(args, "confinement_evidence", None):
+        command.extend(["--confinement-evidence", str(args.confinement_evidence.resolve())])
     if args.create_pr:
         command.append("--create-pr")
 
@@ -9280,7 +9588,7 @@ def cmd_tmux_start(args: argparse.Namespace) -> int:
 
     print(f"tmux_session_started:{args.tmux_session}")
     if args.attach:
-        _tmux("attach", "-t", args.tmux_session, check=True, capture=False)
+        _tmux("attach", "-t", args.tmux_session, check=True, capture=False, inherit_terminal=True)
     return 0
 
 
@@ -9405,6 +9713,8 @@ def _run_task_provenance(command):
 
 @_run_task_provenance
 def cmd_run_task(args: argparse.Namespace) -> int:
+    if getattr(args, "codex_model", None) is not None:
+        raise SystemExit("codex_model_flag_unsupported")
     repo = _repo_root()
     contract = load_framework_contract(repo)
     tasks, quarantined = load_tasks_quarantined(contract)
@@ -9413,6 +9723,31 @@ def cmd_run_task(args: argparse.Namespace) -> int:
         _require_unattended_ack()
 
     task = _resolve_runtime_task(tasks, quarantined, args.task_id)
+    frontmatter = _task_frontmatter(task)
+    selected_backend = frontmatter.get("executor_backend", "codex")
+    if selected_backend not in {"codex", "claude"}:
+        raise SystemExit(f"task_executor_backend_unsupported:{selected_backend}")
+    executor_backend = getattr(args, "executor_backend", None) or selected_backend
+    if executor_backend not in {"codex", "claude", "mock"}:
+        raise SystemExit(f"unsupported_executor_backend:{executor_backend}")
+    warnings: list[str] = []
+    try:
+        evidence = _confinement_evidence(getattr(args, "confinement_evidence", None), repo)
+        worker_timeout = None if args.skip_executor else _worker_timeout(args, frontmatter)
+        host_configuration = ({"mode": "not_applicable", "backend": "manual", "files": []}
+                              if args.skip_executor else _host_configuration(
+                                  executor_backend if executor_backend != "mock" else "codex", evidence))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(str(exc)) from exc
+    budgets = frontmatter.get("budgets", {})
+    budgets = budgets if isinstance(budgets, dict) else {}
+    if not args.skip_executor:
+        if executor_backend == "claude" and args.unattended and evidence is None:
+            raise SystemExit("network_isolation_unverified:requested_only")
+        if budgets.get("max_cost_usd") is not None and executor_backend == "codex":
+            if args.unattended:
+                raise SystemExit("budget_unenforceable:max_cost_usd")
+            warnings.append("budget_unenforceable:max_cost_usd")
 
     # The plan-approval hold binds every entrypoint, including a direct
     # run-task of a freshly-planned v2 task (§4.2 mandatory gate).
@@ -9520,7 +9855,14 @@ def cmd_run_task(args: argparse.Namespace) -> int:
     executor_wall_clock_seconds: float | None = None
     executor_usage: dict[str, object] | None = None
     executor_session_relpath: str | None = None
-    executor_backend = getattr(args, "executor_backend", "codex")
+    executor_model: str | None = None
+    executor_effort: str | None = None
+    executor_stderr_tail = ""
+    executor_raw_output = None
+    executor_stderr = ""
+    effective_network, _ = _network_record("", task.allow_network, evidence)
+    transcript_record: dict | None = None
+    timed_out = False
     executor_control_plane_before: dict[str, bytes] | None = None
     executor_control_plane_written_paths: list[str] = []
     executor_kernel_events: list[dict[str, object]] = []
@@ -9535,7 +9877,7 @@ def cmd_run_task(args: argparse.Namespace) -> int:
             blocked_reasons.append("integration_ready_missing_downstream_allowlist")
 
     run_timestamp = _utc_timestamp_compact()
-    run_id = f"{task.task_id}_{run_timestamp}"
+    run_id = f"{task.task_id}_{run_timestamp}_{uuid.uuid4().hex[:8]}"
     pinned_frontmatter_text, pinned_frontmatter = _task_frontmatter_snapshot(task.path)
     pinned_frontmatter_sha256 = hashlib.sha256(pinned_frontmatter_text.encode("utf-8")).hexdigest()
 
@@ -9557,6 +9899,8 @@ def cmd_run_task(args: argparse.Namespace) -> int:
                     allow_network=task.allow_network,
                     workdir=repo,
                 )
+            elif executor_backend == "claude":
+                executor_command = _claude_executor_argv(repo, task.role)
             else:
                 executor_command = ["mock", _mock_transcript_relpath(task.task_id)]
             executor_control_plane_before = _executor_control_plane_snapshot(repo)
@@ -9575,12 +9919,17 @@ def cmd_run_task(args: argparse.Namespace) -> int:
                     prompt=prompt,
                     args=execution_args,
                     repo=repo,
-                    timeout_seconds=int(args.max_worker_seconds) if args.max_worker_seconds else None,
+                    timeout_seconds=worker_timeout,
                 )
             executor_returncode = outcome.returncode
             executor_output = outcome.stdout
             executor_wall_clock_seconds = outcome.wall_clock_seconds
             executor_usage = outcome.usage
+            executor_model = getattr(outcome, "model", None)
+            executor_effort = getattr(outcome, "reasoning_effort", None)
+            executor_stderr_tail = getattr(outcome, "stderr_tail", "")
+            executor_raw_output = getattr(outcome, "raw_output", None)
+            executor_stderr = getattr(outcome, "stderr", "")
             if outcome.returncode != 0:
                 blocked_reasons.append("executor_failed")
         except PromptIncompleteError as exc:
@@ -9588,9 +9937,26 @@ def cmd_run_task(args: argparse.Namespace) -> int:
             executor_output = executor_error + "\n"
             blocked_reasons.append("prompt_incomplete")
         except subprocess.TimeoutExpired as exc:
-            executor_output = exc.stdout
+            executor_usage = None
+            if executor_backend == "codex":
+                partial = subprocess.CompletedProcess(executor_command, -9,
+                    _executor_output_bytes(exc.stdout).decode("utf-8", errors="replace"),
+                    _executor_output_bytes(exc.stderr).decode("utf-8", errors="replace"))
+                partial.raw_stdout, partial.raw_stderr = _executor_output_bytes(exc.stdout), _executor_output_bytes(exc.stderr)
+                outcome = _codex_outcome(partial, repo, time.perf_counter() - executor_started)
+                executor_output, executor_raw_output = outcome.stdout, outcome.raw_output
+                executor_model, executor_effort = outcome.model, outcome.reasoning_effort
+                executor_stderr = outcome.stderr
+            else:
+                executor_output = _executor_output_bytes(exc.stdout).decode("utf-8", errors="replace")
+                executor_raw_output = _executor_output_bytes(exc.stdout)
+            executor_stderr_tail = str(_redact_host_paths(
+                _executor_output_bytes(exc.stderr).decode("utf-8", errors="replace"), repo))[-2000:]
             executor_error = "executor_timeout"
+            executor_returncode = -9
+            timed_out = True
             blocked_reasons.append("executor_timeout")
+            blocked_reasons.append("timed_out")
         except Exception as exc:
             executor_output = getattr(exc, "stdout", None) or getattr(exc, "output", None)
             if not executor_output:
@@ -9629,24 +9995,20 @@ def cmd_run_task(args: argparse.Namespace) -> int:
             if executor_started is not None and executor_wall_clock_seconds is None:
                 executor_wall_clock_seconds = max(0.0, time.perf_counter() - executor_started)
             if executor_wall_clock_seconds is not None:
-                executor_usage = _usage_with_cost_estimate(
-                    repo=repo,
-                    model=args.codex_model,
+                executor_usage = _captured_usage(
                     wall_clock_seconds=executor_wall_clock_seconds,
                     captured_usage=executor_usage,
                 )
-            executor_log_relpath, executor_log_sha256 = _write_executor_log(
-                repo=repo,
-                run_id=run_id,
-                output=executor_output,
-            )
+            transcript_record = _transcript_record(repo, run_id, executor_raw_output if executor_raw_output is not None else executor_output)
+            executor_log_relpath = transcript_record["store_path"]
+            executor_log_sha256 = transcript_record["sha256"]
             if bool(getattr(args, "record_session", False)) and executor_wall_clock_seconds is not None:
                 assert executor_usage is not None
                 executor_session_relpath = _write_executor_session(
                     repo=repo,
                     run_id=run_id,
                     backend=executor_backend,
-                    argv=executor_command,
+                    argv=_executor_record_argv(executor_command, executor_backend),
                     returncode=executor_returncode,
                     wall_clock_seconds=executor_usage["wall_clock_seconds"],
                     stdout=executor_output,
@@ -9654,6 +10016,33 @@ def cmd_run_task(args: argparse.Namespace) -> int:
                 )
     elif args.skip_executor:
         executor_error = "executor_skipped"
+
+    if not args.skip_executor:
+        effective_network, mismatch = _network_record(executor_stderr if executor_backend == "codex" else "", task.allow_network, evidence)
+        if mismatch:
+            blocked_reasons.append("network_isolation_mismatch")
+        if executor_backend != "mock" and args.unattended and effective_network["enforcement"] == "requested_only":
+            blocked_reasons.append("network_isolation_unverified:requested_only")
+        measured = executor_usage or {}
+        prior_usage = [data.get("usage", {}) for _, data in _matching_v2_run_manifest_data(
+            _matching_task_jsons(contract.run_manifest_dir, task.task_id), task.task_id)]
+        for field, limit in (("total_tokens", parse_token_count(budgets.get("max_tokens"))),
+                             ("cost_usd", budgets.get("max_cost_usd"))):
+            if limit is None:
+                continue
+            value = measured.get(field)
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+                reason = "budget_unenforceable:" + ("max_tokens" if field == "total_tokens" else "max_cost_usd")
+                if args.unattended:
+                    blocked_reasons.append(reason)
+                elif reason not in warnings:
+                    warnings.append(reason)
+                continue
+            cumulative = value + sum(usage.get(field, 0) or 0 for usage in prior_usage if isinstance(usage, dict))
+            if cumulative > float(limit):
+                blocked_reasons.append("budget_breach")
+                _record_swarm_event(repo, {"event": "budget_exceeded", "escalation_class": "budget_breach",
+                    "task_id": task.task_id, "metric": field, "measured": cumulative, "limit": limit}, escalation=True)
 
     if not args.skip_executor and claim_stamp is not None:
         try:
@@ -9799,7 +10188,7 @@ def cmd_run_task(args: argparse.Namespace) -> int:
     run_manifest_relpath = run_manifest_path.relative_to(repo).as_posix()
 
     commands_block: dict[str, object] = {
-        "executor": executor_command,
+        "executor": _executor_record_argv(executor_command, executor_backend),
         "executor_log_path": executor_log_relpath,
         "executor_log_sha256": executor_log_sha256,
         "gates": list(task.gates),
@@ -9840,28 +10229,28 @@ def cmd_run_task(args: argparse.Namespace) -> int:
             "runner": "local_swarm",
             "tool": executor_backend if not args.skip_executor else "manual",
             "family": executor_backend if not args.skip_executor else "manual",
-            "model": args.codex_model,
+            "model": executor_model,
+            "reasoning_effort": executor_effort,
+            "author_vendor": executor_backend if not args.skip_executor and executor_backend in {"codex", "claude"} else None,
+            "host_configuration": host_configuration,
+            "timeout_seconds": worker_timeout,
+            "timed_out": timed_out,
+            "elapsed_seconds": executor_wall_clock_seconds,
             "sandbox": args.codex_sandbox,
             "allow_network": task.allow_network,
             "full_access_opt_in": bool(
                 args.codex_sandbox == "danger-full-access"
                 and getattr(args, "i_accept_full_access", False)
             ),
-            "effective_network": {
-                "declared_allow_network": task.allow_network,
-                "sandbox": args.codex_sandbox,
-                "backend": getattr(args, "executor_backend", "codex"),
-                "enforcement": (
-                    "mock_backend"
-                    if getattr(args, "executor_backend", "codex") == "mock"
-                    else "codex_sandbox"
-                ),
-            },
+            "effective_network": effective_network,
             "repair_context": args.repair_context,
             "returncode": executor_returncode,
+            "stderr_tail": executor_stderr_tail,
             "error": executor_error,
         },
         "commands": commands_block,
+        "transcript": transcript_record,
+        "warnings": warnings,
         "frontmatter": {
             "pinned_sha256": pinned_frontmatter_sha256,
             "tampered": frontmatter_tampered,
@@ -9902,7 +10291,7 @@ def cmd_run_task(args: argparse.Namespace) -> int:
         run_manifest,
         repo / "contracts" / "schemas" / "swarm_run_manifest_v2.json",
     )
-    _write_json(run_manifest_path, run_manifest)
+    _write_json(run_manifest_path, _redact_host_paths(run_manifest, repo))
     _record_swarm_event(
         repo,
         {
@@ -9967,8 +10356,6 @@ def cmd_run_task(args: argparse.Namespace) -> int:
     if _git_has_changes(repo):
         task_file_rel = task.path.relative_to(repo).as_posix()
         control_plane_paths = {task_file_rel, run_manifest_relpath}
-        if executor_log_relpath is not None:
-            control_plane_paths.add(executor_log_relpath)
         if executor_session_relpath is not None:
             control_plane_paths.add(executor_session_relpath)
 
@@ -9987,8 +10374,6 @@ def cmd_run_task(args: argparse.Namespace) -> int:
             )
             if allowed or changed_path in control_plane_paths:
                 command = ["git", "add"]
-                if changed_path == executor_log_relpath:
-                    command.append("-f")
                 command.extend(["--", changed_path])
                 _run(command, cwd=repo, check=True)
                 paths_to_commit.append(changed_path)
@@ -10223,6 +10608,7 @@ def cmd_judge_task(args: argparse.Namespace) -> int:
             "recorded_at_utc": _utc_now_iso(),
         },
         "operator_attestation": None,
+        "transcript": _transcript_source(repo, selected_manifest_data),
         "task": {
             "task_id": task.task_id,
             "task_path": task.path.relative_to(repo).as_posix(),
@@ -10245,9 +10631,9 @@ def cmd_judge_task(args: argparse.Namespace) -> int:
     }
     _require_manifest_schema(
         review_log,
-        repo / "contracts" / "schemas" / "judge_review_log_v2.json",
+        repo / "contracts" / "schemas" / "judge_review_log_v3.json",
     )
-    _write_json(review_log_path, review_log)
+    _write_json(review_log_path, _redact_host_paths(review_log, repo))
     review_event = {
         "task_id": task.task_id,
         "outcome": outcome,
@@ -10443,12 +10829,14 @@ def build_parser() -> argparse.ArgumentParser:
     tick.add_argument("--worktree-parent", default=None)
     tick.add_argument("--remote", default="origin")
     tick.add_argument("--base-branch", default="main")
-    tick.add_argument("--executor-backend", choices=["codex", "mock"], default="codex")
+    tick.add_argument("--executor-backend", choices=["codex", "claude", "mock"], default=None)
     tick.add_argument("--codex-model", default=None)
     tick.add_argument("--codex-sandbox", choices=["read-only", "workspace-write", "danger-full-access"], default="workspace-write")
     tick.add_argument("--i-accept-full-access", action="store_true", dest="i_accept_full_access")
     tick.add_argument("--unattended", action="store_true")
-    tick.add_argument("--max-worker-seconds", type=int, default=0)
+    tick.add_argument("--max-worker-seconds", type=int, default=None)
+    tick.add_argument("--no-worker-timeout", action="store_true")
+    tick.add_argument("--confinement-evidence", type=Path)
     tick.add_argument("--create-pr", action="store_true")
     tick.add_argument("--final-state", choices=["integration_ready", "ready_for_review"], default="ready_for_review")
     tick.add_argument("--dry-run", action="store_true")
@@ -10468,7 +10856,7 @@ def build_parser() -> argparse.ArgumentParser:
     supervise.add_argument("--worktree-parent", default=None)
     supervise.add_argument("--remote", default="origin")
     supervise.add_argument("--base-branch", default="main")
-    supervise.add_argument("--executor-backend", choices=["codex", "mock"], default="codex")
+    supervise.add_argument("--executor-backend", choices=["codex", "claude", "mock"], default=None)
     supervise.add_argument("--planner-backend", choices=["mock", "claude"], default="mock")
     supervise.add_argument("--referee-backend", choices=["mock", "claude"], default="mock")
     supervise.add_argument("--referee-family", default=None)
@@ -10480,7 +10868,9 @@ def build_parser() -> argparse.ArgumentParser:
         default="workspace-write",
     )
     supervise.add_argument("--unattended", action="store_true")
-    supervise.add_argument("--max-worker-seconds", type=int, default=0)
+    supervise.add_argument("--max-worker-seconds", type=int, default=None)
+    supervise.add_argument("--no-worker-timeout", action="store_true")
+    supervise.add_argument("--confinement-evidence", type=Path)
     supervise.add_argument("--allow-mock-science", action="store_true")
     supervise.set_defaults(func=cmd_supervise)
 
@@ -10493,14 +10883,16 @@ def build_parser() -> argparse.ArgumentParser:
     loop.add_argument("--worktree-parent", default=None)
     loop.add_argument("--remote", default="origin")
     loop.add_argument("--base-branch", default="main")
-    loop.add_argument("--executor-backend", choices=["codex", "mock"], default="codex")
+    loop.add_argument("--executor-backend", choices=["codex", "claude", "mock"], default=None)
     loop.add_argument("--planner-backend", choices=["mock", "claude"], default="mock")
     loop.add_argument("--referee-backend", choices=["mock", "claude"], default="mock")
     loop.add_argument("--codex-model", default=None)
     loop.add_argument("--codex-sandbox", choices=["read-only", "workspace-write", "danger-full-access"], default="workspace-write")
     loop.add_argument("--i-accept-full-access", action="store_true", dest="i_accept_full_access")
     loop.add_argument("--unattended", action="store_true")
-    loop.add_argument("--max-worker-seconds", type=int, default=0)
+    loop.add_argument("--max-worker-seconds", type=int, default=None)
+    loop.add_argument("--no-worker-timeout", action="store_true")
+    loop.add_argument("--confinement-evidence", type=Path)
     loop.add_argument("--create-pr", action="store_true")
     loop.add_argument("--final-state", choices=["integration_ready", "ready_for_review"], default="ready_for_review")
     loop.add_argument("--dry-run", action="store_true")
@@ -10516,14 +10908,16 @@ def build_parser() -> argparse.ArgumentParser:
     tmux_start.add_argument("--worktree-parent", default=None)
     tmux_start.add_argument("--remote", default="origin")
     tmux_start.add_argument("--base-branch", default="main")
-    tmux_start.add_argument("--executor-backend", choices=["codex", "mock"], default="codex")
+    tmux_start.add_argument("--executor-backend", choices=["codex", "claude", "mock"], default=None)
     tmux_start.add_argument("--planner-backend", choices=["mock", "claude"], default="mock")
     tmux_start.add_argument("--referee-backend", choices=["mock", "claude"], default="mock")
     tmux_start.add_argument("--codex-model", default=None)
     tmux_start.add_argument("--codex-sandbox", choices=["read-only", "workspace-write", "danger-full-access"], default="workspace-write")
     tmux_start.add_argument("--i-accept-full-access", action="store_true", dest="i_accept_full_access")
     tmux_start.add_argument("--unattended", action="store_true")
-    tmux_start.add_argument("--max-worker-seconds", type=int, default=0)
+    tmux_start.add_argument("--max-worker-seconds", type=int, default=None)
+    tmux_start.add_argument("--no-worker-timeout", action="store_true")
+    tmux_start.add_argument("--confinement-evidence", type=Path)
     tmux_start.add_argument("--create-pr", action="store_true")
     tmux_start.add_argument("--final-state", choices=["integration_ready", "ready_for_review"], default="ready_for_review")
     tmux_start.add_argument("--allow-mock-science", action="store_true")
@@ -10534,7 +10928,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_task.add_argument("--contains-mock-science", action="store_true", help=argparse.SUPPRESS)
     run_task.add_argument("--remote", default="origin")
     run_task.add_argument("--base-branch", default="main")
-    run_task.add_argument("--executor-backend", choices=["codex", "mock"], default="codex")
+    run_task.add_argument("--executor-backend", choices=["codex", "claude", "mock"], default=None)
     run_task.add_argument("--codex-model", default=None)
     run_task.add_argument("--codex-sandbox", choices=["read-only", "workspace-write", "danger-full-access"], default="workspace-write")
     run_task.add_argument("--i-accept-full-access", action="store_true", dest="i_accept_full_access")
@@ -10542,7 +10936,9 @@ def build_parser() -> argparse.ArgumentParser:
     run_task.add_argument("--skip-executor", action="store_true")
     run_task.add_argument("--record-session", action="store_true")
     run_task.add_argument("--force-deps", action="store_true")
-    run_task.add_argument("--max-worker-seconds", type=int, default=0)
+    run_task.add_argument("--max-worker-seconds", type=int, default=None)
+    run_task.add_argument("--no-worker-timeout", action="store_true")
+    run_task.add_argument("--confinement-evidence", type=Path)
     run_task.add_argument("--repair-context", default=None)
     run_task.add_argument("--create-pr", action="store_true")
     run_task.add_argument("--final-state", choices=["integration_ready", "ready_for_review"], default="ready_for_review")
@@ -10583,6 +10979,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str]) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "codex_model", None) is not None:
+        raise SystemExit("codex_model_flag_unsupported")
     return int(args.func(args))
 
 

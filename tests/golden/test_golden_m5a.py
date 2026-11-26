@@ -64,11 +64,11 @@ class GoldenM5aTests(unittest.TestCase):
 
     def test_interface_descriptor_and_pack_compat_mismatch(self) -> None:
         descriptor = json.loads((ROOT / "contracts/kernel_interface.json").read_text(encoding="utf-8"))
-        self.assertEqual(descriptor["kernel_version"], "2.0.0")
+        self.assertEqual(descriptor["kernel_version"], "3.0.0")
         self.assertEqual(descriptor["task_schema_version"], "research_swarm.task.v2")
         self.assertIn("run", descriptor["manifest_schema_versions"])
         self.assertEqual(descriptor["gate_registration_api_version"], "1.0.0")
-        self.assertEqual(descriptor["executor_config_version"], "2.0.0")
+        self.assertEqual(descriptor["executor_config_version"], "3.0.0")
         self.assertIn("refs/swarm/claims/<program>/T###", descriptor["reserved_claim_ref_namespaces"])
         self.assertEqual(descriptor["reserved_claim_ref_namespace_policy"]["status"], "documentation_only")
         self.assertFalse(descriptor["reserved_claim_ref_namespace_policy"]["multi_program_runtime_implemented"])
@@ -90,7 +90,7 @@ class GoldenM5aTests(unittest.TestCase):
             ):
                 shutil.copyfile(ROOT / relpath, kernel_root / relpath)
             executing_descriptor = dict(descriptor)
-            executing_descriptor["kernel_version"] = "3.0.0"
+            executing_descriptor["kernel_version"] = "4.0.0"
             (kernel_root / "contracts/kernel_interface.json").write_text(
                 json.dumps(executing_descriptor, indent=2, sort_keys=True) + "\n",
                 encoding="utf-8",
@@ -103,7 +103,7 @@ class GoldenM5aTests(unittest.TestCase):
             )
             self.assertFalse(result.ok)
             self.assertIn(
-                "kernel_version_mismatch:3.0.0:requires:>=2.0.0,<3.0.0",
+                "kernel_version_mismatch:4.0.0:requires:>=3.0.0,<4.0.0",
                 result.details["failures"],
             )
             self.assertEqual(

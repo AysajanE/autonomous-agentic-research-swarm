@@ -13,6 +13,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import time
+import uuid
 from typing import Callable
 
 
@@ -145,6 +146,8 @@ def is_kernel_runtime_path(repo: Path, path: str) -> bool:
 
 
 def _write_binding(path: Path, record: dict) -> None:
+    from swarm import _redact_host_paths
+    record = _redact_host_paths(record, path.parents[len(BINDING_DIRECTORY.parts)])
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -327,6 +330,8 @@ def invoke_claude(
     before_record: Callable[[], None] | None = None,
 ) -> tuple[str, dict]:
     """Journal actual CLI telemetry even on failure; never parse stdout as prose."""
+    from swarm import _invoke_executor, _host_configuration, _transcript_record, _redact_host_paths, _executor_output_bytes
+
     binding = {
         "alias": argv[argv.index("--model") + 1],
         "effort": argv[argv.index("--effort") + 1] if "--effort" in argv else None,
@@ -340,24 +345,28 @@ def invoke_claude(
     error = None
     returncode = None
     stderr_tail = ""
+    raw_output = ""
+    timed_out = False
+    host_configuration = _host_configuration("claude")
+    caught = None
     try:
         repo = primary_checkout(repo)
         env = dict(env)
         if contains_mock_science():
             env[MOCK_SCIENCE_ENV] = "1"
         if argv[0] not in _CLI_VERSIONS:
-            version = subprocess.run([argv[0], "--version"], cwd=str(cwd), env=env,
-                                     capture_output=True, text=True, timeout=timeout)
+            version = _invoke_executor(command=[argv[0], "--version"], cwd=cwd, env=env,
+                                       timeout_seconds=timeout, merge_stderr=False)
             if version.returncode or not version.stdout.strip():
                 raise ValueError("claude_version_unavailable")
             _CLI_VERSIONS[argv[0]] = version.stdout.strip()
         binding["cli_version"] = _CLI_VERSIONS[argv[0]]
         check_binding(repo, role, binding, preflight=True)
-        cp = subprocess.run(argv, cwd=str(cwd), env=env, capture_output=True, text=True,
-                            timeout=timeout, input=prompt)
+        cp = _invoke_executor(command=argv, cwd=cwd, env=env, timeout_seconds=timeout,
+                              merge_stderr=False, input_text=prompt)
         returncode = cp.returncode
-        stderr_tail = (cp.stderr or "").replace(str(Path.home()), "<HOME>")
-        stderr_tail = re.sub(r"/(?:Users|home)/[^/\s]+", "<HOME>", stderr_tail)[-2000:]
+        raw_output = getattr(cp, "raw_stdout", cp.stdout or "")
+        stderr_tail = str(_redact_host_paths(cp.stderr or "", cwd))[-2000:]
         if cp.returncode:
             # Keep allowlisted usage if a failed call supplied an envelope, but
             # never replace its exit diagnostics with a JSON parsing error.
@@ -377,14 +386,29 @@ def invoke_claude(
         check_binding(repo, role, binding)
         return response, binding
     except Exception as exc:
+        caught = exc
         error = str(exc)
+        if isinstance(exc, subprocess.TimeoutExpired):
+            timed_out = True
+            returncode = -9
+            raw_output = exc.stdout or ""
+            stderr_tail = str(_redact_host_paths(_executor_output_bytes(exc.stderr).decode("utf-8", errors="replace"), cwd))[-2000:]
         raise
     finally:
         if before_record is not None:
             before_record()
         binding["wall_clock_seconds"] = round(time.perf_counter() - started, 3)
-        append_event(repo, {"event": f"{role}_invocation", "role": role, "backend": "claude",
-                            "binding": binding, "error": error, "returncode": returncode, "stderr_tail": stderr_tail})
+        binding["host_configuration"] = host_configuration
+        binding["transcript"] = _transcript_record(repo, f"{role}_{uuid.uuid4().hex}", raw_output)
+        binding["returncode"] = returncode
+        binding["timed_out"] = timed_out
+        binding["stderr_tail"] = stderr_tail
+        if caught is not None:
+            caught.call_record = binding
+        append_event(repo, _redact_host_paths({"event": f"{role}_invocation", "role": role, "backend": "claude",
+                            "binding": binding, "error": error, "returncode": returncode, "stderr_tail": stderr_tail,
+                            "timed_out": timed_out, "elapsed_seconds": binding["wall_clock_seconds"],
+                            "host_configuration": host_configuration, "transcript": binding["transcript"]}, cwd))
 
 
 def _utc_now_iso() -> str:
@@ -435,6 +459,8 @@ def append_event(
     record["actor_session"] = (
         actor_session if actor_session is not None else event.get("actor_session")
     )
+    from swarm import _redact_host_paths
+    record = _redact_host_paths(record, Path(repo))
     _append_json_line(Path(repo) / (journal_path or EVENT_JOURNAL_PATH), record)
     return record
 

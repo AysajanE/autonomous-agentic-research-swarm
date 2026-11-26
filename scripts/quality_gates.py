@@ -61,6 +61,7 @@ SWARM_RUN_MANIFEST_SCHEMA_VERSION = manifest_schema_version("run", Path(__file__
 SWARM_RUN_MANIFEST_SCHEMA_VERSION_V1 = "research_swarm.runtime_run_manifest.v1"
 JUDGE_REVIEW_LOG_SCHEMA_VERSION = manifest_schema_version("judge_review", Path(__file__).resolve().parents[1])
 JUDGE_REVIEW_LOG_SCHEMA_VERSION_V1 = "research_swarm.judge_review_log.v1"
+JUDGE_REVIEW_LOG_SCHEMA_VERSION_V2 = "research_swarm.judge_review_log.v2"
 PROCESSED_MANIFEST_SCHEMA_VERSION = manifest_schema_version("processed", Path(__file__).resolve().parents[1])
 MANIFEST_REBASELINE_SCHEMA_VERSION = "research_swarm.manifest_rebaseline.v1"
 VALIDATION_REPORT_SCHEMA_VERSION = "research_swarm.validation_report.v2"
@@ -1924,16 +1925,29 @@ def _validate_judge_review_log(path: Path, contract: FrameworkContract) -> list[
     schema_version = payload.get("schema_version")
     if schema_version not in {
         JUDGE_REVIEW_LOG_SCHEMA_VERSION_V1,
+        JUDGE_REVIEW_LOG_SCHEMA_VERSION_V2,
         JUDGE_REVIEW_LOG_SCHEMA_VERSION,
     }:
         failures.append(f"{path}:invalid_schema_version:{payload.get('schema_version')}")
-    elif schema_version == JUDGE_REVIEW_LOG_SCHEMA_VERSION_V1 and path.as_posix() not in _historical_exemption_entries("review_logs"):
-        failures.append(f"{path}:unexempted_v1_schema")
-    if schema_version in {JUDGE_REVIEW_LOG_SCHEMA_VERSION_V1, JUDGE_REVIEW_LOG_SCHEMA_VERSION}:
+    elif schema_version != JUDGE_REVIEW_LOG_SCHEMA_VERSION:
+        expected = _historical_exemption_hashes("review_logs").get(path.as_posix())
+        if expected is None:
+            reason = "unexempted_v1_schema" if schema_version == JUDGE_REVIEW_LOG_SCHEMA_VERSION_V1 else "unexempted_superseded_schema"
+            failures.append(f"{path}:{reason}")
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            failures.append(f"{path}:historical_exemption_hash_mismatch")
+        manifest_rel = payload.get("task", {}).get("run_manifest_path")
+        manifest_path = Path(manifest_rel) if isinstance(manifest_rel, str) else None
+        expected_run = _historical_exemption_hashes("run_manifests").get(manifest_rel)
+        if (manifest_path is None or expected_run is None or not manifest_path.is_file()
+                or hashlib.sha256(manifest_path.read_bytes()).hexdigest() != expected_run):
+            failures.append(f"{path}:superseded_review_for_unexempted_run")
+    if schema_version in {JUDGE_REVIEW_LOG_SCHEMA_VERSION_V1, JUDGE_REVIEW_LOG_SCHEMA_VERSION_V2, JUDGE_REVIEW_LOG_SCHEMA_VERSION}:
         schema_name = (
             "judge_review_log_v1.yaml"
             if schema_version == JUDGE_REVIEW_LOG_SCHEMA_VERSION_V1
-            else "judge_review_log_v2.json"
+            else "judge_review_log_v2.json" if schema_version == JUDGE_REVIEW_LOG_SCHEMA_VERSION_V2
+            else "judge_review_log_v3.json"
         )
         failures.extend(
             f"{path}:schema:{issue}"
@@ -1991,6 +2005,99 @@ def _validate_judge_review_log(path: Path, contract: FrameworkContract) -> list[
             failures.append(f"{path}:approve_without_done")
 
     return failures
+
+
+def gate_project_interpreter() -> GateResult:
+    from swarm import _project_interpreter
+    try:
+        interpreter = _project_interpreter(Path.cwd())
+        ok = Path(sys.executable).resolve() == Path(interpreter["path"])
+        return GateResult(ok=ok, details={"interpreter": interpreter,
+                          "failures": [] if ok else ["interpreter_mismatch:gate_runtime"]})
+    except (OSError, ValueError) as exc:
+        return GateResult(ok=False, details={"failures": [str(exc)]})
+
+
+def _run_record_has_host_path(text: str) -> bool:
+    from swarm_taskfile import run_record_host_paths
+    def strings(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, list):
+            for item in value:
+                yield from strings(item)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                yield str(key)
+                yield from strings(item)
+    try:
+        values = list(strings(json.loads(text)))
+    except ValueError:
+        values = []
+        for line in text.splitlines():
+            try:
+                values.extend(strings(json.loads(line)))
+            except ValueError:
+                values.append(line)
+    return any(run_record_host_paths(value) for value in values)
+
+
+def gate_run_record_host_paths() -> GateResult:
+    framework = json.loads(Path("contracts/framework.json").read_text())
+    review = framework.get("review_bundle", {})
+    roots = {value for key, value in review.items()
+             if key.endswith("_dir") and isinstance(value, str)}
+    roots.update(path for path in framework.get("operator_owned_shared_surfaces", [])
+                 if isinstance(path, str) and path.endswith("/")
+                 and Path(path).name in {"swarm_runs", "reviews", "referee_reports",
+                     "referee_calibration_runs", "events", "integrity_audit", "recall_audit", "binding"})
+    failures = []
+    legacy_path = Path("contracts/run_record_host_path_legacy.json")
+    legacy = {}
+    try:
+        pack = json.loads(Path("contracts/pack.json").read_text())
+        pin = pack.get("integrity", {}).get("run_record_host_path_legacy_sha256")
+        if legacy_path.exists():
+            raw = legacy_path.read_bytes()
+            if not pin:
+                failures.append("run_record_host_path_legacy_pin_missing")
+            elif hashlib.sha256(raw).hexdigest() != pin:
+                failures.append("run_record_host_path_legacy_pin_mismatch")
+            else:
+                payload = json.loads(raw)
+                issues = _schema_failures(payload, Path(__file__).resolve().parents[1] /
+                                          "contracts/schemas/run_record_host_path_legacy_v1.json")
+                failures.extend(f"run_record_host_path_legacy_schema:{issue}" for issue in issues)
+                if not issues:
+                    paths = [item["path"] for item in payload["records"]]
+                    if paths != sorted(set(paths)) or any(".." in Path(path).parts for path in paths):
+                        failures.append("run_record_host_path_legacy_paths_invalid")
+                    else:
+                        legacy = {item["path"]: item["sha256"] for item in payload["records"]}
+        elif pin:
+            failures.append("run_record_host_path_legacy_missing")
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        failures.append(f"run_record_host_path_legacy_invalid:{type(exc).__name__}")
+    for rel, digest in legacy.items():
+        path = Path(rel)
+        if not path.is_file():
+            failures.append(f"run_record_host_path_legacy_record_missing:{rel}")
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            failures.append(f"run_record_host_path_legacy_record_changed:{rel}")
+    cp = subprocess.run(["git", "ls-files", "-z", "--", *roots], capture_output=True,
+                        stdin=subprocess.DEVNULL, check=False)
+    if cp.returncode:
+        return GateResult(ok=False, details={"failures": ["run_record_inventory_unavailable"]})
+    for raw_path in cp.stdout.split(b"\0"):
+        if not raw_path:
+            continue
+        path = Path(os.fsdecode(raw_path))
+        if path.is_file():
+            raw = path.read_bytes()
+            if _run_record_has_host_path(raw.decode("utf-8", errors="replace")):
+                if legacy.get(path.as_posix()) != hashlib.sha256(raw).hexdigest():
+                    failures.append(f"host_path_in_run_record:{path.as_posix()}")
+    return GateResult(ok=not failures, details={"failures": failures})
 
 
 def gate_framework_contract() -> GateResult:
@@ -2194,7 +2301,7 @@ def gate_repo_structure() -> GateResult:
         "contracts/schemas/swarm_run_manifest_v1.yaml",
         "contracts/schemas/swarm_run_manifest_v2.json",
         "contracts/schemas/judge_review_log_v1.yaml",
-        "contracts/schemas/judge_review_log_v2.json",
+        "contracts/schemas/judge_review_log_v3.json",
         "contracts/schemas/claims_v1.yaml",
         "contracts/schemas/integrity_audit_v1.json",
         "contracts/schemas/literature_manifest_v1.json",
@@ -3163,6 +3270,21 @@ def gate_referee_report_validity() -> GateResult:
         prefix = path.as_posix()
         if error is not None or not isinstance(report, dict):
             failures.append(f"{prefix}:{error or 'not_object'}")
+            continue
+        if report.get("schema_version") == "research_swarm.referee_report.v1":
+            expected = _historical_exemption_hashes("referee_reports").get(prefix)
+            if expected is None:
+                failures.append(f"{prefix}:unexempted_superseded_schema")
+            elif hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                failures.append(f"{prefix}:historical_exemption_hash_mismatch")
+            failures.extend(f"{prefix}:schema:{issue}" for issue in _schema_failures(report, Path("contracts/schemas/referee_report_v1.json")))
+            manifest_rel = report.get("run_manifest_path")
+            manifest_path = Path(manifest_rel) if isinstance(manifest_rel, str) else None
+            expected_run = _historical_exemption_hashes("run_manifests").get(manifest_rel)
+            if (manifest_path is None or expected_run is None or not manifest_path.is_file()
+                    or hashlib.sha256(manifest_path.read_bytes()).hexdigest() != expected_run):
+                failures.append(f"{prefix}:superseded_review_for_unexempted_run")
+            # Historical votes never join the current panel's vote sets.
             continue
         required_fields = {
             "schema_version", "task_id", "actor", "session_id", "referee_family",
@@ -10360,7 +10482,7 @@ def _paper_registry_passing_failures(
     if error is not None or report is None:
         failures.append(_science_failure("paper_registry_passing_referee_invalid", subject=subject, actual=error))
         return failures
-    for issue in _schema_failures(report, repo / "contracts" / "schemas" / "referee_report_v1.json"):
+    for issue in _schema_failures(report, repo / "contracts" / "schemas" / "referee_report_v2.json"):
         failures.append(
             _science_failure(
                 "paper_registry_passing_referee_schema_violation",
@@ -11147,6 +11269,8 @@ def gate_bt2_bar() -> GateResult:
 
 
 _CORE_GATE_NAMES = (
+    "project_interpreter",
+    "run_record_host_paths",
     "pack_compat",
     "scaffold_safety",
     "framework_contract",
@@ -11279,6 +11403,8 @@ def _collect_gate_results(*, task_kind: str | None = None) -> dict[str, GateResu
     mode = _parse_project_mode(Path("contracts/project.yaml")) or "empirical"
     active = set(_active_gates(mode, task_kind))
     functions = {
+        "project_interpreter": gate_project_interpreter,
+        "run_record_host_paths": gate_run_record_host_paths,
         "pack_compat": gate_pack_compat,
         "scaffold_safety": gate_scaffold_safety,
         "framework_contract": gate_framework_contract,

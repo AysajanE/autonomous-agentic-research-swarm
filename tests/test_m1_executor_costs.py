@@ -27,7 +27,6 @@ GREEN_GATE = 'python scripts/noop_gate.py'
 def _run_args(
     task_id: str,
     *,
-    model: str | None = None,
     record_session: bool = False,
 ) -> argparse.Namespace:
     return argparse.Namespace(
@@ -35,7 +34,7 @@ def _run_args(
         remote="origin",
         base_branch="main",
         executor_backend="mock",
-        codex_model=model,
+        codex_model=None,
         codex_sandbox="workspace-write",
         unattended=False,
         skip_executor=False,
@@ -259,25 +258,15 @@ class M1ExecutorCostsTests(unittest.TestCase):
             self.assertEqual(session["argv"], ["mock", ".orchestrator/mock_transcripts/T976.json"])
 
     def test_parse_codex_usage_synthetic_samples(self) -> None:
-        # Synthetic parser fixtures; these strings are not claims about a vendor format.
-        samples = (
-            (
-                "analysis complete\ninput tokens: 1,234\noutput tokens: 567\ntokens used: 1,801\n",
-                {"input_tokens": 1234, "output_tokens": 567, "source": "parsed"},
-            ),
-            (
-                "tokens used — input: 80_000 output: 9_001\n",
-                {"input_tokens": 80000, "output_tokens": 9001, "source": "parsed"},
-            ),
-        )
-        for stdout, expected in samples:
-            with self.subTest(stdout=stdout):
-                self.assertEqual(swarm._parse_codex_usage(stdout), expected)
-        self.assertIsNone(swarm._parse_codex_usage("garbage output\n"))
-        self.assertIsNone(swarm._parse_codex_usage("tokens used: 1,000\n"))
+        for text in ("analysis complete\ninput tokens: 1,234\noutput tokens: 567\ntokens used: 1,801\n",
+                     "tokens used — input: 80_000 output: 9_001\n", "garbage output\n", "tokens used: 1,000\n"):
+            with self.subTest(text=text):
+                self.assertIsNone(swarm._parse_codex_usage(text))
+        self.assertEqual(swarm._parse_codex_usage("tokens used\n1,000\n"),
+                         {"source": "executor_reported", "total_tokens": 1000})
 
-    def test_pricing_estimate_and_missing_pricing(self) -> None:
-        cases = ((True, 4.0), (False, None))
+    def test_pricing_configuration_never_invents_measured_cost(self) -> None:
+        cases = ((True, None), (False, None))
         for with_pricing, expected_cost in cases:
             with self.subTest(with_pricing=with_pricing):
                 with tempfile.TemporaryDirectory() as tmp:
@@ -312,18 +301,12 @@ class M1ExecutorCostsTests(unittest.TestCase):
                     )
                     init_git_fixture_repo(root)
 
-                    result = self._run_task(root, _run_args("T977", model="fixture-model"))
+                    result = self._run_task(root, _run_args("T977"))
 
                     self.assertEqual(result, 0)
                     _, manifest = _load_manifest(root, "T977")
-                    if expected_cost is None:
-                        self.assertNotIn("estimated_cost_usd", manifest["usage"])
-                        self.assertNotIn("pricing_source", manifest["usage"])
-                    else:
-                        self.assertEqual(manifest["usage"]["estimated_cost_usd"], expected_cost)
-                        self.assertEqual(
-                            manifest["usage"]["pricing_source"], "framework_contract"
-                        )
+                    self.assertNotIn("estimated_cost_usd", manifest["usage"])
+                    self.assertNotIn("pricing_source", manifest["usage"])
 
     def test_costs_json_aggregates_usage_and_missing_runs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -340,7 +323,7 @@ class M1ExecutorCostsTests(unittest.TestCase):
                     "wall_clock_seconds": 1.25,
                     "input_tokens": 100,
                     "output_tokens": 25,
-                    "estimated_cost_usd": 0.125,
+                    "cost_usd": 0.125,
                     "source": "mock_transcript",
                     "pricing_source": "framework_contract",
                 },
@@ -369,7 +352,7 @@ class M1ExecutorCostsTests(unittest.TestCase):
             self.assertEqual(payload["total"]["wall_clock_seconds"], 1.25)
             self.assertEqual(payload["total"]["input_tokens"], 100)
             self.assertEqual(payload["total"]["output_tokens"], 25)
-            self.assertEqual(payload["total"]["estimated_cost_usd"], 0.125)
+            self.assertEqual(payload["total"]["cost_usd"], 0.125)
             self.assertEqual(payload["total"]["runs_without_usage"], 1)
             self.assertEqual(payload["by_task_id"]["T978"]["run_count"], 1)
             self.assertEqual(payload["by_workstream"]["W2"]["runs_without_usage"], 1)
@@ -410,7 +393,7 @@ class M1ExecutorCostsTests(unittest.TestCase):
                 remote="origin",
                 base_branch="main",
                 executor_backend="mock",
-                codex_model="fixture-model",
+                codex_model=None,
                 codex_sandbox="workspace-write",
                 unattended=False,
                 max_worker_seconds=0,

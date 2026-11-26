@@ -105,7 +105,9 @@
       "search_queries",
       "inclusion_criteria",
       "search_family",
-      "recall_audit_of"
+      "recall_audit_of",
+      "executor_backend",
+      "max_worker_seconds"
     ]
   },
   "task_file_policy": {
@@ -273,7 +275,19 @@
         "note": "task-level non-authoring-family referee; manuscript release additionally requires a separately configured third family",
         "effort": "xhigh"
       }
-    ]
+    ],
+    "worker": {
+      "backend": "claude",
+      "command": "claude",
+      "model": "fable",
+      "effort": "xhigh"
+    },
+    "operator": {
+      "backend": "claude",
+      "command": "claude",
+      "model": "fable",
+      "effort": "xhigh"
+    }
   },
   "model_families": {
     "claude": [

@@ -473,13 +473,13 @@ class IntegrityAuditTest(unittest.TestCase):
             claims["claims"][0]["manuscript_numeric_literals"] = ["11.68%"]
             claims["claims"][0]["recomputation_roles"] = {"pre_dencun_mean_str": "11.68%"}
             write_json(root, "contracts/claims.yaml", claims)
-            transcript = json.loads(args.mock_transcript.read_text())
+            load_transcript = integrity_audit._load_transcript
 
             def inspect_scrub(**kwargs):
                 scratch = kwargs["scratch"]
                 for relpath in ("contracts/claims.yaml", "reports/paper", "reports/tables", "reports/figures", "reports/validation"):
                     self.assertFalse((scratch / relpath).exists(), relpath)
-                return transcript
+                return load_transcript(**kwargs)
 
             with mock.patch.object(integrity_audit, "_load_transcript", side_effect=inspect_scrub):
                 report = integrity_audit.run_audit(args)
@@ -526,11 +526,11 @@ class IntegrityAuditTest(unittest.TestCase):
             root = Path(tmp) / "repo"
             root.mkdir()
             args = self._audit_fixture(root)
-            transcript = json.loads(args.mock_transcript.read_text())
+            load_transcript = integrity_audit._load_transcript
 
-            def mutate_repo(**_kwargs):
+            def mutate_repo(**kwargs):
                 write_text(root, "outside-audit.txt", "mutation\n")
-                return transcript
+                return load_transcript(**kwargs)
 
             with mock.patch.object(integrity_audit, "_load_transcript", side_effect=mutate_repo):
                 report = integrity_audit.run_audit(args)

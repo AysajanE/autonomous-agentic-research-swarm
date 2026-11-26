@@ -27,7 +27,8 @@ def envelope(result, model="example-model-a"):
 
 
 def cli_stub(result, model="example-model-a"):
-    def run(argv, **kwargs):
+    def run(argv=None, command=None, **kwargs):
+        argv = command if command is not None else argv
         return subprocess.CompletedProcess(argv, 0, "fixture CLI 9.8.7" if argv[-1] == "--version" else envelope(result, model), "")
     return run
 
@@ -81,7 +82,7 @@ class RoutingTests(RoutingRejectionCases, unittest.TestCase):
             self.assertNotIn("-m", default)
             self.assertNotIn("--model", default)
             self.assertNotIn("--effort", default)
-            self.assertIn("operator-override", swarm._codex_exec_cmd(model="operator-override", **base))
+            self.assertNotIn("operator-override", swarm._codex_exec_cmd(model="operator-override", **base))
 
     def test_every_role_records_actual_envelope_and_cached_version(self):
         results = {"planner": '```json\n{"proposals": []}\n```',
@@ -92,7 +93,7 @@ class RoutingTests(RoutingRejectionCases, unittest.TestCase):
                 root = self.root(tmp)
                 swarm_events._CLI_VERSIONS.clear()
                 with (mock.patch.object(swarm, "_which_or_none", return_value="fixture-cli"),
-                      mock.patch.object(subprocess, "run", side_effect=cli_stub(result)) as run):
+                      mock.patch("swarm._invoke_executor", side_effect=cli_stub(result)) as run):
                     outcome = self.invoke(role, root)
                     again = self.invoke(role, root)
                 if role != "integrity_audit":
@@ -101,9 +102,9 @@ class RoutingTests(RoutingRejectionCases, unittest.TestCase):
                     binding = outcome.binding
                 else:
                     binding = outcome["binding"]
-                self.assertEqual(sum(call.args[0][-1] == "--version" for call in run.call_args_list), 1)
-                invocation = next(call for call in run.call_args_list if "input" in call.kwargs)
-                self.assertEqual(binding["prompt_sha256"], hashlib.sha256(invocation.kwargs["input"].encode()).hexdigest())
+                self.assertEqual(sum(call.kwargs["command"][-1] == "--version" for call in run.call_args_list), 1)
+                invocation = next(call for call in run.call_args_list if "input_text" in call.kwargs)
+                self.assertEqual(binding["prompt_sha256"], hashlib.sha256(invocation.kwargs["input_text"].encode()).hexdigest())
                 self.assertEqual(binding["resolved_models"], ["example-model-a"])
                 self.assertEqual((binding["input_tokens"], binding["output_tokens"], binding["cost_usd"]), (41, 17, .125))
                 self.assertEqual(binding["cli_version"], "fixture CLI 9.8.7")
@@ -115,17 +116,18 @@ class RoutingTests(RoutingRejectionCases, unittest.TestCase):
                 event = next(event for event in events if event["event"] == f"{role}_invocation")
                 self.assertEqual(event["binding"], binding)
                 if role == "referee":
-                    self.assertIn('Return referee_family exactly as "claude".', invocation.kwargs["input"])
+                    self.assertIn('Return referee_family exactly as "claude".', invocation.kwargs["input_text"])
                     self.assertTrue(record["instruction_sha256s"])
 
     def test_non_json_stdout_fails_closed_for_every_role(self):
         for role in ("planner", "referee", "integrity_audit"):
             with self.subTest(role=role), tempfile.TemporaryDirectory() as tmp:
                 root = self.root(tmp)
-                def run(argv, **kwargs):
+                def run(argv=None, command=None, **kwargs):
+                    argv = command if command is not None else argv
                     return subprocess.CompletedProcess(argv, 0, "fixture CLI" if argv[-1] == "--version" else '```json\n{"proposals": []}\n```', "")
                 with (mock.patch.object(swarm, "_which_or_none", return_value="fixture-cli"),
-                      mock.patch.object(subprocess, "run", side_effect=run)):
+                      mock.patch("swarm._invoke_executor", side_effect=run)):
                     if role == "integrity_audit":
                         with self.assertRaisesRegex(ValueError, "claude_output_not_json"):
                             self.invoke(role, root)
@@ -135,7 +137,8 @@ class RoutingTests(RoutingRejectionCases, unittest.TestCase):
                         self.assertEqual(outcome.stdout, "claude_output_not_json")
                 self.assertFalse((root / f"reports/status/binding/{role}.json").exists())
                 events, _ = swarm_events.read_events(root)
-                self.assertEqual(events[-1]["error"], "claude_output_not_json")
+                event = next(event for event in reversed(events) if event["event"] == f"{role}_invocation")
+                self.assertEqual(event["error"], "claude_output_not_json")
 
     def test_binding_drift_requires_attributed_acceptance(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -143,7 +146,7 @@ class RoutingTests(RoutingRejectionCases, unittest.TestCase):
             result = '```json\n{"proposals": []}\n```'
             with mock.patch.object(swarm, "_which_or_none", return_value="fixture-cli"):
                 for model, expected in (("model-one", 0), ("model-two", 1)):
-                    with mock.patch.object(subprocess, "run", side_effect=cli_stub(result, model)):
+                    with mock.patch("swarm._invoke_executor", side_effect=cli_stub(result, model)):
                         outcome = self.invoke("planner", root)
                     self.assertEqual(outcome.returncode, expected, outcome.stdout)
                 self.assertIn("binding_drift:planner:pending_digest=", outcome.stdout)
@@ -155,7 +158,7 @@ class RoutingTests(RoutingRejectionCases, unittest.TestCase):
                 record = json.loads((root / "reports/status/binding/planner.json").read_text())
                 self.assertEqual(record["primary_model"], "model-two")
                 self.assertNotIn("pending_binding", record)
-                with mock.patch.object(subprocess, "run", side_effect=cli_stub(result, "model-two")):
+                with mock.patch("swarm._invoke_executor", side_effect=cli_stub(result, "model-two")):
                     self.assertEqual(self.invoke("planner", root).returncode, 0)
             events, _ = swarm_events.read_events(root)
             acceptance = next(event for event in events if event["event"] == "binding_accepted")
@@ -184,11 +187,11 @@ class RoutingTests(RoutingRejectionCases, unittest.TestCase):
             fixture.git("push", "origin", "main")
             def worker(_args):
                 self.assertTrue(swarm_events.CONTAINS_MOCK_SCIENCE.get())
-                code, summary = fixture.run_task("T991", executor_backend="mock", codex_model="explicit-override")
+                code, summary = fixture.run_task("T991", executor_backend="mock")
                 self.assertEqual(code, 0, summary)
                 manifest = json.loads((fixture.root / summary["run_manifest"]).read_text())
                 self.assertTrue(manifest["contains_mock_science"])
-                self.assertEqual(manifest["executor"]["model"], "explicit-override")
+                self.assertIsNone(manifest["executor"]["model"])
                 return {}
             with contextlib.ExitStack() as stack:
                 stack.enter_context(chdir(fixture.root))
@@ -218,19 +221,20 @@ class RoutingTests(RoutingRejectionCases, unittest.TestCase):
             (root / "contracts/framework.json").write_bytes((REPO_ROOT / "contracts/framework.json").read_bytes())
             args = referees._args(fixture.task_id, "claude")
             args.referee_backend = "claude"
-            def referee_cli(argv, **kwargs):
+            def referee_cli(argv=None, command=None, **kwargs):
+                argv = command if command is not None else argv
                 if argv[0] == "claude":
                     return cli_stub('```json\n' + json.dumps(transcript) + '\n```')(argv, **kwargs)
                 return original_run(argv, **kwargs)
             with (referees._fixture_root(root), contextlib.redirect_stdout(io.StringIO()),
                   mock.patch.object(swarm, "_which_or_none", return_value="fixture-cli"),
-                  mock.patch.object(subprocess, "run", side_effect=referee_cli)):
+                  mock.patch("swarm._invoke_executor", side_effect=referee_cli)):
                 self.assertEqual(swarm.cmd_referee_task(args), 0)
             _, report = fixture.latest_report()
             events, _ = swarm_events.read_events(root)
             invocation = next(event for event in events if event["event"] == "referee_invocation")
             self.assertEqual(report["binding"], invocation["binding"])
-            self.assertEqual(quality_gates._schema_failures(report, REPO_ROOT / "contracts/schemas/referee_report_v1.json"), [])
+            self.assertEqual(quality_gates._schema_failures(report, REPO_ROOT / "contracts/schemas/referee_report_v2.json"), [])
         for tamper in (False, True):
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -240,7 +244,8 @@ class RoutingTests(RoutingRejectionCases, unittest.TestCase):
                 (root / "contracts/prompts").mkdir(parents=True)
                 (root / "contracts/prompts/integrity_auditor.md").write_bytes((REPO_ROOT / "contracts/prompts/integrity_auditor.md").read_bytes())
                 args.backend = "claude"
-                def audit_cli(argv, **kwargs):
+                def audit_cli(argv=None, command=None, **kwargs):
+                    argv = command if command is not None else argv
                     if argv[0] == "claude":
                         if tamper and argv[-1] != "--version":
                             target = root / "reports/status/events/unauthorized.json"
@@ -248,7 +253,7 @@ class RoutingTests(RoutingRejectionCases, unittest.TestCase):
                             target.write_text("unauthorized model write")
                         return cli_stub(transcript)(argv, **kwargs)
                     return original_run(argv, **kwargs)
-                with mock.patch.object(subprocess, "run", side_effect=audit_cli):
+                with mock.patch("swarm._invoke_executor", side_effect=audit_cli):
                     report = integrity_audit.run_audit(args)
                 self.assertEqual(report["status"], "block" if tamper else "pass", report["failures"])
                 if tamper:
@@ -262,19 +267,20 @@ class RoutingTests(RoutingRejectionCases, unittest.TestCase):
     def test_failed_cli_still_records_reported_usage(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            def run(argv, **kwargs):
+            def run(argv=None, command=None, **kwargs):
+                argv = command if command is not None else argv
                 if argv[-1] == "--version":
                     return subprocess.CompletedProcess(argv, 0, "CLI fixture", "")
                 payload = json.loads(envelope("quota failure"))
                 payload["is_error"] = True
                 return subprocess.CompletedProcess(argv, 1, json.dumps(payload), "")
-            with mock.patch.object(subprocess, "run", side_effect=run), self.assertRaisesRegex(ValueError, "claude_cli_failed:1"):
+            with mock.patch("swarm._invoke_executor", side_effect=run), self.assertRaisesRegex(ValueError, "claude_cli_failed:1"):
                 swarm_events.invoke_claude(repo=root, cwd=root, role="planner", argv=["fixture", "--model", "fable"], prompt="prompt", env={}, timeout=1)
             events, _ = swarm_events.read_events(root)
             self.assertEqual(events[-1]["binding"]["input_tokens"], 41)
             self.assertEqual(events[-1]["binding"]["cost_usd"], .125)
             self.assertFalse((root / "reports/status/binding/planner.json").exists())
-            with mock.patch.object(subprocess, "run", side_effect=cli_stub("retry succeeds")) as retry:
+            with mock.patch("swarm._invoke_executor", side_effect=cli_stub("retry succeeds")) as retry:
                 response, _ = swarm_events.invoke_claude(repo=root, cwd=root, role="planner", argv=["fixture", "--model", "fable"], prompt="prompt", env={}, timeout=1)
             self.assertEqual(response, "retry succeeds")
             retry.assert_called_once()

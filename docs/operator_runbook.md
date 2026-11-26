@@ -284,6 +284,8 @@ audit subprocess is actually launched inside it.
 The `runbook_staleness` gate parses the following machine-readable entries.
 Adding a kernel gate without adding its operator entry fails CI.
 
+- gate: project_interpreter
+- gate: run_record_host_paths
 - gate: pack_compat
 - gate: scaffold_safety
 - gate: framework_contract
@@ -341,3 +343,214 @@ Adding a kernel gate without adding its operator entry fails CI.
 - gate: text_overlap
 - gate: checklist_derivation
 - gate: bt2_bar
+
+
+## Invocation records and unattended Workers
+
+`Makefile` declares the project's single interpreter with `PYTHON ?= python3.11`.
+Task gates spelling `python` or `python3` resolve to that interpreter; `make`
+gates receive its resolved path as `PYTHON`. Each gate records the path and
+version. `project_interpreter` rejects a declaration or runtime mismatch with
+`interpreter_mismatch`. Use test discovery, including for a single file:
+
+```sh
+python3.11 -m unittest discover -s tests -p "test_m6_worker_invocation.py"
+python3.11 -m unittest discover -s tests
+python3.11 -m unittest discover -s tests/golden -p "test_*.py"
+```
+
+All existing Makefile test recipes already use discovery. Module-addressed tests
+can resolve an unrelated installed `tests` package; do not use that form.
+
+Worker and Operator tasks select `executor_backend: codex` or `claude` in
+frontmatter, with `--executor-backend` taking precedence. Claude family aliases
+and effort come only from `framework.json`'s `executors.worker` and
+`executors.operator`.
+Codex uses the machine's model/effort configuration: the kernel passes neither
+flag, and records only the model and effort in its startup banner, or null.
+Claude uses print mode, JSON output, strict empty MCP configuration, the
+Read/Glob/Grep/Edit/Write/Bash tool list and `bypassPermissions`. This allows
+unattended tool execution; it supplies no confinement. The tool's installed
+help is checked offline for both role argv forms.
+
+Every Worker/Operator has a four-hour default time limit. Task
+`max_worker_seconds` or `budgets.max_wall_clock` overrides it; launch
+`--max-worker-seconds` takes precedence. `--no-worker-timeout` explicitly removes
+the limit only when attended. Executors and gates have closed stdin; callers
+that deliver a prompt on stdin must write it and close it. Expiry terminates the
+process group and records `timed_out`, elapsed seconds, and a failed attempt.
+
+Codex always receives an explicit `sandbox_workspace_write.network_access`
+boolean. `effective_network.reported` preserves the startup sandbox line.
+The startup banner is bounded by two exact `--------` lines. Before the opening
+delimiter, the only accepted preamble forms are exactly
+`Reading additional input from stdin...` and a line beginning `OpenAI Codex v`.
+Any other preceding line or a missing closing delimiter invalidates the banner.
+Model, reasoning effort and sandbox readers, including the timeout path, all
+use this same banner parser.
+For contradiction detection only, the first block between exact delimiter
+lines is also checked regardless of preamble. A sandbox line reporting network
+access enabled while the task disallows it adds `network_isolation_mismatch`;
+it cannot populate reported fields or grant enforcement.
+A recognized line agreeing with the task is `executor_sandbox_reported`;
+unparseable output is `requested_only`. A contradictory report blocks with
+`network_isolation_mismatch`. Unattended live runs refuse `requested_only`.
+Claude has no sandbox banner and therefore refuses unattended host execution.
+`--confinement-evidence FILE` accepts a caller's JSON evidence with
+`"enforced": true`, records its SHA256, and selects `os_confined` plus
+`host_configuration.mode: isolated_profile`. Invalid evidence fails closed.
+This argument records evidence of confinement supplied by another component;
+it does not create confinement or change any tool's actual access.
+
+Codex usage comes only from the final two non-empty stderr lines: exactly
+`tokens used` and an integer (commas may separate thousands). Stdout, activity
+text, generic labels and earlier usage blocks supply no counters. The text format preserves the visible transcript and the
+sandbox banner needed for the network check; JSON-only output would omit that
+banner. Claude Worker usage and cost come from the JSON envelope, preserving
+the complete envelope and visible result in the raw store. Input, cached input,
+output, and total are recorded when given. A total alone remains a total.
+`usage.source` is `executor_reported` or `unavailable` for live Workers. No price
+table supplies a measured cost. `costs` and `status` expose the captured figures.
+On timeout, usage is unavailable even if partial activity ends like a trailer.
+Task token and cost budgets accumulate attempts and emit `budget_breach`.
+Unattended Codex launches with a cost budget fail before execution with
+`budget_unenforceable:max_cost_usd`; attended launches record a warning. Missing
+budget measurements after any call likewise block unattended or warn attended.
+
+Raw Worker, Operator, Planner, referee and standalone integrity-auditor transcripts live under ignored
+`.swarm/run_store/`. The committed record holds their SHA256, byte length and a
+maximum 16 KiB excerpt, with checkout/home paths replaced by `<CHECKOUT>` and
+`<HOME>`. The run record's command and gate diagnostics are redacted too. Judge
+and merge readers use the raw file when present (`transcript: run_store`),
+check its hash and length, and otherwise use the committed excerpt
+(`transcript: excerpt_only`). The referee always receives the committed excerpt,
+before sampled hashes are redacted, and never receives raw Worker text.
+`run_record_host_paths` scans directories configured by `review_bundle` and
+Operator-owned record directories in the framework contract. It refuses absolute
+POSIX paths, excluding non-file URLs, placeholders, the interpreter roots `/usr/`, `/bin/`,
+`/opt/homebrew/`, and the exact absolute instruction/configuration names listed
+below. The exact tokens `/tmp` and `/dev/null` are allowed; `/tmp/` descendants
+are host paths. A slash needs a following path character, and `<` cannot start
+a path, so ordinary division and HTML closing tags pass.
+The sole detector is `swarm_taskfile.run_record_host_paths`, imported by both
+the writer and the gate. Before writing, `_redact_host_paths` replaces literal
+checkout/home roots wherever they occur (with a name boundary on the right;
+roots of length one or less are ignored), then replaces every remaining
+detector match with `<HOST_PATH>`. Relative identifiers are preserved. Shell
+option prefixes, redirections and escaped newline/tab/quote sequences are
+recognized boundaries; `file:` URLs receive no exemption. Claude envelopes are
+parsed and their strings redacted before any envelope tail is excerpted, so
+JSON escapes cannot retain a raw path. Codex command records replace only the
+prompt argument with `<prompt sha256=HEX>`, hashing its exact UTF-8 bytes.
+No checkout inventory, cwd or home determines the detector's policy.
+The reference pack grandfathers exactly the owner-ratified public historical
+records in `contracts/run_record_host_path_legacy.json`, schema
+`research_swarm.run_record_host_path_legacy.v1`. Its SHA256 is pinned by
+`contracts/pack.json` under `integrity.run_record_host_path_legacy_sha256`.
+Each entry binds a repo-relative path and its current SHA256; a changed or
+missing record, a changed list, or a list without its pin fails the gate.
+Absence of both list and pin means an empty list, as in every new scaffold.
+Growing the list requires changing the project pack pin, an owner-ratified
+contract change. Adding an entry is never the remedy for a new record with a host path: the kernel writes path-redacted records, and a record that
+still carries one is a defect. This project list is independent of the historical
+schema-exemption ledger and its pin. The gate stops the kernel and ordinary agent
+work from leaking host paths; it is not a defence against someone editing contracts.
+The kernel does not impose a blanket `contracts/**` Worker refusal: task ownership
+controls those paths; the executor control-plane denylist covers runtime evidence.
+The round-3 detector scan covered all 87 tracked records in the configured
+directories: the same 23 legacy records remain flagged, with no additions or
+removals. The legacy list and pack pin were unchanged.
+
+A mock executor's null `author_vendor` resolves to the `mock` authoring family;
+a manual executor remains unknown and cannot satisfy independence. A referee
+records Worker transcript input as `unavailable` when no nonempty excerpt is
+present, including a null transcript record.
+
+Host policy stays in force. Worker/Operator manifests, Planner call records,
+referee reports and standalone auditor reports inventory only these documented
+instruction/configuration names:
+
+- Codex: `~/.codex/AGENTS.md`, `~/.codex/AGENTS.override.md`,
+  `~/.codex/config.toml`, `~/.codex/memories/MEMORY.md`,
+  `~/.codex/memories/memory_summary.md`, `/etc/codex/AGENTS.md`, `/etc/codex/config.toml`,
+  `/etc/codex/managed_config.toml`, `/etc/codex/requirements.toml`.
+- Claude: `~/.claude/CLAUDE.md`, `~/.claude/settings.json`,
+  `~/.claude/settings.local.json`,
+  `/Library/Application Support/ClaudeCode/CLAUDE.md`,
+  `/Library/Application Support/ClaudeCode/managed-settings.json`,
+  `/etc/claude-code/CLAUDE.md`, `/etc/claude-code/managed-settings.json`.
+
+The block records `mode: user_level_loaded`, existence, byte length and SHA256;
+it stores no contents and never scans home directories or opens credential or
+token files. When set, `CODEX_HOME` and `CLAUDE_CONFIG_DIR` replace the respective
+user configuration roots; the same allowlisted basenames apply. Unallowlisted symlink targets are recorded without opening them; symlinks to
+other allowlisted files are hashed. Parent directory aliases are resolved into
+the allowlist without allowlisting arbitrary file targets. Existence comes only
+from `os.path.lexists`, so a missing name under an aliased parent stays absent.
+The inventory describes known
+configuration sources at launch, not proof that every optional file was read by
+the tool. Mock calls exercise the same record plumbing without invoking a model.
+Worker, Operator, Planner, referee and integrity-auditor calls use the same
+process runner, with closed stdin (or a
+prompt written and closed), a time limit, whole-group cleanup on failure or
+expiry, return code, elapsed time and a bounded redacted stderr tail. Planner,
+referee and auditor records bind the original JSON envelope in the private
+store, preserving its bytes rather than storing only the parsed response.
+Stderr diagnostics remain separate so they cannot modify the envelope's hash.
+The venue panel and reconstruction harness launch their own processes.
+
+## Review schema migration
+
+New Judge logs use `research_swarm.judge_review_log.v3` and new referee reports
+use `research_swarm.referee_report.v2`; both require `backend`. The previous
+schemas are restored byte for byte to commit `fc62b50`. A superseded artifact is
+accepted only at a hash-matching historical-ledger path and only for a likewise
+exempt run. It never joins a current review panel or satisfies a new run's review.
+Downstream projects with old artifacts must add them and their runs to their own
+historical exemption ledger and re-pin it as an owner-ratified migration. This
+repository's ledger and pin stay unchanged. The breaking migration sets `kernel_version` and `executor_config_version`
+to `3.0.0`; reference and downstream packs require `>=3.0.0,<4.0.0`.
+New calls include the network report/evidence, measured usage/source, reported
+model/effort, author vendor, host configuration, time-limit diagnostics,
+gate interpreter and hash/length/excerpt transcript fields. Downstream packs
+must ratify their own superseded artifacts and legacy host-path records,
+update the appropriate project ledger/list and pins, and raise `kernel_requires`.
+New scaffolds derive that range from the executing kernel and carry no
+host-path legacy list or pin.
+
+
+## M6 Worker invocation round 1 decision record
+
+1. Usage is tool telemetry: Codex accepts only its terminal stderr trailer; the
+   Claude backend reads usage, cost and resolved model only from envelope fields.
+   Missing usage retains the budget-unenforceable/unverifiable path.
+2. Timed-out Codex calls preserve stdout and stderr, exact raw bytes, startup
+   telemetry and transcript bindings through the same output normalizer.
+3. Redaction applies to diagnostic free text at absolute-path boundaries, never
+   kernel ownership identifiers; URL and relative paths survive. `/` or empty
+   homes are never redaction patterns.
+4. Host-path scanning is structural and host-independent, using the framework's
+   record roots and the pinned exceptions documented above. The gate-generated
+   first legacy list has 23 entries before and after this round. Its pin may be
+   changed only through an owner-ratified contract change, not as a leak remedy.
+5. Every `_record_swarm_event` call redacts diagnostics at the journal boundary.
+6. Only interactive tmux attach inherits the terminal; other `_run` calls close stdin.
+7. Referees read the committed, path-redacted Worker excerpt (at most 16 KiB),
+   inserted before sampled-hash redaction, making their transcript input reproducible.
+8. Manual calls record null author vendor and time limit, with host configuration
+   `mode: not_applicable`. Unknown authors never establish runtime independence.
+9. Host configuration never aborts a call. Fully resolved instruction paths are
+   opened only when the destination is another allowlisted name; other symlinks
+   record `symlink_target_not_allowlisted` without recording or reading the target.
+10. Task frontmatter accepts only `codex` or `claude`; `mock` requires a launch flag.
+11. Codex model, effort and sandbox reports come only from the opening stderr
+    banner delimited by `--------`; stdout and later activity are untrusted.
+12. The shared runner covers the five roles above; venue panel and reconstruction
+    use their own launchers. No synthesis-family selection is promised here.
+13. `--codex-model` fails with `codex_model_flag_unsupported`; Codex configuration
+    remains the machine's authority.
+14. Executors use `Popen(start_new_session=True)` and `proc.pid` for group cleanup,
+    with no `preexec_fn` in a threaded process.
+15. Teardown tests wait for atomically published child PIDs, require their presence,
+    and wait for those processes to disappear. They use generous condition
+    deadlines. Restored schema tests pin bytes by SHA256, requiring no git history.

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "research_swarm.run_record_host_path_legacy.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "reason", "records"],
+  "properties": {
+    "schema_version": {"const": "research_swarm.run_record_host_path_legacy.v1"},
+    "reason": {"type": "string", "minLength": 1, "pattern": "^[^\\r\\n]+$"},
+    "records": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sha256"],
+        "properties": {
+          "path": {"type": "string", "pattern": "^reports/status/(swarm_runs|reviews|referee_reports|events|integrity_audit)/[^\\\\]+$"},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+        }
+      }
+    }
+  }
+}

@@ -27,8 +27,69 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import posixpath
 import re
 from typing import Iterable, Mapping, Sequence
+
+
+# Finite instruction/configuration names; never scan homes or open token stores.
+HOST_CONFIGURATION_ALLOWLIST = {
+    "codex": ("~/.codex/AGENTS.md", "~/.codex/AGENTS.override.md", "~/.codex/config.toml",
+              "~/.codex/memories/MEMORY.md", "~/.codex/memories/memory_summary.md",
+              "/etc/codex/AGENTS.md", "/etc/codex/config.toml", "/etc/codex/managed_config.toml",
+              "/etc/codex/requirements.toml"),
+    "claude": ("~/.claude/CLAUDE.md", "~/.claude/settings.json", "~/.claude/settings.local.json",
+               "/Library/Application Support/ClaudeCode/CLAUDE.md",
+               "/Library/Application Support/ClaudeCode/managed-settings.json",
+               "/etc/claude-code/CLAUDE.md", "/etc/claude-code/managed-settings.json"),
+}
+RUN_RECORD_SYSTEM_ROOTS = ("/usr/", "/bin/", "/opt/homebrew/")
+
+
+def run_record_host_paths(text: str) -> list[re.Match[str]]:
+    """The machine-independent host-path detector shared by writers and gate.
+
+    Matches retain spans so the writer replaces exactly what the gate rejects.
+    URL paths (except file:), known placeholders, pinned executable roots and
+    exact configuration/sandbox tokens are the only exemptions.
+    """
+    boundary = r'(?:(?<![A-Za-z0-9_./~<\\])|(?<=\\n)|(?<=\\t)|(?<=\\")|(?<=-[A-Za-z]))'
+    path_chars = r'''[^\s"'<>`\\,;)\]}]'''
+    right = r'''(?=$|[\s"',;)\]}])'''
+    allowed = {"/tmp", "/dev/null"} | {
+        path for paths in HOST_CONFIGURATION_ALLOWLIST.values()
+        for path in paths if path.startswith("/")
+    }
+    exemptions = [match.span() for match in re.finditer(
+        boundary + r'''(?!file:)[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+''', text, re.IGNORECASE)]
+    exemptions.extend(match.span() for match in re.finditer(
+        r'<(?:CHECKOUT|HOME|WORKTREE|HOST_PATH)>(?:/' + path_chars + r'*)?', text))
+    exemptions.extend(match.span() for match in re.finditer(
+        boundary + '(?:' + '|'.join(re.escape(path) for path in sorted(allowed)) + ')' + right, text))
+    return [match for match in re.finditer(boundary + '/' + path_chars + '+', text)
+            if not any(start <= match.start() < end for start, end in exemptions)
+            and not posixpath.normpath(match.group()).startswith(RUN_RECORD_SYSTEM_ROOTS)]
+
+
+def _redact_host_paths(value: object, repo: Path) -> object:
+    if isinstance(value, str):
+        roots = {str(repo.resolve()), str(repo), str(repo.resolve()).removeprefix("/private")}
+        for checkout in sorted(roots, key=len, reverse=True):
+            if len(checkout) > 1:
+                value = re.sub(re.escape(checkout) + r"(?![\w.-])", "<CHECKOUT>", value)
+        home = str(Path.home())
+        if len(home) > 1:
+            value = re.sub(re.escape(home) + r"(?![\w.-])", "<HOME>", value)
+        for match in reversed(run_record_host_paths(value)):
+            value = value[:match.start()] + "<HOST_PATH>" + value[match.end():]
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_redact_host_paths(item, repo) for item in value]
+    if isinstance(value, dict):
+        return {_redact_host_paths(key, repo): ("<WORKTREE>" if key == "worktree" and isinstance(item, str)
+                       and item.startswith("/")
+                       else _redact_host_paths(item, repo)) for key, item in value.items()}
+    return value
 
 
 TASK_SCHEMA_VERSION = "research_swarm.task.v2"

@@ -26,7 +26,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import swarm_events  # noqa: E402
-from swarm import EMPTY_MCP_CONFIG  # noqa: E402
+from swarm import EMPTY_MCP_CONFIG, _host_configuration, _transcript_record, _redact_host_paths  # noqa: E402
 
 
 SCHEMA_VERSION = "research_swarm.integrity_audit.v1"
@@ -673,6 +673,11 @@ def _load_transcript(
         payload = _read_json(mock_path)
         if payload.get("schema_version") != MOCK_SCHEMA_VERSION:
             raise ValueError("invalid_mock_integrity_audit_schema")
+        telemetry_repo = event_repo or scratch
+        payload["_repo_before_telemetry"] = _repo_snapshot(telemetry_repo)
+        payload["host_configuration"] = _host_configuration("claude")
+        payload["transcript"] = _transcript_record(telemetry_repo, "integrity_audit_" + os.urandom(16).hex(), mock_path.read_bytes())
+        payload["_repo_after_telemetry"] = _repo_snapshot(telemetry_repo)
         return payload
     argv = claude_audit_argv(scratch)
     prompt_path = scratch / "contracts/prompts/integrity_auditor.md"
@@ -692,7 +697,10 @@ def _load_transcript(
         before_record=snapshot_before_record,
     )
     payload = _extract_json_block(response)
+    payload = _redact_host_paths(payload, scratch)
     payload["binding"] = binding
+    payload["host_configuration"] = binding["host_configuration"]
+    payload["transcript"] = binding["transcript"]
     payload["_repo_before_telemetry"] = before_telemetry
     payload["_repo_after_telemetry"] = _repo_snapshot(telemetry_repo)
     return payload
@@ -970,7 +978,7 @@ def run_audit(args: argparse.Namespace) -> dict[str, Any]:
         _remove_scratch(repo, scratch, scratch_kind)
         shutil.rmtree(scratch_parent, ignore_errors=True)
 
-    if args.backend == "claude":
+    if "_repo_before_telemetry" in transcript:
         repo_changes = sorted(set(
             _snapshot_changes(repo_before, transcript["_repo_before_telemetry"])
             + _snapshot_changes(transcript["_repo_after_telemetry"], _repo_snapshot(repo))
@@ -1023,9 +1031,12 @@ def run_audit(args: argparse.Namespace) -> dict[str, Any]:
         "seam_audits": seams,
         "authorized_post_audit_repairs": [],
         "failures": sorted(set(failures)),
+        "host_configuration": transcript["host_configuration"],
+        "transcript": transcript["transcript"],
     }
     if args.backend == "claude":
         report["binding"] = transcript["binding"]
+    report = _redact_host_paths(_redact_host_paths(report, scratch), repo)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     # Emit the kernel-authored journal event that binds this report — the gate

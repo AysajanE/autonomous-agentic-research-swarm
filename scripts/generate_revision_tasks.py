@@ -23,7 +23,7 @@ from pack_config import load_pack_config, pack_value
 
 
 BLOCKING_VERDICTS = {"not_supported", "cannot_verify"}
-REPORT_SCHEMA_VERSION = "research_swarm.referee_report.v1"
+REPORT_SCHEMA_VERSION = "research_swarm.referee_report.v2"
 PLAN_APPROVAL_PENDING_PATH = Path(".swarm/plan_approval_pending.json")
 
 

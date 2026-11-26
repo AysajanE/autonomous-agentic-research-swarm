@@ -2,20 +2,296 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "research_swarm.runtime_run_manifest.v2.schema",
   "type": "object",
-  "required": ["schema_version", "provenance_class", "run_id", "generated_at_utc", "task", "repo", "executor", "commands", "gates", "ownership", "artifacts", "result"],
+  "required": [
+    "schema_version",
+    "provenance_class",
+    "run_id",
+    "generated_at_utc",
+    "task",
+    "repo",
+    "executor",
+    "commands",
+    "gates",
+    "ownership",
+    "artifacts",
+    "result"
+  ],
   "properties": {
-    "contains_mock_science": {"type": "boolean"},
-    "schema_version": {"const": "research_swarm.runtime_run_manifest.v2"},
-    "provenance_class": {"enum": ["executor_run", "manual_operator", "backfill"]},
-    "run_id": {"type": "string", "minLength": 1},
-    "generated_at_utc": {"type": "string", "format": "date-time"},
-    "task": {"type": "object", "required": ["task_id", "task_path", "role", "workstream", "state_before", "state_after"]},
-    "repo": {"type": "object", "required": ["branch", "git_sha", "base_branch", "remote"]},
-    "executor": {"type": "object", "required": ["role", "runner", "tool", "allow_network"]},
-    "commands": {"type": "object", "required": ["executor", "gates", "executor_log_path", "executor_log_sha256"]},
-    "gates": {"type": ["array", "object"]},
-    "ownership": {"type": "object", "required": ["ok", "changed_paths", "violations"]},
-    "artifacts": {"type": "object", "required": ["outputs_ok", "missing_outputs", "required_manifests_ok", "missing_manifests"]},
-    "result": {"type": "object", "required": ["status", "blocked_reasons"], "properties": {"status": {"enum": ["ok", "blocked"]}}}
+    "contains_mock_science": {
+      "type": "boolean"
+    },
+    "schema_version": {
+      "const": "research_swarm.runtime_run_manifest.v2"
+    },
+    "provenance_class": {
+      "enum": [
+        "executor_run",
+        "manual_operator",
+        "backfill"
+      ]
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "generated_at_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "task": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "task_path",
+        "role",
+        "workstream",
+        "state_before",
+        "state_after"
+      ]
+    },
+    "repo": {
+      "type": "object",
+      "required": [
+        "branch",
+        "git_sha",
+        "base_branch",
+        "remote"
+      ]
+    },
+    "executor": {
+      "type": "object",
+      "required": [
+        "role",
+        "runner",
+        "tool",
+        "allow_network"
+      ],
+      "properties": {
+        "host_configuration": {
+          "type": "object",
+          "required": [
+            "mode",
+            "backend",
+            "files"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "user_level_loaded",
+                "isolated_profile",
+                "not_applicable"
+              ]
+            },
+            "backend": {
+              "type": "string"
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "exists",
+                  "size_bytes",
+                  "sha256"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "exists": {
+                    "type": "boolean"
+                  },
+                  "size_bytes": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "sha256": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "author_vendor": {
+          "enum": [
+            "codex",
+            "claude",
+            null
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reasoning_effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "timed_out": {
+          "type": "boolean"
+        },
+        "elapsed_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "effective_network": {
+          "type": "object",
+          "required": [
+            "declared_allow_network",
+            "reported",
+            "enforcement",
+            "confinement_evidence"
+          ],
+          "properties": {
+            "reported": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enforcement": {
+              "enum": [
+                "os_confined",
+                "executor_sandbox_reported",
+                "requested_only"
+              ]
+            },
+            "confinement_evidence": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "required": [
+                "path",
+                "sha256",
+                "enforced"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "enforced": {
+                  "const": true
+                }
+              }
+            }
+          }
+        },
+        "stderr_tail": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      }
+    },
+    "commands": {
+      "type": "object",
+      "required": [
+        "executor",
+        "gates",
+        "executor_log_path",
+        "executor_log_sha256"
+      ]
+    },
+    "gates": {
+      "type": [
+        "array",
+        "object"
+      ]
+    },
+    "ownership": {
+      "type": "object",
+      "required": [
+        "ok",
+        "changed_paths",
+        "violations"
+      ]
+    },
+    "artifacts": {
+      "type": "object",
+      "required": [
+        "outputs_ok",
+        "missing_outputs",
+        "required_manifests_ok",
+        "missing_manifests"
+      ]
+    },
+    "result": {
+      "type": "object",
+      "required": [
+        "status",
+        "blocked_reasons"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "ok",
+            "blocked"
+          ]
+        }
+      }
+    },
+    "transcript": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "store_path",
+        "sha256",
+        "size_bytes",
+        "excerpt"
+      ],
+      "properties": {
+        "store_path": {
+          "type": "string",
+          "pattern": "^\\.swarm/run_store/"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "excerpt": {
+          "type": "string",
+          "maxLength": 16384
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
   }
 }

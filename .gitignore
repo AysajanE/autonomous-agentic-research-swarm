@@ -121,8 +121,8 @@ data/processed/panels/*
 
 # Logs / temp
 *.log
-# Durable executor logs are control-plane evidence (plan §4.0 #7), not temp files.
-!reports/status/swarm_runs/logs/*.log
+# Raw executor transcripts stay in the ignored .swarm/run_store/.
+reports/status/swarm_runs/logs/
 *.tmp
 .local/
 

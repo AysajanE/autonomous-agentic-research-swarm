@@ -76,7 +76,7 @@ class LivePlannerPassTests(PlannerPassCases, unittest.TestCase):
                     scaffold_runtime_repo(root)
                     project = root / "contracts/project.yaml"
                     project.write_text("# Missing mode\n" if research_mode is None else f"mode: {research_mode}\n", encoding="utf-8")
-                    with mock.patch.object(swarm.subprocess, "run") as run:
+                    with mock.patch("swarm._invoke_executor") as run:
                         outcome = swarm._invoke_planner(
                             mode=pass_kind, context={"trigger_id": "T961"}, repo=root,
                             args=argparse.Namespace(planner_backend=backend),
@@ -99,7 +99,7 @@ class LivePlannerPassTests(PlannerPassCases, unittest.TestCase):
                 transcript = root / ".orchestrator/mock_planner/triage_T961.json"
                 transcript.parent.mkdir(parents=True)
                 transcript.write_text(json.dumps({"schema_version": swarm.MOCK_PLANNER_SCHEMA_VERSION, "proposals": [], "returncode": 0, "stdout": "mock result"}), encoding="utf-8")
-                with mock.patch.object(swarm.subprocess, "run") as run:
+                with mock.patch("swarm._invoke_executor") as run:
                     outcome = swarm._invoke_planner(mode="triage", context={"trigger_id": "T961"}, repo=root, args=argparse.Namespace(planner_backend="mock"))
                 run.assert_not_called()
                 self.assertEqual(outcome.returncode, 0, outcome.stdout)
@@ -188,7 +188,7 @@ class RefereePromptContractTests(unittest.TestCase):
                 path.write_text(json.dumps(framework), encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, f"^referee_prompt_path_mismatch:{index}:"):
                     swarm._render_referee_prompt(root, {})
-                with mock.patch.object(swarm.subprocess, "run") as run:
+                with mock.patch("swarm._invoke_executor") as run:
                     outcome = swarm._invoke_referee(context={}, repo=root, task_id="T961", backend="claude", referee_family="claude", timeout_seconds=1)
                 run.assert_not_called()
                 self.assertEqual(outcome.returncode, 1)

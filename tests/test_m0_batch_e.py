@@ -18,6 +18,7 @@ class ConstrainedGateExecutionTest(unittest.TestCase):
         # commands; enforce_form defaults False here. The form policy itself
         # is covered by test_gate_form_policy_rejects_code_execution below.
         with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "Makefile").write_text("PYTHON ?= python3.11\n")
             return swarm._run_gates(Path(tmp), gates, enforce_form=enforce_form, **kwargs)
 
     def test_green_python_gate_passes(self) -> None:
@@ -53,7 +54,7 @@ class ConstrainedGateExecutionTest(unittest.TestCase):
             gate = f'python -c "raise SystemExit(0)" && python -c "open(\'{marker}\', \'w\')"'
             ok, outputs = self._run([gate])
             self.assertFalse(marker.exists(), "shell chaining must not execute")
-            self.assertEqual(outputs[0]["argv"][0], "python")
+            self.assertEqual(outputs[0]["argv"][0], outputs[0]["interpreter"]["path"])
             self.assertIn("&&", outputs[0]["argv"])  # inert argument, not an operator
 
     def test_credentials_are_stripped_from_gate_env(self) -> None:

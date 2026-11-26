@@ -165,7 +165,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "historical_exemptions_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+        "historical_exemptions_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "run_record_host_path_legacy_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
       }
     }
   }

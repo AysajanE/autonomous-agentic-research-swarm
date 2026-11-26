@@ -153,7 +153,7 @@ def _passing_registry_fixture(
     journaled: bool = True,
 ) -> tuple[Path, dict[str, object]]:
     _copy(root, "contracts/schemas/paper_registry_v1.json")
-    _copy(root, "contracts/schemas/referee_report_v1.json")
+    _copy(root, "contracts/schemas/referee_report_v2.json")
     manuscript = root / "reports/paper/index.qmd"
     if not manuscript.is_file():
         _write(root, "reports/paper/index.qmd", "## Abstract\n\nText.\n")
@@ -162,7 +162,7 @@ def _passing_registry_fixture(
         _write(root, artifact_relpath, "fixture artifact\n")
     artifact_sha = hashlib.sha256(artifact.read_bytes()).hexdigest()
     report: dict[str, object] = {
-        "schema_version": "research_swarm.referee_report.v1",
+        "schema_version": "research_swarm.referee_report.v2",
         "task_id": "T900",
         "actor": "Referee",
         "session_id": "fixture-referee-session",

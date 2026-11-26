@@ -579,6 +579,7 @@ class M3aModelingBatteryTest(unittest.TestCase):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 root = self._root(tmp, mode=mode)
                 write_task(root, "backlog", "T999", task_kind="etl")
+                init_git_fixture_repo(root)
                 with chdir(root):
                     results = quality_gates._collect_gate_results()
                 self.assertTrue(all(result.ok for result in results.values()), {name: result.details for name, result in results.items() if not result.ok})

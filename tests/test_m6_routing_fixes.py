@@ -51,7 +51,7 @@ class RoutingFixTests(unittest.TestCase):
             with self.subTest(role=role), tempfile.TemporaryDirectory() as tmp:
                 root = self.root(tmp)
                 with (mock.patch.object(swarm, "_which_or_none", return_value="fixture-cli"),
-                      mock.patch.object(subprocess, "run", side_effect=cli_stub(self.result(role), "example-model-a"))):
+                      mock.patch("swarm._invoke_executor", side_effect=cli_stub(self.result(role), "example-model-a"))):
                     first = self.invoke(root, role)
                     second = self.invoke(root, role, {"trigger_id": "second", "task": "different"})
                 if role == "integrity_audit":
@@ -73,7 +73,7 @@ class RoutingFixTests(unittest.TestCase):
             with self.subTest(role=role, instruction=instruction), tempfile.TemporaryDirectory() as tmp:
                 root = self.root(tmp)
                 with (mock.patch.object(swarm, "_which_or_none", return_value="fixture-cli"),
-                      mock.patch.object(subprocess, "run", side_effect=cli_stub(self.result(role), "example-model-a")) as run):
+                      mock.patch("swarm._invoke_executor", side_effect=cli_stub(self.result(role), "example-model-a")) as run):
                     self.invoke(root, role)
                     path = root / instruction
                     path.write_text(path.read_text() + "\n ")
@@ -92,15 +92,15 @@ class RoutingFixTests(unittest.TestCase):
             root = self.root(tmp)
             result = self.result("planner")
             with (mock.patch.object(swarm, "_which_or_none", return_value="fixture-cli"),
-                  mock.patch.object(subprocess, "run", side_effect=cli_stub(result, "example-model-a"))):
+                  mock.patch("swarm._invoke_executor", side_effect=cli_stub(result, "example-model-a"))):
                 self.assertEqual(self.invoke(root).returncode, 0)
             payload = json.loads(envelope(result, "example-model-a"))
             payload["modelUsage"]["example-auxiliary"] = {"outputTokens": 2, "costUSD": .001}
-            with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), "")):
+            with mock.patch("swarm._invoke_executor", return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), "")):
                 outcome = self.invoke(root)
             self.assertEqual(outcome.returncode, 0, outcome.stdout)
             self.assertEqual(outcome.binding["primary_model"], "example-model-a")
-            with mock.patch.object(subprocess, "run", side_effect=cli_stub(result, "example-model-b")) as run:
+            with mock.patch("swarm._invoke_executor", side_effect=cli_stub(result, "example-model-b")) as run:
                 outcome = self.invoke(root)
             self.assertEqual(run.call_count, 1)
             self.assertEqual(outcome.returncode, 1)
@@ -215,14 +215,15 @@ class RoutingFixTests(unittest.TestCase):
             init_git_fixture_repo(root)
             linked = Path(tmp) / "linked"
             subprocess.run(["git", "worktree", "add", "-b", "fixture-linked", str(linked)], cwd=root, check=True, capture_output=True)
-            def run(argv, **kwargs):
+            def run(argv=None, command=None, **kwargs):
+                argv = command if command is not None else argv
                 if argv[0] == "git":
                     return original_run(argv, **kwargs)
                 return cli_stub(self.result("planner"), "example-model-b")(argv, **kwargs)
             with mock.patch.object(swarm, "_which_or_none", return_value="fixture-cli"):
-                with mock.patch.object(subprocess, "run", side_effect=cli_stub(self.result("planner"), "example-model-a")):
+                with mock.patch("swarm._invoke_executor", side_effect=cli_stub(self.result("planner"), "example-model-a")):
                     self.assertEqual(self.invoke(root).returncode, 0)
-                with mock.patch.object(subprocess, "run", side_effect=run):
+                with mock.patch("swarm._invoke_executor", side_effect=run):
                     outcome = self.invoke(linked)
             self.assertEqual(outcome.returncode, 1, outcome.stdout)
             self.assertIn("binding_drift", outcome.stdout)
@@ -235,7 +236,7 @@ class RoutingFixTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.root(tmp)
             with (mock.patch.object(swarm, "_which_or_none", return_value="fixture-cli"),
-                  mock.patch.object(subprocess, "run", side_effect=cli_stub(self.result("planner"), "example-model-a")) as run):
+                  mock.patch("swarm._invoke_executor", side_effect=cli_stub(self.result("planner"), "example-model-a")) as run):
                 self.assertEqual(self.invoke(root).returncode, 0)
                 (root / "reports/status/binding/planner.json").unlink()
                 run.reset_mock()
@@ -270,10 +271,10 @@ class RoutingFixTests(unittest.TestCase):
             self.assertEqual(restored["accepted_by"], "operator")
             self.assertEqual(restored["digest"], missing["digest"])
             with (mock.patch.object(swarm, "_which_or_none", return_value="fixture-cli"),
-                  mock.patch.object(subprocess, "run", side_effect=cli_stub(self.result("planner"), "example-model-a"))):
+                  mock.patch("swarm._invoke_executor", side_effect=cli_stub(self.result("planner"), "example-model-a"))):
                 self.assertEqual(self.invoke(root).returncode, 0)
             with (mock.patch.object(swarm, "_which_or_none", return_value="fixture-cli"),
-                  mock.patch.object(subprocess, "run", side_effect=cli_stub(self.result("planner"), "example-model-b"))):
+                  mock.patch("swarm._invoke_executor", side_effect=cli_stub(self.result("planner"), "example-model-b"))):
                 self.assertIn("binding_drift", self.invoke(root).stdout)
 
     def test_only_failed_journal_events_allow_a_new_first_call(self):
@@ -287,7 +288,7 @@ class RoutingFixTests(unittest.TestCase):
                     "backend": "claude", "binding": baseline, "error": "claude_cli_failed:7"})
                 self.assertEqual(swarm_events.missing_bindings(root), {})
                 with (mock.patch.object(swarm, "_which_or_none", return_value="fixture-cli"),
-                      mock.patch.object(subprocess, "run", side_effect=cli_stub(self.result(role))) as run):
+                      mock.patch("swarm._invoke_executor", side_effect=cli_stub(self.result(role))) as run):
                     outcome = self.invoke(root, role)
                 self.assertEqual(run.call_count, 2)
                 self.assertTrue((root / f"reports/status/binding/{role}.json").is_file())
@@ -330,13 +331,14 @@ class RoutingFixTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.root(tmp)
             stderr = "x" * 2300 + f"\nauth failed at {Path.home()}/private/config and /home/example/token\n"
-            def run(argv, **kwargs):
+            def run(argv=None, command=None, **kwargs):
+                argv = command if command is not None else argv
                 return subprocess.CompletedProcess(argv, 0, "fixture CLI", "") if argv[-1] == "--version" else subprocess.CompletedProcess(argv, 7, "not JSON", stderr)
-            with (mock.patch.object(subprocess, "run", side_effect=run),
+            with (mock.patch("swarm._invoke_executor", side_effect=run),
                   mock.patch.object(swarm, "_which_or_none", return_value="fixture-cli")):
                 outcome = self.invoke(root)
             self.assertEqual(outcome.stdout, "claude_cli_failed:7")
-            event = swarm_events.read_events(root)[0][-1]
+            event = next(event for event in reversed(swarm_events.read_events(root)[0]) if event["event"] == "planner_invocation")
             self.assertEqual(event["returncode"], 7)
             self.assertLessEqual(len(event["stderr_tail"]), 2000)
             self.assertIn("auth failed", event["stderr_tail"])
@@ -393,7 +395,7 @@ class RoutingFixTests(unittest.TestCase):
                 self.assertTrue(artifact.get("contains_mock_science"), artifact)
                 self.assertEqual(artifact.get("backend"), "mock")
             review.pop("backend")
-            self.assertTrue(quality_gates._schema_failures(review, REPO_ROOT / "contracts/schemas/judge_review_log_v2.json"))
+            self.assertTrue(quality_gates._schema_failures(review, REPO_ROOT / "contracts/schemas/judge_review_log_v3.json"))
             events = swarm_events.read_events(root)[0]
             self.assertTrue(any(e["event"] == "heartbeat_witness" for e in events))
             self.assertTrue(all(e.get("contains_mock_science") is True for e in events), events)
@@ -418,7 +420,7 @@ class RoutingFixTests(unittest.TestCase):
             self.assertIn(f"{fixture.task_id}:referee_mock_report_for_live_run:mock", result.details["failures"])
             # The backend field is required even if the rest of the report is valid.
             report.pop("backend", None)
-            self.assertTrue(quality_gates._schema_failures(report, REPO_ROOT / "contracts/schemas/referee_report_v1.json"))
+            self.assertTrue(quality_gates._schema_failures(report, REPO_ROOT / "contracts/schemas/referee_report_v2.json"))
 
     def test_documented_commands_select_science_backends_explicitly(self):
         makefile = (REPO_ROOT / "Makefile").read_text()

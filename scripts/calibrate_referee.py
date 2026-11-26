@@ -13,6 +13,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from swarm_taskfile import _redact_host_paths
+
 
 CALIBRATION_REPORT_SCHEMA_VERSION = "research_swarm.referee_calibration.v1"
 GOLD_KEY_SCHEMA_VERSION = "research_swarm.referee_gold_key.v1"
@@ -296,7 +298,7 @@ def commit_bar(
         "calibration_sha256": _sha256(path),
     }
     with open(journal, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n")
+        handle.write(json.dumps(_redact_host_paths(event, repo), sort_keys=True, separators=(",", ":")) + "\n")
 
 
 def _calibration_case_invocations(
@@ -366,7 +368,7 @@ def _write_calibration_run_record(
         "predictions_sha256": predictions_sha256,
         "case_invocations": case_invocations,
     }
-    run_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    run_path.write_text(json.dumps(_redact_host_paths(payload, repo), indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return run_path.relative_to(repo).as_posix(), _sha256(run_path)
 
 
@@ -540,7 +542,7 @@ def calibrate(
                     "calibration_sha256": result["calibration_sha256"],
                     "evaluations": evaluations,
                 }
-        output_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        output_path.write_text(json.dumps(_redact_host_paths(payload, repo), indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return result
 
 

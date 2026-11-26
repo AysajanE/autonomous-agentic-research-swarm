@@ -42,7 +42,7 @@ class PlannerPassCases:
                 with (
                     mock.patch.dict(swarm.swarm_events._CLI_VERSIONS, {"claude": "fixture-cli"}),
                     mock.patch.object(swarm, "_which_or_none", return_value="claude"),
-                    mock.patch.object(swarm.subprocess, "run", return_value=completed) as run,
+                    mock.patch("swarm._invoke_executor", return_value=completed) as run,
                 ):
                     outcome = swarm._invoke_planner(
                         mode=pass_kind,
@@ -54,9 +54,9 @@ class PlannerPassCases:
                 self.assertEqual(outcome.returncode, 0, outcome.stdout)
                 self.assertEqual(outcome.proposals, [])
                 run.assert_called_once()
-                self.assertEqual(run.call_args.args[0], expected_argv)
-                self.assertEqual(run.call_args.kwargs["cwd"], str(root))
-                prompt = run.call_args.kwargs["input"]
+                self.assertEqual(run.call_args.kwargs["command"], expected_argv)
+                self.assertEqual(run.call_args.kwargs["cwd"], root)
+                prompt = run.call_args.kwargs["input_text"]
                 self.assertIn(f"MODE: {research_mode}", prompt)
                 self.assertIn(relative_template, prompt)
                 self.assertIn(json.dumps(json.loads(template.read_text(encoding="utf-8")), indent=2, sort_keys=True), prompt)
