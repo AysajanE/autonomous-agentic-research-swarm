@@ -1,0 +1,48 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "research_swarm.verification_verdict.v1"
+    },
+    "verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "artifact_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "verdict": {
+            "enum": [
+              "agree",
+              "disagree",
+              "cannot_verify"
+            ]
+          }
+        },
+        "required": [
+          "artifact_id",
+          "sha256",
+          "verdict"
+        ]
+      }
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "schema_version",
+    "verdicts",
+    "summary"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

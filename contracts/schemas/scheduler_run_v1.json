@@ -1,0 +1,210 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "research_swarm.scheduler_run.v1"
+    },
+    "program": {
+      "type": "string",
+      "minLength": 1
+    },
+    "repo": {
+      "type": "string",
+      "minLength": 1
+    },
+    "base_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "state_dir": {
+      "type": "string",
+      "minLength": 1
+    },
+    "store": {
+      "type": "string",
+      "minLength": 1
+    },
+    "worktree_parent": {
+      "type": "string",
+      "minLength": 1
+    },
+    "workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "worktree": {
+          "type": "string",
+          "minLength": 1,
+          "default": "ws-{program_id}-{node_id}"
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1,
+          "default": "ws/{program_id}/{node_id}"
+        },
+        "integration_worktree": {
+          "type": "string",
+          "minLength": 1,
+          "default": "int-{program_id}-{node_id}"
+        },
+        "integration_branch": {
+          "type": "string",
+          "minLength": 1,
+          "default": "integration/{program_id}/{node_id}"
+        }
+      },
+      "required": []
+    },
+    "launch_profiles": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "charters": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "session_protocol": {
+      "type": "string",
+      "minLength": 1,
+      "default": "contracts/execution/session/protocol.md"
+    },
+    "confinement_evidence": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stall_after_seconds": {
+          "type": "number",
+          "minimum": 0.001
+        },
+        "term_grace_seconds": {
+          "type": "number",
+          "minimum": 0.001
+        },
+        "probe_refresh_seconds": {
+          "type": "number",
+          "minimum": 0.001
+        },
+        "lease_ttl_seconds": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "checkpoint_due_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0.001
+        }
+      },
+      "required": []
+    },
+    "lease_remote": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "integration_ignore_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "probes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "review_queue": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "argv": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "pointer": {
+              "type": "string",
+              "pattern": "^(?:/.*)?$"
+            },
+            "measure": {
+              "enum": [
+                "length",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "argv",
+            "pointer",
+            "measure"
+          ]
+        },
+        "external_spend": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "argv": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "pointer": {
+              "type": "string",
+              "pattern": "^(?:/.*)?$"
+            },
+            "measure": {
+              "enum": [
+                "length",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "argv",
+            "pointer",
+            "measure"
+          ]
+        }
+      },
+      "required": []
+    },
+    "strict": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema_version",
+    "program",
+    "repo",
+    "base_ref",
+    "state_dir",
+    "store",
+    "worktree_parent",
+    "launch_profiles",
+    "charters"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

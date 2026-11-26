@@ -1,0 +1,30 @@
+{
+  "program_template": "research_swarm.program_template.v1",
+  "mode": "modeling",
+  "programs": [
+    {
+      "program_id": "floor",
+      "workstream": "abstract",
+      "nodes": [
+        {
+          "node_id": "first",
+          "task_kind": "analysis",
+          "role": "Worker",
+          "produces": "alpha_result",
+          "depends_on": [],
+          "required": true
+        },
+        {
+          "node_id": "later",
+          "task_kind": "analysis",
+          "role": "Worker",
+          "produces": "omega_result",
+          "depends_on": [
+            "first"
+          ],
+          "required": true
+        }
+      ]
+    }
+  ]
+}

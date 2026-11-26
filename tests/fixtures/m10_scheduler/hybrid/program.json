@@ -1,0 +1,335 @@
+{
+  "schema_version": "research_swarm.program_graph.v1",
+  "program_id": "hybrid_fixture",
+  "mode": "hybrid",
+  "design_lock": null,
+  "template": {
+    "path": "contracts/program_templates/hybrid.yaml",
+    "sha256": "dc5a2b196e63c48f6c0c1b44486348130bb243507ea1f08211446ad0442e436a"
+  },
+  "binding": {
+    "policy_sha256": "dae73d44596d7311703959b189b76e944e9df3d79e8d80f5fd4172461238de94",
+    "roles": {
+      "principal": {
+        "family": "fable",
+        "effort": "xhigh"
+      },
+      "workstream_owner": {
+        "family": "codex",
+        "effort": null
+      },
+      "verifier": {
+        "family": "fable",
+        "effort": "high"
+      },
+      "breadth": {
+        "family": "sonnet",
+        "effort": null
+      }
+    }
+  },
+  "envelope": {
+    "max_tokens": null,
+    "max_spend_usd": null
+  },
+  "limits": {
+    "max_parallel": 4,
+    "max_awaiting_review": 4,
+    "max_attempts": 3
+  },
+  "shared_surfaces": [
+    "work/shared/"
+  ],
+  "external_inputs": [],
+  "nodes": [
+    {
+      "node_id": "alpha",
+      "kind": "workstream",
+      "template_node": {
+        "program_id": "floor",
+        "node_id": "first"
+      },
+      "base": "program",
+      "inputs": [],
+      "outputs": [
+        {
+          "artifact_id": "alpha_result",
+          "path": "work/alpha/result.json"
+        }
+      ],
+      "depends_on": [],
+      "envelope": {
+        "max_tokens": null,
+        "max_spend_usd": null
+      },
+      "isolation": "none",
+      "sublanes": 0,
+      "priority": 4,
+      "role": "workstream_owner",
+      "brief": "briefs/alpha.md",
+      "allowed_paths": [
+        "work/alpha/"
+      ],
+      "task_kind": "analysis",
+      "kernel_role": "Worker"
+    },
+    {
+      "node_id": "beta",
+      "kind": "workstream",
+      "template_node": null,
+      "base": "program",
+      "inputs": [],
+      "outputs": [
+        {
+          "artifact_id": "beta_result",
+          "path": "work/beta/result.json"
+        }
+      ],
+      "depends_on": [],
+      "envelope": {
+        "max_tokens": null,
+        "max_spend_usd": null
+      },
+      "isolation": "none",
+      "sublanes": 0,
+      "priority": 3,
+      "role": "workstream_owner",
+      "brief": "briefs/beta.md",
+      "allowed_paths": [
+        "work/beta/",
+        "work/shared/"
+      ]
+    },
+    {
+      "node_id": "gamma",
+      "kind": "workstream",
+      "template_node": null,
+      "base": "program",
+      "inputs": [],
+      "outputs": [
+        {
+          "artifact_id": "gamma_result",
+          "path": "work/gamma/result.json"
+        }
+      ],
+      "depends_on": [],
+      "envelope": {
+        "max_tokens": null,
+        "max_spend_usd": null
+      },
+      "isolation": "none",
+      "sublanes": 0,
+      "priority": 2,
+      "role": "workstream_owner",
+      "brief": "briefs/gamma.md",
+      "allowed_paths": [
+        "work/gamma/",
+        "work/shared/"
+      ]
+    },
+    {
+      "node_id": "theta",
+      "kind": "workstream",
+      "template_node": null,
+      "base": "program",
+      "inputs": [],
+      "outputs": [
+        {
+          "artifact_id": "theta_result",
+          "path": "work/theta/result.json"
+        }
+      ],
+      "depends_on": [],
+      "envelope": {
+        "max_tokens": null,
+        "max_spend_usd": null
+      },
+      "isolation": "none",
+      "sublanes": 0,
+      "priority": 1,
+      "role": "workstream_owner",
+      "brief": "briefs/theta.md",
+      "allowed_paths": [
+        "work/theta/"
+      ]
+    },
+    {
+      "node_id": "verify",
+      "kind": "verification",
+      "template_node": null,
+      "base": "program",
+      "inputs": [
+        {
+          "artifact_id": "alpha_result",
+          "edge": "evidentiary",
+          "requires_verified": false
+        }
+      ],
+      "outputs": [
+        {
+          "artifact_id": "verify_result",
+          "path": "work/verify/result.json",
+          "verdict": true
+        }
+      ],
+      "depends_on": [],
+      "envelope": {
+        "max_tokens": null,
+        "max_spend_usd": null
+      },
+      "isolation": "none",
+      "sublanes": 0,
+      "priority": 0,
+      "role": "verifier",
+      "brief": "briefs/verify.md",
+      "allowed_paths": [
+        "work/verify/"
+      ],
+      "verifies": [
+        "alpha_result"
+      ]
+    },
+    {
+      "node_id": "synthesis",
+      "kind": "synthesis",
+      "template_node": null,
+      "base": "program",
+      "inputs": [
+        {
+          "artifact_id": "alpha_result",
+          "edge": "evidentiary",
+          "requires_verified": false
+        },
+        {
+          "artifact_id": "beta_result",
+          "edge": "evidentiary",
+          "requires_verified": false
+        },
+        {
+          "artifact_id": "gamma_result",
+          "edge": "evidentiary",
+          "requires_verified": false
+        },
+        {
+          "artifact_id": "theta_result",
+          "edge": "evidentiary",
+          "requires_verified": false
+        },
+        {
+          "artifact_id": "verify_result",
+          "edge": "evidentiary",
+          "requires_verified": false
+        }
+      ],
+      "outputs": [
+        {
+          "artifact_id": "synthesis_result",
+          "path": "work/synthesis/result.json"
+        }
+      ],
+      "depends_on": [],
+      "envelope": {
+        "max_tokens": null,
+        "max_spend_usd": null
+      },
+      "isolation": "none",
+      "sublanes": 0,
+      "priority": 0,
+      "role": "principal",
+      "brief": "briefs/synthesis.md",
+      "allowed_paths": [
+        "work/synthesis/"
+      ]
+    },
+    {
+      "node_id": "integrate_first",
+      "kind": "integration",
+      "template_node": null,
+      "base": "program",
+      "inputs": [],
+      "outputs": [],
+      "depends_on": [],
+      "envelope": {
+        "max_tokens": null,
+        "max_spend_usd": null
+      },
+      "isolation": "none",
+      "sublanes": 0,
+      "priority": 0,
+      "integrates": [
+        "alpha",
+        "beta",
+        "gamma",
+        "theta",
+        "verify",
+        "synthesis"
+      ],
+      "acceptance": [
+        "python acceptance.py"
+      ]
+    },
+    {
+      "node_id": "omega",
+      "kind": "workstream",
+      "template_node": {
+        "program_id": "floor",
+        "node_id": "later"
+      },
+      "base": {
+        "integration": "integrate_first"
+      },
+      "inputs": [
+        {
+          "artifact_id": "synthesis_result",
+          "edge": "evidentiary",
+          "requires_verified": false
+        }
+      ],
+      "outputs": [
+        {
+          "artifact_id": "omega_result",
+          "path": "work/omega/result.json"
+        }
+      ],
+      "depends_on": [],
+      "envelope": {
+        "max_tokens": null,
+        "max_spend_usd": null
+      },
+      "isolation": "none",
+      "sublanes": 0,
+      "priority": 0,
+      "role": "workstream_owner",
+      "brief": "briefs/omega.md",
+      "allowed_paths": [
+        "work/omega/"
+      ],
+      "task_kind": "analysis",
+      "kernel_role": "Worker"
+    },
+    {
+      "node_id": "integrate_second",
+      "kind": "integration",
+      "template_node": null,
+      "base": {
+        "integration": "integrate_first"
+      },
+      "inputs": [],
+      "outputs": [],
+      "depends_on": [],
+      "envelope": {
+        "max_tokens": null,
+        "max_spend_usd": null
+      },
+      "isolation": "none",
+      "sublanes": 0,
+      "priority": 0,
+      "integrates": [
+        "omega"
+      ],
+      "acceptance": [
+        "python acceptance.py"
+      ]
+    }
+  ]
+}
