@@ -282,6 +282,36 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 251,
+      "path": "contracts/owner/MEMO_TEMPLATE.md",
+      "sha256": "5e9db8c8f32c805ede3df4d67a3fbc1522c9bd1a15e3154cb41847a924a41914",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 1246,
+      "path": "contracts/owner/TRIAGE_INSTRUCTIONS.md",
+      "sha256": "f2fd3b69a74e48f3ff4914982ee235a0ff8484e921b32d37450044a7717eed22",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 395,
+      "path": "contracts/owner/manifest.json",
+      "sha256": "1cdc0c4fc21c36f5dae122df86f6d9aaa679db2599e2e3a75661521f5b90cd7b",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 355,
+      "path": "contracts/owner/policy.json",
+      "sha256": "15619aff8d3a3af311b29c77f8c306042d49fb91088d28b5424a15eebf9a06e3",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 1192,
+      "path": "contracts/owner/question_classes.json",
+      "sha256": "ff19386629a25446944b1b27d366ea8e997e445817cde1393be20a6b3aee2ad8",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 5692,
       "path": "contracts/pack.json",
       "sha256": "33c38db2c5a4d43adecc7058c3d899808909b67b00805a02cd9c795017d74a94",
@@ -684,6 +714,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 30077,
+      "path": "contracts/schemas/owner_ledger_v1.json",
+      "sha256": "11fbb91cf0a7b19e0b1f3e0cdb3006e71a599b7339714e557c4a364a5e9d1170",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 8492,
       "path": "contracts/schemas/pack_config_v1.json",
       "sha256": "423f42b6b9d0434b1cab658c9fa0daaf4e5e57f7510929827b61b07053cd8d50",
@@ -825,6 +861,12 @@
       "bytes": 1475,
       "path": "contracts/schemas/swarm_run_manifest_v2.json",
       "sha256": "c32e5e6a7c736e916b899a021d86607b683b981e79090320b1fe6f72f5a30ed6",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 3839,
+      "path": "contracts/schemas/triage_review_v1.json",
+      "sha256": "81527639d5a43a8291f5fb97636c655d103742de7eda8bfd2720fea7f552c2f2",
       "verification_bar": "byte_identity"
     },
     {
@@ -1413,6 +1455,12 @@
       "bytes": 1886,
       "path": "docs/optional/github_workflows/claude.yml",
       "sha256": "87337a6a879160b85e8b555b43a8828b72f9400c6bd0ba50805eae41c352fa13",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 22406,
+      "path": "docs/owner_interface.md",
+      "sha256": "0556bb8436a02a39f0ef93551edcaa8f8051bbb5bd8bc9ef81d92f64bf2053a1",
       "verification_bar": "byte_identity"
     },
     {
@@ -2387,6 +2435,12 @@
       "bytes": 298,
       "path": "scripts/noop_gate.py",
       "sha256": "f00d025601d5816a6108677ed1e53771d218c9febd2c2925d335d408ed02a45b",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 62889,
+      "path": "scripts/owner_interface.py",
+      "sha256": "7099fad00b15403268be27bd4bf1eb237423afa3b8054d38448f1a158d12382b",
       "verification_bar": "byte_identity"
     },
     {
