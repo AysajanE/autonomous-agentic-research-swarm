@@ -1134,8 +1134,8 @@ class Session:
         """Kill and wait before any fallible write; never rewrite a settled attempt."""
         attempt = self.record["attempts"][-1] if self.record["attempts"] else None
         cleanup_error = None
-        if attempt and not self._owns_attempt:
-            # A refused takeover cannot kill, journal over, or settle another holder.
+        if attempt and attempt["ended_at_utc"] is None and not self._owns_attempt:
+            # A refused takeover cannot kill, journal over, or settle another holder's open attempt.
             return
         if attempt and attempt["ended_at_utc"] is None and not attempt.get("group_gone") and (
                 self._process is not None or getattr(self, "_orphan_confirmed", False)):

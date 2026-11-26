@@ -248,6 +248,14 @@ else:
     def test_macos_wrong_structure_size_fails_closed(self):
         self.assert_code('process_inspection_unavailable', lambda: pc.MacOSBackend(info_size=1))
 
+    def test_child_exit_reports_the_eight_bit_wait_status_like_popen(self):
+        for value, expected in ((256, 0), (263, 7)):
+            with self.subTest(value=value):
+                child = subprocess.Popen([sys.executable, '-c', 'import os; os._exit(%d)' % value])
+                self.children.append(child)
+                self.assertEqual(pc.child_exit(child), expected)
+                self.assertEqual(child.wait(timeout=30), expected)
+
 
 class LinuxFixtureTest(unittest.TestCase):
     def setUp(self):

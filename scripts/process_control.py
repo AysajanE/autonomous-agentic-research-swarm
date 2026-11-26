@@ -64,7 +64,8 @@ def child_exit(child, *, nohang=False):
         raise _unavailable("non-reaping child wait unavailable")
     if pid != child.pid or signo != signal.SIGCHLD or code not in (1, 2, 3):
         raise _unavailable("waitid layout self-check")
-    return status if code == 1 else -status  # CLD_EXITED / KILLED / DUMPED
+    # macOS reports the untruncated exit value; the wait status keeps the low 8 bits, as Popen does.
+    return (status & 0xFF) if code == 1 else -status  # CLD_EXITED / KILLED / DUMPED
 
 
 def _owns_child_group(child, pgid):

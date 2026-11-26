@@ -748,6 +748,7 @@ class ExchangeInputTest(SessionFixture):
         spec = self.spec(lease=None, strict=False, **changes)
         exited = mock.Mock(pid=None)
         exited.poll.return_value = 0
+        exited.returncode = 0
         exited.wait.return_value = 0
         with mock.patch('workstream_session.process_control.identity', return_value=None):
             session = self.create(spec, launcher=mock.Mock(return_value=exited))
@@ -1141,6 +1142,7 @@ class SessionRoundTwoTest(SessionFixture):
         spec = self.spec(lease=None, strict=False, **changes)
         exited = mock.Mock(pid=None)
         exited.poll.return_value = 0
+        exited.returncode = 0
         exited.wait.return_value = 0
         with mock.patch('workstream_session.process_control.identity', return_value=None):
             session = self.create(spec, launcher=mock.Mock(return_value=exited))
@@ -2019,3 +2021,19 @@ else:
             rc = sessions_module.main(['run', '--spec', str(spec_path), '--state-dir', str(self.state)])
         self.assertNotEqual(rc, 0)
         self.assertEqual(json.loads(error.getvalue())['code'], 'process_inspection_unavailable')
+
+    def test_round2_loaded_resume_input_error_releases_lease_and_journals(self):
+        session = self.hanging()
+        session.terminate('operator_stop')
+        self.assertEqual(session.record['state'], 'interrupted')
+        self.assertFalse(session.record['lease']['held'])
+        # A later supervisor resumes the settled session without recover().
+        recovered = Session.load(self.state, session.session_id)
+        self.sessions.append(recovered)
+        with mock.patch.object(recovered, '_ingest', side_effect=SessionError('artifact_read_timeout')):
+            self.assert_code('artifact_read_timeout', recovered.resume)
+        self.assertFalse(recovered.record['lease']['held'])
+        self.assertEqual(swarm_claims.read_claims(recovered.workspace, 'absent'), {})
+        events = [json.loads(line) for line in (recovered.session_dir / 'events.jsonl').read_text().splitlines()]
+        self.assertTrue(any(e.get('reason') == 'supervisor_input_error' for e in events))
+        session.record.update(recovered.record)
