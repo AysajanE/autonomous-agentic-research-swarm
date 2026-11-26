@@ -37,6 +37,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from swarm_taskfile import NETWORK_COMMAND_TOKENS
 from swarm_taskfile import PREREG_PHASE_FILES
+from swarm_taskfile import parse_prereg_lock_text
 from swarm_taskfile import REQUIRED_FRONTMATTER_KEYS
 from swarm_taskfile import TASK_SCHEMA_VERSION
 from swarm_taskfile import gate_command_violation
@@ -298,13 +299,17 @@ def _prelock_claims(claims: list[dict[str, object]], lock: dict[str, object]) ->
     def git(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["git", *args], capture_output=True, text=True, check=False)
 
+    if git("rev-parse", "--is-shallow-repository").stdout.strip() != "false":
+        return {}  # A shallow or unreadable history cannot show where registration ended.
     history = git("log", "--full-history", "--reverse", "--topo-order", "--format=%H", "--", lock_path)
     if history.returncode:
         return {}
     locked_revisions = []
     for revision in history.stdout.splitlines():
         snapshot = git("show", f"{revision}:./{lock_path}")
-        if snapshot.returncode == 0 and re.search(r"(?m)^status:\s*locked\s*$", snapshot.stdout):
+        # The kernel's own lock parser decides, so a quoted or commented status line still counts.
+        parsed = parse_prereg_lock_text(snapshot.stdout)[0] if snapshot.returncode == 0 else None
+        if parsed is not None and parsed.get("status") == "locked":
             locked_revisions.append(revision)
     if locked_revisions:
         # Independent copies of a lock cannot establish a shared registration boundary.
@@ -326,6 +331,8 @@ def _prelock_claims(claims: list[dict[str, object]], lock: dict[str, object]) ->
             head_claims = json.loads(snapshot.stdout).get("claims", [])
         except (ValueError, AttributeError):
             return {}
+        if not isinstance(head_claims, list):
+            return {}
         claims = [claim for claim in claims if claim in head_claims]
     history = git("log", "--reverse", "--topo-order", "--format=%H", "--", "contracts/claims.yaml")
     policies: dict[str, dict[str, object]] = {}
@@ -337,6 +344,8 @@ def _prelock_claims(claims: list[dict[str, object]], lock: dict[str, object]) ->
             old_claims = json.loads(snapshot.stdout).get("claims", [])
         except (ValueError, AttributeError):
             continue
+        if not isinstance(old_claims, list):
+            continue  # A malformed ledger in history is no registration evidence.
         for claim in claims:
             identifier = str(claim.get("claim_id"))
             if identifier not in policies and claim in old_claims:

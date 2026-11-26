@@ -166,5 +166,30 @@ class GateStagingRoundTwoTests(unittest.TestCase):
                 self.assertEqual(gates._prelock_claims([old, forged], lock), {})
 
 
+    def test_shallow_clone_nonCanonical_header_and_malformed_ledger_grandfather_nothing_wrongly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            scaffold_runtime_repo(root)
+            old = {"claim_id": "old", "type": "descriptive"}
+            new = {"claim_id": "new", "type": "descriptive"}
+            write_json(root, "contracts/claims.yaml", {"claims": {"malformed": True}})
+            init_git_fixture_repo(root)
+            write_json(root, "contracts/claims.yaml", {"claims": [old]})
+            commit(root, "Register the old claim")
+            lock_hypotheses(root, "H1")
+            path = root / "docs/prereg/analysis_plan.lock.md"
+            path.write_text(path.read_text().replace("status: locked", 'status: "locked"', 1))
+            commit(root, "Lock with a quoted status line")
+            write_json(root, "contracts/claims.yaml", {"claims": [old, new]})
+            commit(root, "Add a post-lock claim")
+            with chdir(root):
+                lock, _ = gates.load_prereg_lock(Path("docs/prereg/analysis_plan.lock.md"), expected_phase="2b")
+                self.assertEqual(set(gates._prelock_claims([old, new], lock)), {"old"})
+            shallow = Path(tmp) / "shallow"
+            cloned = run(root, "git", "clone", "--depth", "1", root.as_uri(), str(shallow))
+            self.assertEqual(cloned.returncode, 0, cloned.stderr)
+            with chdir(shallow):
+                self.assertEqual(gates._prelock_claims([old, new], lock), {})
+
 if __name__ == "__main__":
     unittest.main()
