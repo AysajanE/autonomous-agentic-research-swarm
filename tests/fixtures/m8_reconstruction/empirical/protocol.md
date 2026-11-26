@@ -1,1 +1,0 @@
-Use one row per observation. The arm field defines control and treated groups; measurement is in units. Compute the equally weighted treated mean minus the equally weighted control mean. Report a 95% interval by normal and percentile-bootstrap methods.

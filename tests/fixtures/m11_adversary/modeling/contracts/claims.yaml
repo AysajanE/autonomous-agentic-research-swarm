@@ -1,9 +1,0 @@
-{
-  "claims": [
-    {
-      "claim_id": "C1",
-      "statement": "The interior decision beats the trivial decisions on this finite synthetic instance.",
-      "headline": true
-    }
-  ]
-}

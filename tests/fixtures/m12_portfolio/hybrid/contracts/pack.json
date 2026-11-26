@@ -1,8 +1,0 @@
-{
-  "kernel_requires": ">=1.0,<2",
-  "project": {
-    "mode": "hybrid",
-    "question": "Does rule alpha reproduce the declared toy sequence?"
-  },
-  "schema_version": "research_swarm.pack.v1"
-}

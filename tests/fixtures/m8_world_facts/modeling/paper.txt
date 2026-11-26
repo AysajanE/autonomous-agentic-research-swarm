@@ -1,7 +1,0 @@
-Modeling demonstration
-
-The curve bends smoothly.
-
-Owner factual disclosures
-
-The toy solver code is deposited in the fictional Example archive.

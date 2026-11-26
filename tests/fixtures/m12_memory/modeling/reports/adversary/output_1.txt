@@ -1,1 +1,0 @@
-Synthetic executed comparison 1: the amber boundary remains visible.

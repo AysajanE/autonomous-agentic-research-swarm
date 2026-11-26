@@ -1,8 +1,0 @@
-{
-  "top_terms": 8,
-  "collision_coverage": 0.5,
-  "near_coverage": 0.3,
-  "cadence_days": 14,
-  "max_response_bytes": 5000000,
-  "excerpt_chars": 240
-}

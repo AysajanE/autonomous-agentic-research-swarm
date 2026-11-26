@@ -12,10 +12,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 # Explicit exemptions: these files intentionally have no argument parser.
 HELP_EXEMPTIONS = {
-    "calibration_adapter_jats_rest.py": "Import-only JSON listing and JATS adapter library (integrated after this test was written).",
     "noop_gate.py": "Canonical unconditional fixture gate; takes no arguments.",
     "pack_config.py": "Import-only pack configuration library.",
-    "process_control.py": "Import-only process-group library (integrated after this test was written).",
     "reproduce_analysis.py": "Fixed reproduction entry point; executes and rewrites outputs rather than parsing arguments.",
     "swarm_claims.py": "Import-only claim library.",
     "swarm_events.py": "Import-only event and binding library.",

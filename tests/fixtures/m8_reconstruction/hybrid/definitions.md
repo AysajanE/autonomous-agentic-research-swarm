@@ -1,1 +1,0 @@
-The empirical difference is high minus low. Instance capacity is three times that difference; verify this bridge before computing. Mean delivered averages all output runs. Bridge ratio divides mean delivered by the empirical difference. All quantities describe these frozen records, so sampling intervals do not apply.

@@ -1,8 +1,0 @@
-{
-  "schema_version": "research_swarm.adversary_batteries.v1",
-  "files": {
-    "empirical.json": "418154f2eef7a16f91e487b1559429bef855fbe006ed646a65b87d052fb6e4ed",
-    "modeling.json": "956e5fcefde281f6652bb62f68f3caae29a66e40071ff1b2cca7ebdd015b1629",
-    "hybrid.json": "55e48c82dd65035ea0c4ac5201960d80680571ae97ac0613d13aea224a6e8915"
-  }
-}
