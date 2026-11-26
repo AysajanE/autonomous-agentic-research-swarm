@@ -90,6 +90,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 3270,
+      "path": "contracts/calibration/sources/reviewed_preprints_life_science.json",
+      "sha256": "68197cc1bd8d048c9d77ab494012ef1c804ff8fdf995fb0733e6f8b37eebbdbd",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 5881,
       "path": "contracts/claims.yaml",
       "sha256": "b2c9f361f692bad7f93e9722ccfd3500da876f84ab535b2a3b54e40932282e9b",
@@ -528,6 +534,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 2523,
+      "path": "contracts/schemas/calibration_draw_v1.json",
+      "sha256": "63a522ed6d4d1a5ec2178b64437fc9ac7a256ca260a4528995234f079917c901",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 1550,
       "path": "contracts/schemas/calibration_key_v1.json",
       "sha256": "bd5dc5bc106db84973193a2362d7ab0a11d4e47c1c6c29597ccdafc437e8b2b7",
@@ -537,6 +549,12 @@
       "bytes": 3134,
       "path": "contracts/schemas/calibration_key_v2.json",
       "sha256": "f762a42c6a86a8bb70eca373d1efc7117e04dc5c2dc697cf0735eb6974d91f17",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 3316,
+      "path": "contracts/schemas/calibration_listing_v1.json",
+      "sha256": "02274e879ef7c93a3d38d9baa0216b64a8a0799877bb93ee8ddfba070e4216ff",
       "verification_bar": "byte_identity"
     },
     {
@@ -558,6 +576,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 7769,
+      "path": "contracts/schemas/calibration_sampling_plan_v1.json",
+      "sha256": "dae999b2f62bad82a675e3e1c325e2543a6c524131c90437a132745d6cc7f3cd",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 19943,
       "path": "contracts/schemas/calibration_scores_v1.json",
       "sha256": "427b6dad3185b6c46784d666166bf529273673dc82b7664ac6e6454d1de85853",
@@ -567,6 +591,24 @@
       "bytes": 30206,
       "path": "contracts/schemas/calibration_scores_v2.json",
       "sha256": "d93b2754f0b2ce844c3ec4d93737535a0ccdd356143bb6ee97cb33c91c89503c",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 2125,
+      "path": "contracts/schemas/calibration_selection_v1.json",
+      "sha256": "79e38dc32748e8eee352da5ba901ed3410cf4280af06d5ce922a1dac0256e4a4",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 4545,
+      "path": "contracts/schemas/calibration_source_record_v1.json",
+      "sha256": "ea49a23e29926345a4114f814754ba8ef8d1171b51029e08f3ddb4f8b788aa00",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 5678,
+      "path": "contracts/schemas/calibration_source_v1.json",
+      "sha256": "2863f2aaa00b1c35f22dc866043c9d3375a786bd020e7ee5fce5074f5f0bc68e",
       "verification_bar": "byte_identity"
     },
     {
@@ -1383,6 +1425,12 @@
       "bytes": 21109,
       "path": "docs/calibration_analysis.md",
       "sha256": "bd2eb90eb73895b3f186bca3aa2e373528e9e3f1b9837465e5b9110f918cdda5",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 25262,
+      "path": "docs/calibration_sources.md",
+      "sha256": "2d71f527d91788fe88082e42025abfc332780a2ae6839daa163fa05fc8a3e4ff",
       "verification_bar": "byte_identity"
     },
     {
@@ -2456,9 +2504,21 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 23844,
+      "path": "scripts/calibration_adapter_jats_rest.py",
+      "sha256": "28d62b5a03fbf056bd868cb62bb5b7c2f5014ede46ca9f2f7cae75d7f06796c7",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 45879,
       "path": "scripts/calibration_analysis.py",
       "sha256": "3cd19c8257b484ee3d3ee71e12c04bedcaf5890b527b797f9935fe4181894ff2",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 37770,
+      "path": "scripts/calibration_sources.py",
+      "sha256": "3eda6907fd1ce8736f07d21532989a37249012a1c2b6336b2fa5aa77c2e6e279",
       "verification_bar": "byte_identity"
     },
     {
