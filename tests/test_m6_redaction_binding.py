@@ -380,5 +380,13 @@ class RedactionBindingTests(unittest.TestCase):
                     self.assertTrue(result.ok, result.details)
 
 
+    def test_last_pass_keeps_legitimate_urls_when_text_is_already_clean(self):
+        import swarm_taskfile
+        value = "GET /proxy?u=http://up/a),/internal/b see https://example.org/docs/page"
+        out = swarm_taskfile._redact_host_paths(value, Path("/nonexistent-root-for-redaction-test"))
+        self.assertIn("https://example.org/docs/page", out)
+        self.assertNotIn("/internal/b", out)
+        self.assertEqual(swarm_taskfile.run_record_host_paths(out), [])
+
 if __name__ == "__main__":
     unittest.main()

@@ -116,6 +116,8 @@ def _redact_host_paths(value: object, repo: Path) -> object:
         # Replacements can expose paths previously covered by a URL. Bound the
         # work to three passes; the last ignores URLs to remove every such path.
         for ignore_urls in (False, False, True):
+            if ignore_urls and not run_record_host_paths(value):
+                return value  # Already clean with URL exemptions: keep legitimate URLs.
             matches = run_record_host_paths(value, ignore_url_exemptions=ignore_urls)
             if not matches:
                 return value
