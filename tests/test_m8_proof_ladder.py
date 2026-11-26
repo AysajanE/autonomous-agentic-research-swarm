@@ -195,7 +195,7 @@ class ProofLadderTests(PackFixture, unittest.TestCase):
         rev = git("rev-parse", "HEAD")
         manifest_path = status["evidence"]["project_dir"] + "/lake-manifest.json"
         manifest = ladder.read_json(self.repo / manifest_path)
-        manifest["packages"] = [{"name": "dep", "type": "git", "rev": rev}]
+        manifest["packages"] = [{"name": "dep", "type": "git", "rev": rev, "configFile": "lakefile.toml"}]
         self.put_json(manifest_path, manifest)
         config_path = status['evidence']['project_dir'] + '/lakefile.toml'
         self.put(config_path, (self.repo / config_path).read_text() + '\n[[require]]\nname = "dep"\ngit = "https://example.invalid/dep"\nrev = "' + rev + '"\n')
@@ -662,7 +662,7 @@ class ProofLadderTests(PackFixture, unittest.TestCase):
         manifest['unknownKey'] = True
         manifest['lakeDir'] = 'elsewhere'
         manifest['packages'][0]['rev'] = '0' * 40
-        manifest['packages'].append({'name': 'absent', 'type': 'git', 'rev': rev})
+        manifest['packages'].append({'name': 'absent', 'type': 'git', 'rev': rev, 'configFile': 'lakefile.toml'})
         self.put_json(project + '/lake-manifest.json', manifest)
         original = (self.repo / project / 'lakefile.toml').read_text()
         self.put(project + '/lakefile.toml', 'defaultTargets = []\nsrcDir = "elsewhere"\n' + original.replace(
@@ -733,7 +733,7 @@ class ProofLadderTests(PackFixture, unittest.TestCase):
                               ('package', ['dir', 'path', 'copy', 'opts', 'unknownKey'])]:
             for key in keys:
                 with self.subTest(section=section, key=key):
-                    manifest = {**original, 'packages': [{'name': 'dep', 'type': 'git', 'rev': '0' * 40}]}
+                    manifest = {**original, 'packages': [{'name': 'dep', 'type': 'git', 'rev': '0' * 40, 'configFile': 'lakefile.toml'}]}
                     target = manifest if section == 'top' else manifest['packages'][0]
                     target[key] = 'unreviewed'
                     self.put_json(path, manifest)
@@ -755,12 +755,12 @@ class ProofLadderTests(PackFixture, unittest.TestCase):
                  ('top', 'packagesDir', [None, '', '../packages', '/packages', []]),
                  ('package', 'type', [None, 'path', '', {}]),
                  ('package', 'subDir', ['', '.', '../../../Support', '/Support', [], False]),
-                 ('package', 'configFile', [None, '', '../lakefile.lean', '/lakefile.lean', 'other.toml', []]),
+                 ('package', 'configFile', [None, '', 'lakefile', '../lakefile.lean', '/lakefile.lean', 'other.toml', []]),
                  ('package', 'manifestFile', ['', '../lake-manifest.json', '/lake-manifest.json', False, {}])]
         for section, key, values in cases:
             for value in values:
                 with self.subTest(section=section, key=key, value=value):
-                    manifest = {**original, 'packages': [{'name': 'dep', 'type': 'git', 'rev': '0' * 40}]}
+                    manifest = {**original, 'packages': [{'name': 'dep', 'type': 'git', 'rev': '0' * 40, 'configFile': 'lakefile.toml'}]}
                     target = manifest if section == 'top' else manifest['packages'][0]
                     target[key] = value
                     self.put_json(path, manifest)
@@ -787,7 +787,7 @@ class ProofLadderTests(PackFixture, unittest.TestCase):
         manifest = ladder.read_json(self.repo / path)
         package = manifest['packages'][0]
         package.update(url='https://example.invalid/dep', inputRev=rev, scope='', inherited=False)
-        for config in ['lakefile', 'lakefile.lean', 'lakefile.toml']:
+        for config in ['lakefile.lean', 'lakefile.toml']:
             for manifest_file in [None, 'lake-manifest.json']:
                 with self.subTest(config=config, manifest=manifest_file):
                     package.update(configFile=config, manifestFile=manifest_file, subDir=None)
@@ -796,6 +796,23 @@ class ProofLadderTests(PackFixture, unittest.TestCase):
                     self.refresh(extra=['--packages-dir', str(packages)])
         for name in ['«dep-with-hyphen»', '.dep', '-dep', '_dep', 'dep.1']:
             self.assertEqual(ladder.package_name(name), name.removeprefix('«').removesuffix('»'))
+
+    def test_manifest_refuses_absent_config_file_and_non_string_revision(self):
+        status = self.add()
+        packages, _, rev = self.add_dependency(status)
+        path = status['evidence']['project_dir'] + '/lake-manifest.json'
+        for change, rule in [({'configFile': None}, 'manifest_value_not_allowed:configFile'),
+                             ({'rev': int('1' * 40)}, 'dependency_manifest_invalid')]:
+            with self.subTest(change=change):
+                manifest = ladder.read_json(self.repo / path)
+                package = manifest['packages'][0]
+                package.update({'rev': rev, 'configFile': 'lakefile.toml', **change})
+                package = {k: v for k, v in package.items() if v is not None}
+                manifest['packages'] = [package]
+                self.put_json(path, manifest)
+                self.make_review(status)
+                snapshot = self.refresh(ok=False, extra=['--packages-dir', str(packages)])
+                self.assertEqual(snapshot['failures'][0]['rule'], rule)
 
     def test_surface_integrity_after_build_environment_and_export(self):
         self.add()

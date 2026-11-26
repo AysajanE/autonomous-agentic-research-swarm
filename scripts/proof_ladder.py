@@ -334,11 +334,13 @@ def manifest_dependencies(inputs, directory, problems=None):
             value("type")
         if package.get("subDir") is not None:
             value("subDir")
-        if "configFile" in package and package["configFile"] not in ("lakefile", "lakefile.lean", "lakefile.toml"):
+        # An absent or extension-less name lets Lake prefer an unpinned lakefile.lean.
+        if package.get("configFile") not in ("lakefile.lean", "lakefile.toml"):
             value("configFile")
         if package.get("manifestFile") not in (None, "lake-manifest.json"):
             value("manifestFile")
-        valid_revision = re.fullmatch(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?", str(package.get("rev", "")))
+        valid_revision = isinstance(package.get("rev"), str) and re.fullmatch(
+            r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?", package["rev"])
         if not valid_revision:
             issue("dependency_manifest_invalid", "each package needs a name and full pinned Git revision")
         package_id = name(package)
