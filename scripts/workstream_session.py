@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import copy
 import datetime as dt
+import functools
 import hashlib
 import io
 import json
@@ -22,6 +23,8 @@ import tempfile
 import time
 import uuid
 
+import process_control
+
 from swarm_claims import claim_task, renew_lease, release_claim, read_claims
 from swarm_events import append_event, ESCALATION_CLASSES
 
@@ -31,7 +34,11 @@ PLACEHOLDERS = {"python", "workspace", "exchange_dir", "brief_path", "resume_pat
 PROTOCOL_DIR = Path(__file__).resolve().parents[1] / "contracts/execution/session"
 MAX_LINE = 65536
 MAX_EXCHANGE_BYTES = 4 * 1024 * 1024
-MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
+MAX_DRAIN_BYTES = 16 * 1024 * 1024
+MAX_DRAIN_SECONDS = 5
+MAX_ARTIFACT_BYTES = 16 * 1024 * 1024 * 1024
+MAX_REPORTED_STRING = 4096
+PROCESS_ERRORS = {"launcher_process_group_required", "process_inspection_unavailable", "process_group_not_gone"}
 MAX_USAGE_NUMBER = 2**63 - 1
 EXCHANGE_NAMES = ("progress.jsonl", "usage.json", "resume.json", "inputs.json", "brief.md")
 USAGE_KEYS = ("input_tokens", "output_tokens", "total_tokens", "cost_usd")
@@ -91,31 +98,13 @@ def _worktree(path):
     return _git(ancestor, "rev-parse", "--show-toplevel").returncode == 0
 
 
-def _started(pid):
-    if not pid:
-        return None
+def _inspect(function, *args, **kwargs):
     try:
-        cp = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True, text=True,
-                            env={**os.environ, "LC_ALL": "C", "TZ": "UTC0"})
-    except OSError as exc:
-        raise SessionError("process_inspection_unavailable") from exc
-    if cp.returncode not in (0, 1) or cp.stderr.strip():
-        raise SessionError("process_inspection_unavailable")
-    return cp.stdout.strip() or None
-
-
-def _matches(pid, started):
-    return bool(started and _started(pid) == started)
-
-
-def _group_alive(pgid):
-    try:
-        cp = subprocess.run(["ps", "-axo", "pid=,pgid=,stat="], capture_output=True, text=True, check=True)
-    except (OSError, subprocess.CalledProcessError) as exc:
-        raise SessionError("process_inspection_unavailable") from exc
-    # Zombies no longer execute and cannot receive signals. Their parent owns reaping.
-    return any(len(p := line.split()) >= 3 and int(p[1]) == pgid and not p[2].startswith("Z")
-               for line in cp.stdout.splitlines())
+        return function(*args, **kwargs)
+    except process_control.ProcessControlError as exc:
+        raise SessionError(exc.code, exc.detail) from exc
+    except PermissionError as exc:
+        raise SessionError("process_inspection_unavailable", "permission denied") from exc
 
 
 def validate_profile(profile):
@@ -177,6 +166,22 @@ def _launch(argv, cwd, env, stdin, stdout_path, stderr_path):
                                 stderr=err, start_new_session=True)
 
 
+def _supervised(method):
+    @functools.wraps(method)
+    def guarded(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except BaseException as exc:
+            # Cleanup must precede any journal write, and must not replace the error.
+            if self.record["attempts"] and self.record["attempts"][-1]["ended_at_utc"] is None:
+                try:
+                    self._input_error(exc)
+                except BaseException:
+                    pass
+            raise
+    return guarded
+
+
 class Session:
     def __init__(self, state_dir, record, *, launcher=None, checkpoint_sink=None, on_exit=None):
         self.state_dir = Path(state_dir).resolve()
@@ -196,6 +201,8 @@ class Session:
         self._exits = queue.Queue()
         self._wake = threading.Event()
         self._produced = []
+        self._reader_failures = {}
+        self._owns_attempt = False
 
     @classmethod
     def create(cls, spec, state_dir, *, launcher=None, checkpoint_sink=None, on_exit=None):
@@ -244,6 +251,11 @@ class Session:
         limits = spec["limits"]
         if (not _positive(limits.get("stall_after_seconds")) or
             not _positive(limits.get("term_grace_seconds")) or
+            type(limits.get("max_artifact_bytes", MAX_ARTIFACT_BYTES)) is not int or
+            limits.get("max_artifact_bytes", MAX_ARTIFACT_BYTES) < 1 or
+            type(limits.get("max_drain_bytes", MAX_DRAIN_BYTES)) is not int or
+            limits.get("max_drain_bytes", MAX_DRAIN_BYTES) < 1 or
+            not _positive(limits.get("max_drain_seconds", MAX_DRAIN_SECONDS)) or
             not isinstance(limits.get("max_attempts"), int) or limits["max_attempts"] < 1 or
             (limits.get("checkpoint_due_seconds") is not None and not _positive(limits["checkpoint_due_seconds"]))):
             raise SessionError("invalid_spec", "limits")
@@ -287,8 +299,8 @@ class Session:
             (session.session_dir / name).touch()
         try:
             if evidence is not None:
-                path = Path(evidence).absolute()
                 try:
+                    path = Path(evidence).resolve(strict=True)
                     if path.is_relative_to(workspace):
                         data, _ = session._read_workspace(str(path.relative_to(workspace)), kind="confinement")
                     else:
@@ -303,7 +315,7 @@ class Session:
                                               evidence_sha256=evidence_sha, enforced=enforced)
             if spec["isolation"] == "confined" and not enforced:
                 raise SessionError("confinement_required")
-            record["supervisor"]["process_started"] = _started(os.getpid())
+            record["supervisor"]["process_started"] = _inspect(process_control.identity, os.getpid())
             session._acquire()
         except Exception:
             # Preserve refusal evidence outside the checkout, without owning a lease.
@@ -394,6 +406,12 @@ class Session:
     def release(self):
         lease = self.record["lease"]
         if lease["held"]:
+            for attempt in self.record["attempts"]:
+                if attempt.get("pgid") and not attempt.get("group_gone"):
+                    local = attempt.get("host", self.record["supervisor"]["host"]) == socket.gethostname()
+                    if not attempt["ended_at_utc"] or not local or not _inspect(process_control.group_gone, attempt["pgid"]):
+                        raise SessionError("process_group_not_gone")
+                    attempt["group_gone"] = True
             repo, remote, key = self._lease_args()
             result = release_claim(repo, remote, key, expected_sha=lease["sha"], reason=self.record["state"])
             self._event("lease_released" if result.ok else "lease_release_refused", reason=result.reason)
@@ -422,11 +440,13 @@ class Session:
         self._event("lease_renewed", lease_id=result.lease_id)
         self._save()
 
-    def _workspace_parent(self, parts, *, create=False, root=None):
+    def _workspace_parent(self, parts, *, create=False, root=None, deadline=None):
         fd = os.open(self.workspace if root is None else root,
                      os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
             for part in parts[:-1]:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError("workspace traversal deadline")
                 if create:
                     try:
                         os.mkdir(part, dir_fd=fd)
@@ -440,10 +460,16 @@ class Session:
             os.close(fd)
             raise
 
-    def _read_workspace(self, raw, *, kind, limit=MAX_EXCHANGE_BYTES, missing_ok=False, root=None):
+    def _read_workspace(self, raw, *, kind, limit=MAX_EXCHANGE_BYTES, missing_ok=False, root=None, offset=0, hash_only=False, deadline=None):
         # Sole reader of ALL agent-writable paths, including exchange snapshots and
         # artifact rehashes. Never open/read an exchange path anywhere else.
+        identity = (None, None)
+        failure_key = (str(root), str(raw), kind)
+        deadline = min(deadline if deadline is not None else math.inf,
+                       time.monotonic() + self.spec["limits"].get("max_drain_seconds", MAX_DRAIN_SECONDS))
         try:
+            if time.monotonic() >= deadline:
+                raise SessionError(kind + "_read_timeout")
             if not isinstance(raw, str) or not raw or Path(raw).is_absolute() or ".." in Path(raw).parts:
                 raise SessionError(kind + "_path_forbidden")
             root = self.workspace if root is None else root
@@ -459,8 +485,10 @@ class Session:
                 if not path.is_relative_to(root):
                     raise SessionError("artifact_path_forbidden")
             parts = path.relative_to(root).parts
-            parent = self._workspace_parent(parts, root=root)
+            parent = self._workspace_parent(parts, root=root, deadline=deadline)
             try:
+                info = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+                identity = (info.st_dev, info.st_ino)
                 fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
             finally:
                 os.close(parent)
@@ -468,28 +496,55 @@ class Session:
                 before = os.fstat(fd)
                 if not stat.S_ISREG(before.st_mode):
                     raise SessionError(kind + "_not_regular")
-                if before.st_size > limit:
-                    raise SessionError(kind + "_too_large")
-                # Bound the read even if the writer appends forever after fstat.
-                data = os.read(fd, min(before.st_size, limit) + 1)
+                if kind != "progress" and before.st_size > limit:
+                    raise SessionError("artifact_max_artifact_bytes_exceeded" if hash_only else kind + "_too_large")
+                if hash_only:
+                    digest = hashlib.sha256()
+                    count = 0
+                    while count <= limit:
+                        if time.monotonic() >= deadline:
+                            raise SessionError(kind + "_read_timeout")
+                        chunk = os.read(fd, min(1024 * 1024, limit - count + 1))
+                        if not chunk:
+                            break
+                        count += len(chunk)
+                        if count > limit:
+                            raise SessionError("artifact_max_artifact_bytes_exceeded")
+                        digest.update(chunk)
+                    data = digest.hexdigest()
+                else:
+                    os.lseek(fd, offset, os.SEEK_SET)
+                    data = os.read(fd, min(max(0, before.st_size - offset), limit))
+                if time.monotonic() >= deadline:
+                    raise SessionError(kind + "_read_timeout")
                 after = os.fstat(fd)
-                if len(data) > limit:
-                    raise SessionError(kind + "_too_large")
                 if kind == "artifact" and ((before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
-                                           or len(data) != before.st_size):
+                                           or count != before.st_size):
                     raise SessionError("artifact_changed")
             finally:
                 os.close(fd)
+            self._reader_failures.pop(failure_key, None)
             return data, before
         except FileNotFoundError as exc:
             if missing_ok:
+                self._reader_failures.pop(failure_key, None)
                 return None
             reason = kind + "_missing"
-        except BaseException as exc:
-            reason = exc.code if isinstance(exc, SessionError) else kind + "_io_error" if isinstance(exc, OSError) else kind + "_read_error"
-            self._reject(reason, exception_class=type(exc).__name__)
-            raise _RejectedInput from None
-        self._reject(reason, exception_class="FileNotFoundError")
+        except Exception as exc:
+            reason = (exc.code if isinstance(exc, SessionError) else kind + "_read_timeout" if isinstance(exc, TimeoutError)
+                      else kind + "_io_error" if isinstance(exc, OSError) else kind + "_read_error")
+            exception_class = type(exc).__name__
+        if reason.endswith("_missing"):
+            exception_class = "FileNotFoundError"
+        previous_identity, reasons = self._reader_failures.get(failure_key, (None, set()))
+        if previous_identity != identity:
+            reasons = set()
+        polled = kind in {"progress", "usage", "snapshot"}
+        if not polled or reason not in reasons:
+            if polled:
+                reasons.add(reason)
+                self._reader_failures[failure_key] = (identity, reasons)
+            self._reject(reason, exception_class=exception_class, device=identity[0], inode=identity[1])
         raise _RejectedInput from None
 
     def _write_exchange(self, name, data):
@@ -509,9 +564,30 @@ class Session:
         finally:
             os.close(parent)
 
-    def _hash_artifact(self, raw):
-        data, info = self._read_workspace(raw, kind="artifact", limit=MAX_ARTIFACT_BYTES)
-        return self.workspace / raw, hashlib.sha256(data).hexdigest(), info.st_size
+    def _remove_exchange_tree(self, parent, name, deadline, remaining):
+        if time.monotonic() >= deadline or remaining[0] <= 0:
+            raise OSError("exchange removal budget exhausted")
+        remaining[0] -= len(os.fsencode(name)) + 1
+        try:
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if not stat.S_ISDIR(info.st_mode):
+            os.unlink(name, dir_fd=parent)
+            return
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        try:
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    self._remove_exchange_tree(fd, entry.name, deadline, remaining)
+        finally:
+            os.close(fd)
+        os.rmdir(name, dir_fd=parent)
+
+    def _hash_artifact(self, raw, *, deadline=None):
+        digest, info = self._read_workspace(raw, kind="artifact",
+            limit=self.spec["limits"].get("max_artifact_bytes", MAX_ARTIFACT_BYTES), hash_only=True, deadline=deadline)
+        return self.workspace / raw, digest, info.st_size
 
     def ledger(self):
         entries = []
@@ -547,14 +623,18 @@ class Session:
 
     def _surviving(self):
         surviving, lost = [], []
+        deadline = time.monotonic() + self.spec["limits"].get("max_drain_seconds", MAX_DRAIN_SECONDS)
         for item in self._checkpoints():
+            if time.monotonic() >= deadline:
+                raise SessionError("artifact_read_timeout")
             try:
-                valid = self._hash_artifact(item["path"])[1] == item["sha256"]
+                valid = self._hash_artifact(item["path"], deadline=deadline)[1] == item["sha256"]
             except _RejectedInput:
                 valid = False
             (surviving if valid else lost).append({**item, "status": "present" if valid else "lost"})
         return surviving, lost
 
+    @_supervised
     def start(self):
         if self.record["state"] != "created":
             raise SessionError("invalid_state")
@@ -565,28 +645,34 @@ class Session:
             self._acquire()
         # A held bit is not authority: CAS the claim before touching the workspace.
         self._renew(time.time(), force=True)
-        if (self.workspace / ".swarm").is_symlink() or self.exchange_dir.is_symlink():
+        if (self.workspace / ".swarm").is_symlink():
             raise SessionError("exchange_path_forbidden")
-        self.record["supervisor"].update(host=socket.gethostname(), pid=os.getpid(), process_started=_started(os.getpid()))
+        self.record["supervisor"].update(host=socket.gethostname(), pid=os.getpid(), process_started=_inspect(process_control.identity, os.getpid()))
         written = {"brief.md": self.record["rendered_brief"].encode(),
                    "inputs.json": (json.dumps(self.spec.get("inputs", []), allow_nan=False) + "\n").encode()}
         if resume is not None:
             written["resume.json"] = (json.dumps(resume, allow_nan=False) + "\n").encode()
         try:
-            parent = self._workspace_parent((".swarm", "session", "probe"), create=True)
+            parent = self._workspace_parent((".swarm", "session"), create=True)
             try:
-                for name in EXCHANGE_NAMES:
-                    try:
-                        os.unlink(name, dir_fd=parent)
-                    except FileNotFoundError:
-                        pass
+                # Rename the object itself, never its target. This handles directories,
+                # files, FIFOs and links without traversing agent-controlled contents.
+                retired = ".session-retired-" + uuid.uuid4().hex
+                try:
+                    os.rename("session", retired,
+                              src_dir_fd=parent, dst_dir_fd=parent)
+                except FileNotFoundError:
+                    pass
+                os.mkdir("session", dir_fd=parent)
+                self._remove_exchange_tree(parent, retired,
+                    time.monotonic() + self.spec["limits"].get("max_drain_seconds", MAX_DRAIN_SECONDS),
+                    [self.spec["limits"].get("max_drain_bytes", MAX_DRAIN_BYTES)])
             finally:
                 os.close(parent)
             for name, data in written.items():
                 self._write_exchange(name, data)
         except Exception as exc:
-            self._input_error(exc)
-            return self
+            raise SessionError("exchange_prepare_failed") from exc
         n = len(self.record["attempts"]) + 1
         directory = self.session_dir / "attempts" / str(n)
         directory.mkdir(parents=True)
@@ -607,17 +693,19 @@ class Session:
             **{key: self.exchange_dir / name for key, name in {"BRIEF": "brief.md", "INPUTS": "inputs.json", "RESUME": "resume.json", "PROGRESS": "progress.jsonl", "USAGE": "usage.json"}.items()}}.items()})
         _atomic(directory / "launch.json", {"argv": argv, "cwd": str(self.workspace), "environment_names": sorted(env)})
         now = time.time()
-        attempt = {"n": n, "pid": None, "pgid": None, "process_started": None, "started_at_utc": _stamp(now),
+        attempt = {"n": n, "host": socket.gethostname(), "pid": None, "pgid": None, "process_started": None, "started_at_utc": _stamp(now),
                    "ended_at_utc": None, "returncode": None, "signal": None, "end_reason": None,
                    "usage": {}, "progress_offset": 0, "expected_seq": 1, "discarding_line": False,
                    "last_activity": now, "last_progress": now, "sizes": {}, "done": False, "question": None,
                    "scan_at": now, "scan_delay": 0.02, "started_at": now}
         attempt["exchange_hashes"] = {name: hashlib.sha256(data).hexdigest() for name, data in written.items()}
         self.record["attempts"].append(attempt)
+        self._owns_attempt = True
         self._enforcement()
         self.record["state"] = "running"
         self.record["ended_at_utc"] = None
-        self.record["binding"].update(resolved_model=None, resolved_effort=None, resolved_source="unavailable")
+        self.record["binding"].update(resolved_model=None, resolved_effort=None, resolved_source="unavailable",
+                                      resolved_model_truncated=False, resolved_effort_truncated=False)
         self._save()
         self._process = None
         self._orphan_confirmed = False
@@ -637,22 +725,38 @@ class Session:
                 if stream is not None:
                     stream.close()
             attempt.update(pid=self._process.pid, pgid=self._process.pid)
-            attempt["process_started"] = _started(self._process.pid)
-            if self._process.poll() is None and os.getpgid(self._process.pid) != self._process.pid:
+            try:
+                group = os.getpgid(self._process.pid) if self._process.pid else None
+            except ProcessLookupError:
+                group = self._process.pid
+            if group != self._process.pid:
                 self._process.kill()
                 self._process.wait(timeout=5)
+                attempt["pgid"] = None
                 raise SessionError("launcher_process_group_required")
+            attempt["process_started"] = _inspect(process_control.identity, self._process.pid)
+            attempt["group_identities"] = _inspect(process_control.group_members, self._process.pid) if self._process.pid else []
         except Exception as exc:
             if self._process is not None:
+                if isinstance(exc, SessionError) and exc.code in PROCESS_ERRORS:
+                    try:
+                        self._input_error(exc)
+                    except Exception:
+                        pass
+                    raise
                 self._input_error(exc)
-                return self
+                raise
             self._finish("failed", "launch_failed", None)
             raise
         self._save()
         self._event("attempt_started", attempt=n, pid=attempt["pid"])
         proc = self._process
         def wait():
-            rc = proc.wait()
+            try:
+                rc = process_control.child_exit(proc) if proc.pid else proc.wait()
+            except (OSError, process_control.ProcessControlError):
+                # Without a pinned leader, only a recognised member authorises kill.
+                rc = proc.wait()
             self._notify_exit(self.session_id, rc)
         self._thread = threading.Thread(target=wait, name="session-wait-" + self.session_id, daemon=True)
         self._thread.start()
@@ -672,48 +776,52 @@ class Session:
         self._event("progress_rejected", reason=reason,
                     attempt=self.record["attempts"][-1]["n"] if self.record["attempts"] else None, **fields)
 
-    def _ingest(self, now):
+    def _ingest(self, now, *, limit=MAX_EXCHANGE_BYTES, deadline=None):
         attempt = self.record["attempts"][-1]
+        deadline = min(deadline if deadline is not None else math.inf,
+                       time.monotonic() + self.spec["limits"].get("max_drain_seconds", MAX_DRAIN_SECONDS))
         try:
-            result = self._read_workspace(".swarm/session/progress.jsonl", kind="progress", missing_ok=True)
+            result = self._read_workspace(".swarm/session/progress.jsonl", kind="progress", missing_ok=True,
+                                          offset=attempt["progress_offset"], limit=limit, deadline=deadline)
         except _RejectedInput:
-            return
+            return 0
         if result is None:
-            return
+            return 0
         data, info = result
-        size = len(data)
+        file_size = info.st_size
+        window_offset = attempt["progress_offset"]
         identity = [info.st_dev, info.st_ino]
-        if size > attempt["sizes"].get("progress", 0):
+        if file_size > attempt["sizes"].get("progress", 0):
             attempt["last_activity"] = now
-        attempt["sizes"]["progress"] = size
+        attempt["sizes"]["progress"] = file_size
         with io.BytesIO(data) as source:
-            if size < attempt["progress_offset"]:
-                if attempt.get("truncated_file") != identity or size < attempt.get("truncated_size", size):
+            if file_size < attempt["progress_offset"]:
+                if attempt.get("truncated_file") != identity or file_size < attempt.get("truncated_size", file_size):
                     self._reject("progress_truncated")
-                attempt.update(truncated_file=identity, truncated_size=size)
-                return
+                attempt.update(truncated_file=identity, truncated_size=file_size)
+                return 0
             attempt.pop("truncated_file", None)
             attempt.pop("truncated_size", None)
-            source.seek(attempt["progress_offset"])
-            while True:
+            while time.monotonic() < deadline:
                 begin = source.tell()
                 line = source.readline(MAX_LINE + 1)
                 if not line:
                     break
                 if attempt["discarding_line"]:
-                    attempt["progress_offset"] = source.tell()
+                    attempt["progress_offset"] = window_offset + source.tell()
                     if line.endswith(b"\n"):
                         attempt["discarding_line"] = False
                     continue
                 if len(line) > MAX_LINE:
                     self._reject("line_too_large")
-                    attempt["progress_offset"] = source.tell()
+                    attempt["progress_offset"] = window_offset + source.tell()
                     attempt["discarding_line"] = not line.endswith(b"\n")
                     continue
                 if not line.endswith(b"\n"):
                     source.seek(begin)
                     break
-                attempt["progress_offset"] = source.tell()
+                attempt["progress_offset"] = window_offset + source.tell()
+                validating = True
                 try:
                     entry = json.loads(line)
                     if not isinstance(entry, dict):
@@ -733,9 +841,10 @@ class Session:
                     for item in artifacts:
                         if not isinstance(item, dict) or not isinstance(item.get("artifact_id"), str) or not item["artifact_id"]:
                             raise SessionError("invalid_artifacts")
-                        file, digest, size = self._hash_artifact(item.get("path"))
+                        file, digest, size = self._hash_artifact(item.get("path"), deadline=deadline)
                         validated.append(({"artifact_id": item["artifact_id"], "path": item["path"],
                                            "sha256": digest, "size_bytes": size, "stored": False}, file))
+                    validating = False
                     # Validation is all-or-nothing; sinks run only after every artifact passed.
                     stored = []
                     for item, file in validated:
@@ -749,19 +858,58 @@ class Session:
                     accepted = {key: entry[key] for key in ("seq", "kind", "step", "summary")}
                     if entry["kind"] == "blocked":
                         accepted["question"] = entry["question"]
+                    for key in ("summary", "question"):
+                        if len(accepted.get(key, "")) > MAX_REPORTED_STRING:
+                            accepted[key] = accepted[key][:MAX_REPORTED_STRING - len("[truncated]")] + "[truncated]"
+                            accepted.setdefault("truncated_fields", []).append(key)
                     accepted.update(artifacts=stored, ingested_at_utc=_stamp(now), attempt=attempt["n"])
                     _append(self.session_dir / "ledger.jsonl", accepted)
                     attempt["expected_seq"] += 1
                     attempt["last_progress"] = now
                     attempt["done"] |= entry["kind"] == "done"
                     if entry["kind"] == "blocked":
-                        attempt["question"] = entry["question"]
+                        attempt["question"] = accepted["question"]
                     self.record["ledger_entries"] += 1
                     self._event("progress_accepted", seq=entry["seq"], kind=entry["kind"], attempt=attempt["n"])
                 except _RejectedInput:
                     pass
-                except (ValueError, UnicodeError, TypeError, OSError, RecursionError) as exc:
+                except (ValueError, UnicodeError, TypeError, RecursionError) as exc:
+                    if not validating:
+                        raise
                     self._reject(exc.code if isinstance(exc, SessionError) else "invalid_json" if isinstance(exc, (json.JSONDecodeError, UnicodeError, RecursionError)) else "invalid_entry")
+
+        return len(data)
+
+    def _drain(self):
+        # The group must be confirmed gone before taking this single size snapshot.
+        attempt = self.record["attempts"][-1]
+        if attempt.get("pgid") and not attempt.get("group_gone"):
+            return
+        limits = self.spec["limits"]
+        remaining = limits.get("max_drain_bytes", MAX_DRAIN_BYTES)
+        deadline = time.monotonic() + limits.get("max_drain_seconds", MAX_DRAIN_SECONDS)
+        try:
+            result = self._read_workspace(".swarm/session/progress.jsonl", kind="progress",
+                                          missing_ok=True, limit=0, deadline=deadline)
+        except _RejectedInput:
+            return
+        if result is None:
+            return
+        end = result[1].st_size
+        while remaining > 0 and time.monotonic() < deadline:
+            offset = attempt["progress_offset"]
+            if offset >= end:
+                break
+            self._renew(time.time())
+            if attempt["ended_at_utc"] is not None:
+                return
+            count = self._ingest(time.time(), limit=min(MAX_EXCHANGE_BYTES, remaining, end - offset), deadline=deadline)
+            remaining -= count
+            if attempt["progress_offset"] <= offset:
+                break  # Missing/hostile file or an unfinished final line; never spin.
+        unread = max(0, end - attempt["progress_offset"])
+        if unread and (remaining <= 0 or time.monotonic() >= deadline):
+            self._reject("progress_drain_budget_exhausted", bytes_left_unread=unread)
 
     def _enforcement(self):
         limits = self.record["envelope"]
@@ -807,7 +955,10 @@ class Session:
                 attempt["usage"]["total_tokens"] = max(attempt["usage"].get("total_tokens", 0), attempt["usage"]["input_tokens"] + attempt["usage"]["output_tokens"])
             for key in ("resolved_model", "resolved_effort"):
                 if isinstance(reported.get(key), str):
-                    self.record["binding"][key] = reported[key]
+                    value = reported[key]
+                    truncated = len(value) > MAX_REPORTED_STRING
+                    self.record["binding"][key] = value[:MAX_REPORTED_STRING - len("[truncated]")] + "[truncated]" if truncated else value
+                    self.record["binding"][key + "_truncated"] = truncated
             binding = self.record["binding"]
             binding["resolved_source"] = "tool_reported" if binding["resolved_model"] is not None or binding["resolved_effort"] is not None else "unavailable"
             totals = self.record["usage"]
@@ -829,19 +980,23 @@ class Session:
                    self.record["usage"][metric] > self.record["envelope"][limit]
                    for limit, metric in (("max_tokens", "total_tokens"), ("max_spend_usd", "cost_usd")))
 
+    @_supervised
     def poll(self, now=None):
         self._produced = []
-        try:
-            return self._poll(now)
-        except Exception as exc:
-            self._input_error(exc)
-            return list(self._produced)
+        return self._poll(now)
 
     def _poll(self, now=None):
         if self.record["state"] != "running":
             return []
         now = _time(now)
         attempt = self.record["attempts"][-1]
+        if attempt.get("pending_stop"):
+            self._stop(**attempt["pending_stop"])
+            return list(self._produced)
+        members = _inspect(process_control.group_members, attempt["pgid"]) if attempt.get("pgid") else []
+        recorded = attempt.get("group_identities", []) + [attempt.get("process_started")]
+        if process_control.recognized(members, recorded):
+            attempt["group_identities"] = [m for m in members if m.get("start") is not None]
         changed = False
         for path in (self._attempt_dir() / "stdout.log", self._attempt_dir() / "stderr.log"):
             try:
@@ -855,16 +1010,18 @@ class Session:
         self._ingest(now)
         self._usage()
         if self._breach():
-            self._escalate("envelope_breached", "budget_breach")
-            self._stop("envelope_breached", "envelope_breached")
+            self._stop("envelope_breached", "envelope_breached", escalation={
+                "reason": "envelope_breached", "escalation_class": "budget_breach"})
         elif attempt["question"]:
-            self._escalate("blocked", "blocked_with_human", question=attempt["question"])
-            self._stop("blocked", "blocked")
+            self._stop("blocked", "blocked", escalation={"reason": "blocked",
+                "escalation_class": "blocked_with_human", "question": attempt["question"]})
         else:
             try:
                 rc = self._exits.get_nowait()
             except queue.Empty:
-                rc = self._process.poll() if self._process is not None else None
+                rc = (_inspect(process_control.child_exit, self._process, nohang=True)
+                      if self._process is not None and self._process.pid and self._process.returncode is None
+                      else self._process.returncode if self._process is not None else None)
             if rc is not None:
                 self.handle_exit(rc)
             else:
@@ -875,8 +1032,7 @@ class Session:
                         "checkpoint" if limits["checkpoint_due_seconds"] is not None and now - attempt["last_progress"] >= limits["checkpoint_due_seconds"] else None)
                     maximum = self.spec["profile"].get("max_attempt_seconds")
                     if clock:
-                        self._escalate("stalled", clock=clock)
-                        self._stop("stalled", clock + "_clock")
+                        self._stop("stalled", clock + "_clock", escalation={"reason": "stalled", "clock": clock})
                     elif maximum is not None and now - attempt["started_at"] >= maximum:
                         self._stop("interrupted", "max_attempt_seconds")
         attempt["scan_delay"] = 0.02 if changed else min(0.25, attempt["scan_delay"] * 1.5)
@@ -898,54 +1054,72 @@ class Session:
             deadlines.append(attempt["started_at"] + self.spec["profile"]["max_attempt_seconds"])
         return min(deadlines)
 
-    def _kill_group(self):
+    def _kill_group(self, *, emergency=False):
+        try:
+            self._kill_group_checked(emergency=emergency)
+        except BaseException:
+            # The child handle remains authority over the direct child when
+            # inspection is unavailable. Retain the lease for an unconfirmed group.
+            if self._process is not None and self._process.returncode is None:
+                try:
+                    process_control.child_exit(self._process, nohang=True)
+                    os.kill(self._process.pid, signal.SIGKILL)
+                except (OSError, process_control.ProcessControlError):
+                    pass
+            raise
+
+    def _kill_group_checked(self, *, emergency=False):
         attempt = self.record["attempts"][-1]
         pgid = attempt["pgid"]
         if not pgid:
             return
-        if not _group_alive(pgid):
-            attempt["group_gone"] = True
-            return
+        members = _inspect(process_control.group_members, pgid)
+        recorded = attempt.get("group_identities", []) + [attempt["process_started"]]
+        if process_control.recognized(members, recorded):
+            attempt["group_identities"] = [m for m in members if m.get("start") is not None]
+        hook_failed = False
         profile = self.spec["profile"]
-        if profile.get("terminate_argv"):
+        if not emergency and profile.get("terminate_argv") and not _inspect(process_control.group_gone, pgid):
             substitutions = {"python": sys.executable, "workspace": str(self.workspace), "exchange_dir": str(self.exchange_dir),
                              "brief_path": str(self.exchange_dir / "brief.md"), "resume_path": str(self.exchange_dir / "resume.json"),
                              "program_id": self.record["program_id"], "node_id": self.record["node_id"],
                              "family": self.spec["binding"]["family"], "effort": self.spec["binding"]["effort"]}
-            # The hook is itself bounded and isolated, with no inherited standard input or secrets.
             try:
                 hook = _launch([a.format_map(substitutions) for a in profile["terminate_argv"]], self.workspace, {}, subprocess.DEVNULL,
                                self._attempt_dir() / "terminate.stdout.log", self._attempt_dir() / "terminate.stderr.log")
+                expected = _inspect(process_control.group_members, hook.pid)
                 try:
                     hook.wait(timeout=self.spec["limits"]["term_grace_seconds"])
                 except subprocess.TimeoutExpired:
-                    os.killpg(hook.pid, signal.SIGKILL)
-                    hook.wait(timeout=5)
-                if _group_alive(hook.pid):
-                    os.killpg(hook.pid, signal.SIGKILL)
+                    pass
+                _inspect(process_control.terminate_group, hook.pid, expected,
+                         self.spec["limits"]["term_grace_seconds"], 5)
+                hook.wait(timeout=35)
             except (OSError, subprocess.TimeoutExpired):
-                self._event("termination_hook_failed")
-        for sig, window in ((signal.SIGTERM, self.spec["limits"]["term_grace_seconds"]), (signal.SIGKILL, 5)):
-            if not _group_alive(pgid):
-                break
+                hook_failed = True
+        result = _inspect(process_control.terminate_group, pgid,
+                          attempt.get("group_identities", []) + [attempt["process_started"]],
+                          self.spec["limits"]["term_grace_seconds"], 5, owned_child=self._process)
+        attempt["group_gone"] = result["group_gone"]
+        if self._process is not None:
+            # Waiter observes WNOWAIT; only the caller reaps after group cleanup.
+            if self._thread is not None:
+                self._thread.join(timeout=35)
+            self._process.wait(timeout=35)
+        if result["signals"]:
+            attempt["supervisor_signal"] = result["signals"][-1]
+        if hook_failed:
             try:
-                os.killpg(pgid, sig)
-                attempt["supervisor_signal"] = int(sig)
-            except ProcessLookupError:
-                break
-            deadline = time.monotonic() + window
-            while _group_alive(pgid) and time.monotonic() < deadline:
-                threading.Event().wait(min(0.02, max(0, deadline - time.monotonic())))
-        attempt["group_gone"] = not _group_alive(pgid)
-        if not attempt["group_gone"]:
-            self._save()
-            raise SessionError("process_group_not_gone")
+                self._event("termination_hook_failed")
+            except Exception:
+                pass
 
     def _snapshot(self):
         expected = self.record["attempts"][-1].get("exchange_hashes", {})
+        deadline = time.monotonic() + self.spec["limits"].get("max_drain_seconds", MAX_DRAIN_SECONDS)
         for name in EXCHANGE_NAMES:
             try:
-                result = self._read_workspace(".swarm/session/" + name, kind="snapshot", missing_ok=name not in expected)
+                result = self._read_workspace(".swarm/session/" + name, kind="snapshot", missing_ok=name not in expected, deadline=deadline)
                 if result is None:
                     continue
                 data, _ = result
@@ -956,89 +1130,133 @@ class Session:
             except _RejectedInput:
                 pass
 
-    def _input_error(self, exc):
-        """Last defence: settle without reading any more hostile workspace input."""
-        self._reject("supervisor_input_error", exception_class=type(exc).__name__)
+    def _input_error(self, exc, *, state="failed", reason="supervisor_input_error", rc=None):
+        """Kill and wait before any fallible write; never rewrite a settled attempt."""
         attempt = self.record["attempts"][-1] if self.record["attempts"] else None
-        rc = None
-        if attempt and not attempt.get("group_gone") and (
+        cleanup_error = None
+        if attempt and not self._owns_attempt:
+            # A refused takeover cannot kill, journal over, or settle another holder.
+            return
+        if attempt and attempt["ended_at_utc"] is None and not attempt.get("group_gone") and (
                 self._process is not None or getattr(self, "_orphan_confirmed", False)):
             try:
-                self._kill_group()
-            except Exception as cleanup:
-                # Even unavailable process inspection must not prevent signalling
-                # a group whose identity we own (or recovery already confirmed).
-                self._event("supervisor_cleanup_error", exception_class=type(cleanup).__name__)
+                self._kill_group(emergency=True)
+                if self._process is not None:
+                    rc = self._process.wait(timeout=5)
+            except BaseException as cleanup:
+                cleanup_error = cleanup
+        try:
+            self._reject("supervisor_input_error", exception_class=type(exc).__name__)
+            if cleanup_error is not None:
+                self._event("supervisor_cleanup_error", exception_class=type(cleanup_error).__name__)
+        except BaseException:
+            pass
+        if attempt and attempt["ended_at_utc"] is None:
+            attempt["input_error"] = type(exc).__name__
+            pending = attempt.get("pending_stop")
+            if pending:
+                state, reason = pending["state"], pending["reason"]
+            if cleanup_error is not None:
                 try:
-                    os.killpg(attempt["pgid"], signal.SIGKILL)
-                    attempt["supervisor_signal"] = int(signal.SIGKILL)
-                except ProcessLookupError:
+                    self._save()
+                except BaseException:
                     pass
-            if self._process is not None:
-                rc = self._process.wait(timeout=5)
-        for obligation in self.record["obligations"]:
-            obligation.update(met=False, sha256=None)
-        self._settle("failed", "supervisor_input_error", rc)
+                return
+            if pending and pending.get("escalation"):
+                try:
+                    self._pending_escalation(pending)
+                except BaseException:
+                    pass
+            for obligation in self.record["obligations"]:
+                obligation.update(met=False, sha256=None)
+            try:
+                self._settle(state, reason, rc)
+            except BaseException:
+                pass
+        elif attempt and (not attempt.get("pgid") or attempt.get("group_gone")):
+            try:
+                self.release()
+            except Exception:
+                pass
 
     def _finish(self, state, reason, rc):
-        try:
-            self._finish_input(state, reason, rc)
-        except Exception as exc:
-            self._input_error(exc)
-
-    def _finish_input(self, state, reason, rc):
         attempt = self.record["attempts"][-1]
-        surviving, _ = self._surviving()
+        if attempt["ended_at_utc"] is not None:
+            return
+        try:
+            surviving, _ = self._surviving()
+        except Exception as exc:
+            self._input_error(exc, state=state if state in {"stalled", "blocked", "envelope_breached", "lease_lost"} else "failed",
+                              reason=reason if state in {"stalled", "blocked", "envelope_breached", "lease_lost"} else "supervisor_input_error", rc=rc)
+            raise
         for obligation in self.record["obligations"]:
             match = next((c for c in surviving if c["artifact_id"] == obligation["artifact_id"] and c["path"] == obligation["path"]), None)
             obligation.update(met=match is not None, sha256=match["sha256"] if match else None)
         if state == "complete" and not all(o["met"] for o in self.record["obligations"]):
             state = reason = "incomplete"
-        self._snapshot()
+        try:
+            self._snapshot()
+        except Exception as exc:
+            self._input_error(exc, state=state if state in {"stalled", "blocked", "envelope_breached", "lease_lost"} else "failed",
+                              reason=reason if state in {"stalled", "blocked", "envelope_breached", "lease_lost"} else "supervisor_input_error", rc=rc)
+            raise
         self._settle(state, reason, rc)
 
     def _settle(self, state, reason, rc):
+        if not self.record["attempts"] or self.record["attempts"][-1]["ended_at_utc"] is not None:
+            return
         self._enforcement()
+        self.record.update(state=state, ended_at_utc=_stamp())
         if self.record["attempts"]:
             attempt = self.record["attempts"][-1]
             attempt.update(ended_at_utc=_stamp(), returncode=rc, signal=-rc if rc is not None and rc < 0 else None, end_reason=reason)
             _atomic(self._attempt_dir() / "exit.json", {k: attempt.get(k) for k in ("returncode", "signal", "supervisor_signal", "end_reason", "ended_at_utc", "group_gone")})
-        self.record.update(state=state, ended_at_utc=_stamp())
         self._save()
         self._event("attempt_ended", state=state, reason=reason, returncode=rc)
-        self.release()
+        if not attempt.get("pgid") or attempt.get("group_gone"):
+            self.release()
 
-    def _stop(self, state, reason):
+    def _pending_escalation(self, pending):
+        if pending.get("escalation"):
+            self._escalate(**pending["escalation"])
+            pending.pop("escalation")
+
+    def _stop(self, state, reason, escalation=None):
+        pending = {"state": state, "reason": reason}
+        if escalation:
+            pending["escalation"] = escalation
+        self.record["attempts"][-1]["pending_stop"] = pending
         self._kill_group()
         rc = None
         if self._process is not None:
             rc = self._process.wait(timeout=5)
-        self._ingest(time.time())
+        self._drain()
         self._usage()
+        self._pending_escalation(pending)
         self._finish(state, reason, rc)
 
+    @_supervised
     def terminate(self, reason):
         if self.record["state"] == "running":
-            try:
-                self._stop("interrupted", reason)
-            except Exception as exc:
-                self._input_error(exc)
+            self._stop("interrupted", reason)
         return self.record
 
+    @_supervised
     def handle_exit(self, returncode):
-        try:
-            return self._handle_exit(returncode)
-        except Exception as exc:
-            self._input_error(exc)
-            return self.record
+        return self._handle_exit(returncode)
 
     def _handle_exit(self, returncode):
         if self.record["state"] != "running":
             return self.record
-        self._ingest(time.time())
-        self._usage()
         attempt = self.record["attempts"][-1]
         self._kill_group()  # A successful parent must not leave background descendants running.
+        self._drain()
+        self._usage()
+        pending = attempt.get("pending_stop")
+        if pending:
+            self._pending_escalation(pending)
+            self._finish(pending["state"], pending["reason"], returncode)
+            return self.record
         if self._breach():
             self._escalate("envelope_breached", "budget_breach")
             state = "envelope_breached"
@@ -1054,12 +1272,19 @@ class Session:
         self._finish(state, state, returncode)
         return self.record
 
+    @_supervised
     def resume(self, *, operator_note=None, envelope=None):
         state = self.record["state"]
         if state not in {"failed", "interrupted", "incomplete", "stalled", "blocked", "envelope_breached"}:
             raise SessionError("invalid_state")
         if len(self.record["attempts"]) >= self.spec["limits"]["max_attempts"]:
             raise SessionError("attempts_exhausted")
+        for attempt in self.record["attempts"]:
+            if attempt.get("pgid") and not attempt.get("group_gone"):
+                local = attempt.get("host", self.record["supervisor"]["host"]) == socket.gethostname()
+                if not local or not _inspect(process_control.group_gone, attempt["pgid"]):
+                    raise SessionError("process_group_not_gone")
+                attempt["group_gone"] = True
         if state in {"stalled", "blocked"} and not (isinstance(operator_note, str) and operator_note.strip()):
             raise SessionError("operator_note_required")
         if envelope is not None:
@@ -1088,7 +1313,9 @@ class Session:
             surviving, lost = self._surviving()
         except Exception as exc:
             self._input_error(exc)
-            return self
+            if isinstance(exc, SessionError):
+                raise
+            raise SessionError("supervisor_input_error") from exc
         ledger = self.ledger()
         lost_steps = {c["step"] for c in lost}
         steps = list(dict.fromkeys(e["step"] for e in ledger if e["kind"] in {"step_done", "checkpoint"} and e["step"] not in lost_steps))
@@ -1100,18 +1327,29 @@ class Session:
         # Join before draining: a settled process's callback may still be en route.
         if self._thread is not None:
             self._thread.join(timeout=5)
-        while not self._exits.empty():
-            self._exits.get_nowait()
+        self._exits = queue.Queue()
         return self._start(payload)
 
+    @_supervised
     def recover(self):
         if self.record["state"] != "running":
             raise SessionError("invalid_state")
         supervisor = self.record["supervisor"]
+        attempt = self.record["attempts"][-1]
+        attempt.setdefault("host", supervisor["host"])
         local = supervisor["host"] == socket.gethostname()
-        dead = local and _started(supervisor["pid"]) is None
-        if local and _started(supervisor["pid"]) is not None and supervisor["process_started"] is not None:
-            dead = not _matches(supervisor["pid"], supervisor["process_started"])
+        try:
+            current_supervisor = _inspect(process_control.identity, supervisor["pid"]) if local else None
+        except SessionError as exc:
+            if exc.code != "process_inspection_unavailable" or exc.detail != "permission denied":
+                raise
+            current_supervisor = {"inspectable": False}
+        recorded_supervisor = supervisor["process_started"]
+        dead = local and (current_supervisor is None or
+                          (current_supervisor.get("inspectable") is not False and
+                           isinstance(recorded_supervisor, dict) and recorded_supervisor.get("start") is not None and any(
+                               current_supervisor.get(key) != recorded_supervisor.get(key)
+                               for key in ("platform", "pid", "start"))))
         # A live/unverifiable local supervisor cannot be displaced just because a record is old.
         if not dead:
             if not self.spec.get("lease"):
@@ -1121,24 +1359,25 @@ class Session:
             if current is None or not current.expired(now=dt.datetime.now(dt.timezone.utc)):
                 raise SessionError("lease_held")
         self._acquire(takeover=True, dead=dead)
-        attempt = self.record["attempts"][-1]
-        self._orphan_confirmed = local and _matches(attempt["pid"], attempt["process_started"])
+        self._owns_attempt = True
+        members = _inspect(process_control.group_members, attempt["pgid"]) if local and attempt.get("pgid") else []
+        self._orphan_confirmed = local and process_control.recognized(
+            members, attempt.get("group_identities", []) + [attempt["process_started"]])
         if self._orphan_confirmed:
             self._kill_group()
         else:
+            if local and attempt.get("pgid") and _inspect(process_control.group_gone, attempt["pgid"]):
+                attempt["group_gone"] = True
             self._event("orphan_process_unconfirmed", pid=attempt["pid"])
         self._repair_ledger_tail()
-        try:
-            self._ingest(time.time())
-            self._usage()
-        except Exception as exc:
-            self._input_error(exc)
-            return self.record
-        self.record["supervisor"].update(host=socket.gethostname(), pid=os.getpid(), process_started=_started(os.getpid()))
+        self._drain()
+        self._usage()
+        self.record["supervisor"].update(host=socket.gethostname(), pid=os.getpid(), process_started=_inspect(process_control.identity, os.getpid()))
         self._finish("interrupted", "supervisor_lost", None)
         return self.record
 
 
+@_supervised
 def run_to_completion(session):
     if session.record["state"] == "created":
         session.start()
@@ -1175,7 +1414,7 @@ def export_redacted(record, replacements):
                             if ancestor.resolve() == Path(root).resolve():
                                 pairs.setdefault(str(ancestor), replacement)
                                 break
-                        except (RuntimeError, OSError):
+                        except (RuntimeError, OSError, ValueError, UnicodeError):
                             pass
         elif isinstance(value, list):
             for item in value:
@@ -1183,7 +1422,11 @@ def export_redacted(record, replacements):
         elif isinstance(value, dict):
             for item in value.values():
                 aliases(item)
-    aliases(record)
+    spec = record.get("spec", {})
+    aliases(record.get("unresolved_roots", {}))
+    aliases((spec.get("lease") or {}).get("repo"))
+    aliases(spec.get("confinement_evidence"))
+    aliases([item.get("path") for item in spec.get("inputs", [])])
     pairs = sorted(((str(k), str(v)) for k, v in pairs.items() if str(k)), key=lambda p: len(p[0]), reverse=True)
     def redact(value):
         if isinstance(value, str):

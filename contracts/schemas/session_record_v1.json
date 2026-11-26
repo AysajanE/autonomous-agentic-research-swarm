@@ -43,10 +43,18 @@
           "type": "integer"
         },
         "process_started": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "$ref": "#/$defs/process_identity"
+            },
+            {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          ],
+          "description": "Native identity; legacy ps start strings are readable but never confirmed."
         }
       },
       "required": [
@@ -83,6 +91,12 @@
             "string",
             "null"
           ]
+        },
+        "resolved_model_truncated": {
+          "type": "boolean"
+        },
+        "resolved_effort_truncated": {
+          "type": "boolean"
         },
         "resolved_source": {
           "enum": [
@@ -333,10 +347,18 @@
             "minimum": 0
           },
           "process_started": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "anyOf": [
+              {
+                "$ref": "#/$defs/process_identity"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ],
+            "description": "Native identity; legacy ps start strings are readable but never confirmed."
           },
           "started_at_utc": {
             "type": "string"
@@ -365,6 +387,12 @@
               "string",
               "null"
             ]
+          },
+          "group_identities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/process_identity"
+            }
           }
         },
         "required": [
@@ -425,5 +453,111 @@
     "updated_at_utc",
     "ended_at_utc"
   ],
-  "additionalProperties": true
+  "additionalProperties": true,
+  "$defs": {
+    "process_identity": {
+      "type": "object",
+      "properties": {
+        "platform": {
+          "enum": [
+            "darwin",
+            "linux"
+          ]
+        },
+        "pid": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "pgid": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "start": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "inspectable": {
+          "const": false
+        }
+      },
+      "required": [
+        "platform",
+        "pid",
+        "pgid",
+        "start"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "platform": {
+              "const": "darwin"
+            },
+            "start": {
+              "type": "object",
+              "properties": {
+                "seconds": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "microseconds": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 999999
+                }
+              },
+              "required": [
+                "seconds",
+                "microseconds"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "properties": {
+            "platform": {
+              "const": "linux"
+            },
+            "start": {
+              "type": "object",
+              "properties": {
+                "boot_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "ticks": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "boot_id",
+                "ticks"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "properties": {
+            "start": {
+              "type": "null"
+            },
+            "inspectable": {
+              "const": false
+            }
+          },
+          "required": [
+            "inspectable"
+          ]
+        }
+      ]
+    }
+  }
 }

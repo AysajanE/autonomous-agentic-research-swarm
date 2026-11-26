@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import copy
 import datetime as dt
 import hashlib
@@ -19,6 +20,7 @@ from runtime_test_utils import disable_git_background_maintenance
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
+import process_control
 import swarm_claims
 import swarm_events
 import workstream_session as sessions_module
@@ -48,8 +50,7 @@ def wait_for(condition, *, tick=None, seconds=DEADLINE):
 
 
 def alive(pid):
-    cp = subprocess.run(['ps', '-p', str(pid), '-o', 'stat='], capture_output=True, text=True)
-    return bool(cp.stdout.strip()) and not cp.stdout.strip().startswith('Z')
+    return process_control.identity(pid) is not None
 
 
 class SessionFixture(unittest.TestCase):
@@ -63,20 +64,24 @@ class SessionFixture(unittest.TestCase):
         self.addCleanup(self.cleanup)
 
     def cleanup(self):
+        errors = []
+        groups = {a['pgid'] for session in self.sessions for a in session.record['attempts'] if a.get('pgid')}
+        groups.update(proc.pid for proc in self.processes)
         for session in self.sessions:
-            for attempt in session.record['attempts']:
-                if attempt.get('pid'):
-                    self.pids.add(attempt['pid'])
-            if session.record['state'] == 'running':
-                session.terminate('test_cleanup')
-            session.release()
+            self.pids.update(a['pid'] for a in session.record['attempts'] if a.get('pid'))
+            try:
+                if session.record['state'] == 'running':
+                    session.terminate('test_cleanup')
+                session.release()
+            except Exception as exc:
+                errors.append(exc)
         for proc in self.processes:
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=10)
+            proc.wait(timeout=DEADLINE)
         for path in self.root.rglob('child.pid'):
             self.pids.add(int(path.read_text()))
-        # Cleanup remains effective even if an assertion failed before a Session could be loaded.
+        # Always perform the final cleanup, even if a supervisor cleanup failed.
         for path in self.state.glob('sessions/*/session.json'):
             data = json.loads(path.read_text())
             self.pids.update(a['pid'] for a in data['attempts'] if a.get('pid'))
@@ -91,7 +96,11 @@ class SessionFixture(unittest.TestCase):
                         pass
         wait_for(lambda: not any(alive(p) for p in self.pids))
         self.assertFalse(any(alive(p) for p in self.pids), 'stub process survived cleanup')
+        wait_for(lambda: all(process_control.group_gone(group) for group in groups))
+        self.assertTrue(all(process_control.group_gone(group) for group in groups), 'stub group survived cleanup')
         self.temp.cleanup()
+        if errors:
+            raise errors[0]
 
     def spec(self, mode='empirical', **changes):
         workspace = self.root / ('workspace-' + str(len(list(self.root.glob('workspace-*')))))
@@ -113,8 +122,8 @@ class SessionFixture(unittest.TestCase):
                 'workspace': str(workspace), 'inputs': [],
                 'obligations': [{'artifact_id': a['artifact_id'], 'path': a['path']} for s in scenario['steps'] for a in s['artifacts']],
                 'envelope': {'max_tokens': None, 'max_spend_usd': None},
-                'limits': {'stall_after_seconds': 3, 'checkpoint_due_seconds': None, 'max_attempts': 3, 'term_grace_seconds': 0.15},
-                'lease': {'repo': str(workspace), 'remote': None, 'ttl_seconds': 2}, 'strict': True,
+                'limits': {'stall_after_seconds': 30, 'checkpoint_due_seconds': None, 'max_attempts': 3, 'term_grace_seconds': 0.15},
+                'lease': {'repo': str(workspace), 'remote': None, 'ttl_seconds': 60}, 'strict': True,
                 'isolation': 'none', 'confinement_evidence': None,
                 'profile': json.loads((FIXTURES / mode / 'profile.json').read_text())}
         spec.update(changes)
@@ -152,6 +161,47 @@ class SessionFixture(unittest.TestCase):
 
 
 class SessionsTest(SessionFixture):
+    def test_native_process_records_and_legacy_recovery(self):
+        spec = self.spec(obligations=[])
+        self.scenario(spec, steps=[], hang=True, note=True)
+        session = self.create(spec)
+        session.start()
+        attempt = session.record['attempts'][-1]
+        self.assertEqual(attempt['process_started'], process_control.identity(attempt['pid']))
+        self.assertEqual(session.record['supervisor']['process_started'], process_control.identity(os.getpid()))
+        gone = subprocess.Popen([sys.executable, '-B', '-c', 'pass'])
+        gone.wait(timeout=DEADLINE)
+        legacy = Session.load(self.state, session.session_id)
+        self.sessions.append(legacy)
+        legacy.record['supervisor']['pid'] = gone.pid
+        legacy.record['supervisor']['process_started'] = 'legacy ps start'
+        legacy.record['attempts'][-1]['process_started'] = 'legacy ps start'
+        legacy.record['attempts'][-1].pop('group_identities', None)
+        with mock.patch.object(process_control.os, 'killpg', wraps=os.killpg) as send:
+            self.assertEqual(legacy.recover()['state'], 'interrupted')
+        send.assert_not_called()
+        self.assertTrue(alive(attempt['pid']))
+        self.assert_code('process_group_not_gone', legacy.release)
+        events = [json.loads(line) for line in (legacy.session_dir / 'events.jsonl').read_text().splitlines()]
+        self.assertTrue(any(event['event'] == 'orphan_process_unconfirmed' for event in events))
+        session.terminate('legacy fixture cleanup')
+        # Both objects observed the same claim; only the current holder releases it.
+        session.record['lease']['held'] = False
+        legacy.release()
+
+    def test_supervisor_inspects_without_process_tools(self):
+        tree = ast.parse(Path(sessions_module.__file__).read_text())
+        self.assertFalse(any(isinstance(node, ast.Constant) and node.value == 'ps' for node in ast.walk(tree)))
+        self.assertFalse({'_started', '_matches', '_group_alive'} &
+                         {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)})
+        for function in (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)):
+            for call in (node for node in ast.walk(function) if isinstance(node, ast.Call)):
+                if isinstance(call.func, ast.Attribute) and ast.unparse(call.func) == 'subprocess.run':
+                    self.assertEqual(function.name, '_git')
+                    self.assertEqual(ast.literal_eval(call.args[0].elts[0]), 'git')
+                if isinstance(call.func, ast.Attribute) and ast.unparse(call.func) == 'subprocess.Popen':
+                    self.assertEqual(function.name, '_launch')
+
     def test_modes_complete(self):
         for mode in MODES:
             with self.subTest(mode=mode):
@@ -358,14 +408,23 @@ class SessionsTest(SessionFixture):
 
     def test_lease_exclusion_renewal_and_loss(self):
         spec = self.spec()
-        self.scenario(spec, pause=2.4)
         session = self.create(spec)
         other = copy.deepcopy(spec)
         self.assert_code('lease_held', lambda: self.create(other))
         session.start()
-        launch_lease_id = session.record['lease']['lease_id']
         self.assertEqual(self.finish(session)['state'], 'complete')
-        self.assertGreater(session.record['lease']['lease_id'], launch_lease_id)
+        # Isolate short-TTL renewal from the unrelated second-claim setup.
+        spec = self.spec()
+        spec['lease']['ttl_seconds'] = 2
+        self.scenario(spec, hang=True)
+        session = self.create(spec)
+        session.start()
+        launch_lease_id = session.record['lease']['lease_id']
+        started = time.monotonic()
+        wait_for(lambda: time.monotonic() - started >= spec['lease']['ttl_seconds'] and
+                 session.record['lease']['lease_id'] > launch_lease_id, tick=session.poll)
+        session.terminate('renewal observed past TTL')
+        self.assertFalse(session.record['lease']['held'])
         spec = self.spec()
         self.scenario(spec, steps=[], hang=True)
         session = self.create(spec)
@@ -482,7 +541,7 @@ class SessionsTest(SessionFixture):
             return None
         sid = wait_for(checkpointed)
         proc.kill()
-        proc.wait(timeout=10)
+        proc.wait(timeout=DEADLINE)
         recovered = self.cli('recover', '--state-dir', str(self.state), '--session-id', sid)
         self.assertEqual(recovered.returncode, 0, recovered.stderr)
         result = json.loads(recovered.stdout)
@@ -505,10 +564,14 @@ class SessionsTest(SessionFixture):
         self.scenario(spec, steps=[], hang=True)
         session = self.create(spec)
         session.start()
+        before = (session.session_dir / 'session.json').read_bytes()
         self.assert_code('lease_held', lambda: Session.load(self.state, session.session_id).recover())
+        self.assertEqual((session.session_dir / 'session.json').read_bytes(), before)
         other = Session.load(self.state, session.session_id)
         other.record['supervisor']['host'] = 'unreachable-host'
         self.assert_code('lease_held', other.recover)
+        self.assertEqual((session.session_dir / 'session.json').read_bytes(), before)
+        self.assertIsNone(session._process.poll())
 
     def test_resolved_binding_only_from_tool(self):
         spec = self.spec()
@@ -596,27 +659,29 @@ class SessionsTest(SessionFixture):
                 self.scenario(spec, steps=[], note=True, hang=True, child=True)
                 session = self.create(spec)
                 session.start()
-                wait_for(lambda: (session.workspace / 'child.pid').exists(), tick=session.poll)
+                wait_for(lambda: (session.workspace / 'child.pid').exists())
                 pid = session.record['attempts'][-1]['pid']
                 if operation == 'resume':
                     session.terminate('prepare resume')
                     with mock.patch.object(session, '_surviving', side_effect=RuntimeError('injected')):
-                        session.resume()
+                        self.assert_code('supervisor_input_error', session.resume)
                 elif operation == 'recover':
-                    # A gone supervisor, retaining the real agent identity. The pid must be one
-                    # the host's ps accepts: an exited child's, not an impossible number.
+                    # A gone supervisor, retaining the real agent identity.
                     gone = subprocess.Popen([sys.executable, '-c', 'pass'])
                     gone.wait()
                     session.record['supervisor']['pid'] = gone.pid
-                    with mock.patch.object(session, '_ingest', side_effect=RuntimeError('injected')):
-                        session.recover()
+                    with mock.patch.object(session, '_drain', side_effect=RuntimeError('injected')):
+                        with self.assertRaisesRegex(RuntimeError, 'injected'):
+                            session.recover()
                 elif operation == '_finish':
                     with mock.patch.object(session, '_snapshot', side_effect=RuntimeError('injected')):
-                        session._finish('incomplete', 'incomplete', None)
+                        with self.assertRaisesRegex(RuntimeError, 'injected'):
+                            session._finish('incomplete', 'incomplete', None)
                 else:
                     with mock.patch.object(session, '_ingest', side_effect=RuntimeError('injected')):
-                        session.poll()
-                self.assertEqual(session.record['state'], 'failed')
+                        with self.assertRaisesRegex(RuntimeError, 'injected'):
+                            session.poll()
+                self.assertEqual(session.record['state'], 'interrupted' if operation == 'resume' else 'failed')
                 self.assertFalse(alive(pid))
                 self.assertFalse(alive(int((session.workspace / 'child.pid').read_text())))
                 rejected = [json.loads(line) for line in (session.session_dir / 'events.jsonl').read_text().splitlines()
@@ -656,8 +721,8 @@ class SessionsTest(SessionFixture):
                 self.assertEqual(self.finish(session)['state'], 'complete')
         finally:
             watchdog.cancel()
-            watchdog.join(timeout=5)
-        self.assertLess(time.monotonic() - started, 5)
+            watchdog.join(timeout=DEADLINE)
+        self.assertLess(time.monotonic() - started, DEADLINE)
         wait_for(lambda: called)
         self.assertEqual(called, [(session.session_id, 0)])
 
@@ -676,8 +741,7 @@ class SessionsTest(SessionFixture):
 class ExchangeInputTest(SessionFixture):
     """Data-boundary tests use an already-exited launcher, never fake live PIDs.
 
-    This lets the hostile-input matrix run even where ps is denied. Process
-    termination and identity are exercised separately by SessionsTest.
+    Process termination and identity are exercised separately by SessionsTest.
     """
 
     def input_session(self, **changes):
@@ -685,7 +749,7 @@ class ExchangeInputTest(SessionFixture):
         exited = mock.Mock(pid=None)
         exited.poll.return_value = 0
         exited.wait.return_value = 0
-        with mock.patch('workstream_session._started', return_value=None):
+        with mock.patch('workstream_session.process_control.identity', return_value=None):
             session = self.create(spec, launcher=mock.Mock(return_value=exited))
             session.start()
         return session
@@ -775,7 +839,7 @@ class ExchangeInputTest(SessionFixture):
         session._save()
         recovered = Session.load(self.state, session.session_id)
         self.sessions.append(recovered)
-        with mock.patch('workstream_session._started', return_value=None):
+        with mock.patch('workstream_session.process_control.identity', return_value=None):
             self.assertEqual(recovered.recover()['state'], 'interrupted')
         reasons = {e['reason'] for e in self.rejections(recovered)}
         self.assertLessEqual({'artifact_path_forbidden', 'progress_not_regular', 'usage_number_out_of_range'}, reasons)
@@ -792,12 +856,16 @@ class ExchangeInputTest(SessionFixture):
                 if operation == 'resume':
                     session._finish('incomplete', 'fixture_exit', 0)
                 with mock.patch.object(session, dependency, side_effect=RuntimeError('unexpected input')), \
-                     mock.patch('workstream_session._started', return_value=None):
-                    if operation == '_finish':
-                        session._finish('incomplete', 'fixture_exit', 0)
+                     mock.patch('workstream_session.process_control.identity', return_value=None):
+                    if operation == 'resume':
+                        self.assert_code('supervisor_input_error', session.resume)
                     else:
-                        getattr(session, operation)()
-                self.assertEqual(session.record['state'], 'failed')
+                        with self.assertRaisesRegex(RuntimeError, 'unexpected input'):
+                            if operation == '_finish':
+                                session._finish('incomplete', 'fixture_exit', 0)
+                            else:
+                                getattr(session, operation)()
+                self.assertEqual(session.record['state'], 'incomplete' if operation == 'resume' else 'failed')
                 self.assertEqual(self.rejections(session)[-1]['reason'], 'supervisor_input_error')
                 self.assertEqual(self.rejections(session)[-1]['exception_class'], 'RuntimeError')
                 with mock.patch.object(session, '_start', return_value=session) as launch:
@@ -827,14 +895,14 @@ class ExchangeInputTest(SessionFixture):
         path.parent.mkdir(parents=True)
         os.mkfifo(path)
         spec['confinement_evidence'] = str(path)
-        with mock.patch('workstream_session._started', return_value=None):
+        with mock.patch('workstream_session.process_control.identity', return_value=None):
             self.assert_code('confinement_required', lambda: self.create(spec))
         events = [json.loads(line) for file in self.state.glob('sessions/*/events.jsonl')
                   for line in file.read_text().splitlines()]
         self.assertIn('confinement_not_regular', [e.get('reason') for e in events])
         path.unlink()
         path.write_text('{"enforced":true}')
-        with mock.patch('workstream_session._started', return_value=None):
+        with mock.patch('workstream_session.process_control.identity', return_value=None):
             session = self.create(spec)
         self.assertTrue(session.record['confinement']['enforced'])
         self.assertEqual(session.record['confinement']['evidence_sha256'], hashlib.sha256(path.read_bytes()).hexdigest())
@@ -893,7 +961,7 @@ class ExchangeInputTest(SessionFixture):
                             path.write_text(('{"total_tokens":' + '9' * 400 + '}\n') if name == 'usage.json' else '9' * 400 + '\n')
                         before = session.record['rejected_entries']
                         started = time.monotonic()
-                        signal.setitimer(signal.ITIMER_REAL, 1)
+                        signal.setitimer(signal.ITIMER_REAL, DEADLINE)
                         try:
                             session._ingest(time.time())
                             session._usage()
@@ -905,7 +973,7 @@ class ExchangeInputTest(SessionFixture):
                             else:
                                 path.unlink()
                         self.assertFalse(expired, 'a hostile read hit its alarm')
-                        self.assertLess(time.monotonic() - started, 1)
+                        self.assertLess(time.monotonic() - started, DEADLINE)
                         self.assertGreater(session.record['rejected_entries'], before)
                         self.assertTrue(all(e['reason'] for e in self.rejections(session)))
                         if original is not None:
@@ -940,7 +1008,7 @@ class ExchangeInputTest(SessionFixture):
                     if method.name != '_read_workspace':
                         self.assertFalse(any(name in receiver for name in tainted), (method.name, receiver))
                 if isinstance(call.func, ast.Attribute) and ast.unparse(call.func) == 'os.open' and method.name != '_read_workspace':
-                    if method.name != '_workspace_parent':
+                    if method.name not in {'_workspace_parent', '_remove_exchange_tree'}:
                         self.assertNotIn('O_RDONLY', ast.unparse(call), method.name)
         reader = ast.get_source_segment(source, next(n for n in session.body if isinstance(n, ast.FunctionDef) and n.name == '_read_workspace'))
         for required in ('O_NOFOLLOW', 'O_NONBLOCK', 'fstat', 'S_ISREG', 'limit'):
@@ -955,7 +1023,7 @@ class ExchangeInputTest(SessionFixture):
             path = session.exchange_dir / name
             path.unlink(missing_ok=True)
             path.symlink_to(target)
-        with mock.patch('workstream_session._started', return_value=None):
+        with mock.patch('workstream_session.process_control.identity', return_value=None):
             session.resume()
         self.assertEqual(target.read_text(), 'unchanged')
         self.assertFalse((session.exchange_dir / 'inputs.json').is_symlink())
@@ -967,7 +1035,7 @@ class ExchangeInputTest(SessionFixture):
         session._usage()
         self.assertEqual(session.record['envelope']['enforcement'], 'enforced')
         session._finish('incomplete', 'fixture_exit', 0)
-        with mock.patch('workstream_session._started', return_value=None):
+        with mock.patch('workstream_session.process_control.identity', return_value=None):
             session.resume()
         self.assertEqual(session.record['envelope']['enforcement'], 'unverifiable')
         session._usage()
@@ -978,7 +1046,7 @@ class ExchangeInputTest(SessionFixture):
         other._usage()
         self.assertEqual(other.record['envelope']['enforcement'], 'not_enforced')
         other._finish('incomplete', 'fixture_exit', 0)
-        with mock.patch('workstream_session._started', return_value=None):
+        with mock.patch('workstream_session.process_control.identity', return_value=None):
             other.resume(envelope={'max_tokens': 10})
         self.assertEqual(other.record['envelope']['enforcement'], 'unverifiable')
         (other.exchange_dir / 'usage.json').write_text('{"total_tokens":1}')
@@ -988,8 +1056,10 @@ class ExchangeInputTest(SessionFixture):
     def test_held_lease_is_cas_checked_before_launch(self):
         for resume in (False, True):
             with self.subTest(resume=resume):
-                with mock.patch('workstream_session._started', return_value=None):
-                    session = self.create()
+                spec = self.spec()
+                spec['lease']['ttl_seconds'] = 2
+                with mock.patch('workstream_session.process_control.identity', return_value=None):
+                    session = self.create(spec)
                 if resume:
                     session.record['state'] = 'incomplete'
                 old = session.record['lease']['sha']
@@ -998,7 +1068,7 @@ class ExchangeInputTest(SessionFixture):
                     session_id=session.session_id, now=dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=4))
                 self.assertTrue(expired.ok)
                 session.record['lease'].update(sha=expired.sha, lease_id=expired.lease_id)
-                with mock.patch('workstream_session._started', return_value=None):
+                with mock.patch('workstream_session.process_control.identity', return_value=None):
                     replacement = self.create(session.spec)
                 self.assertTrue(replacement.record['lease']['takeover'])
                 session.exchange_dir.mkdir(parents=True)
@@ -1051,6 +1121,7 @@ class ExchangeInputTest(SessionFixture):
         record['spec']['lease'] = {'repo': str(alias)}
         record['spec']['confinement_evidence'] = str(alias / 'evidence.json')
         record['spec']['inputs'] = [{'path': str(alias / 'input')}]
+        record['unresolved_roots']['state_dir'] = str(state_alias)
         record['other_path'] = str(state_alias / 'session.json')
         exported = json.dumps(export_redacted(record, {}))
         for root in (alias, state_alias, session.workspace, session.state_dir):
@@ -1059,5 +1130,892 @@ class ExchangeInputTest(SessionFixture):
         self.assertIn('<state_dir>/session.json', exported)
 
 
+class SessionRoundTwoTest(SessionFixture):
+    def rejected(self, session):
+        return [e for line in (session.session_dir / 'events.jsonl').read_text().splitlines()
+                if (e := json.loads(line))['event'] == 'progress_rejected']
+
+    def boundary_session(self, **changes):
+        # Data-only tests do not need process inspection; the function under test
+        # always runs. Launch/resume and cleanup tests below use real processes.
+        spec = self.spec(lease=None, strict=False, **changes)
+        exited = mock.Mock(pid=None)
+        exited.poll.return_value = 0
+        exited.wait.return_value = 0
+        with mock.patch('workstream_session.process_control.identity', return_value=None):
+            session = self.create(spec, launcher=mock.Mock(return_value=exited))
+            session.start()
+        return session
+
+    def test_round2_resume_clears_every_exchange_object(self):
+        for name in (*sessions_module.EXCHANGE_NAMES, 'session-file'):
+            with self.subTest(name=name):
+                spec = self.spec()
+                self.scenario(spec, crash_attempt=1)
+                session = self.create(spec)
+                self.assertEqual(self.finish(session)['state'], 'failed')
+                prior = copy.deepcopy(session.record['attempts'][0])
+                exit_bytes = (session.session_dir / 'attempts/1/exit.json').read_bytes()
+                outside = self.root / 'untouched'
+                outside.write_text('untouched')
+                if name == 'session-file':
+                    session.exchange_dir.rename(session.workspace / 'old-exchange')
+                    session.exchange_dir.write_text('planted')
+                else:
+                    path = session.exchange_dir / name
+                    path.unlink(missing_ok=True)
+                    path.mkdir()
+                    (path / 'nested').mkdir()
+                    (path / 'nested/link').symlink_to(outside)
+                session.resume()
+                self.assertEqual(self.finish(session)['state'], 'complete')
+                self.assertEqual(len(session.record['attempts']), 2)
+                # Resume may ingest final bytes, but must not rewrite exit facts.
+                for key in ('returncode', 'signal', 'end_reason', 'ended_at_utc'):
+                    self.assertEqual(session.record['attempts'][0][key], prior[key])
+                self.assertEqual((session.session_dir / 'attempts/1/exit.json').read_bytes(), exit_bytes)
+                self.assertEqual(outside.read_text(), 'untouched')
+
+    def test_round2_preparation_failure_raises_without_settling(self):
+        session = self.boundary_session()
+        session._finish('incomplete', 'fixture_exit', 0)
+        prior = copy.deepcopy(session.record['attempts'][-1])
+        exit_bytes = (session._attempt_dir() / 'exit.json').read_bytes()
+        with mock.patch('workstream_session.process_control.identity', return_value=None), \
+             mock.patch('workstream_session.os.rename', side_effect=OSError('cannot prepare')):
+            self.assert_code('exchange_prepare_failed', session.resume)
+        self.assertEqual(session.record['attempts'][-1], prior)
+        self.assertEqual(session.record['state'], 'incomplete')
+        self.assertEqual((session._attempt_dir() / 'exit.json').read_bytes(), exit_bytes)
+
+    def test_round2_start_clears_session_file(self):
+        spec = self.spec()
+        session = self.create(spec)
+        session.exchange_dir.parent.mkdir()
+        session.exchange_dir.write_text('planted')
+        self.assertEqual(self.finish(session)['state'], 'complete')
+
+    def test_round2_handler_kills_before_failed_state_writes(self):
+        spec = self.spec()
+        self.scenario(spec, steps=[], note=True, hang=True, child=True)
+        session = self.create(spec)
+        session.start()
+        wait_for(lambda: (session.workspace / 'child.pid').exists())
+        pid = session._process.pid
+        session.spec['profile']['terminate_argv'] = ['{workspace}/missing-hook']
+        journal_while_alive = []
+        def denied_event(*args, **kwargs):
+            if alive(pid):
+                journal_while_alive.append(args)
+            raise OSError('disk full')
+        with mock.patch.object(session, '_ingest', side_effect=RuntimeError('input')), \
+             mock.patch.object(session, '_event', side_effect=denied_event), \
+             mock.patch.object(session, '_save', side_effect=OSError('disk full')):
+            with self.assertRaisesRegex(RuntimeError, 'input'):
+                session.poll()
+        self.assertFalse(alive(pid))
+        self.assertFalse(alive(int((session.workspace / 'child.pid').read_text())))
+        self.assertEqual(journal_while_alive, [])
+        self.assertTrue(session.record['attempts'][-1]['group_gone'])
+
+    def test_round2_release_failure_preserves_complete(self):
+        session = self.create()
+        with mock.patch('workstream_session.release_claim', side_effect=OSError('release failed')):
+            with self.assertRaises(OSError):
+                self.finish(session)
+        self.assertEqual(session.record['state'], 'complete')
+        self.assertTrue(all(o['met'] for o in session.record['obligations']))
+        saved = json.loads((session.session_dir / 'session.json').read_text())
+        self.assertEqual(saved['state'], 'complete')
+        exit_bytes = (session._attempt_dir() / 'exit.json').read_bytes()
+        session._input_error(RuntimeError('late error'))
+        self.assertEqual(session.record['state'], 'complete')
+        self.assertTrue(all(o['met'] for o in session.record['obligations']))
+        self.assertEqual((session._attempt_dir() / 'exit.json').read_bytes(), exit_bytes)
+
+    def test_round2_fallback_preserves_stricter_states_and_resume_gates(self):
+        for state in ('stalled', 'blocked', 'envelope_breached', 'lease_lost'):
+            for dependency in ('_surviving', '_snapshot'):
+                with self.subTest(state=state, dependency=dependency):
+                    session = self.boundary_session()
+                    with mock.patch.object(session, dependency, side_effect=RuntimeError('input')):
+                        with self.assertRaisesRegex(RuntimeError, 'input'):
+                            session._finish(state, state, 0)
+                    self.assertEqual(session.record['state'], state)
+                    self.assertEqual(session.record['attempts'][-1]['input_error'], 'RuntimeError')
+                    if state in ('stalled', 'blocked'):
+                        self.assert_code('operator_note_required', session.resume)
+                    elif state == 'envelope_breached':
+                        self.assert_code('envelope_exhausted', session.resume)
+                    else:
+                        self.assert_code('invalid_state', session.resume)
+
+    def test_round2_export_never_resolves_agent_strings(self):
+        for value in ('/\x00', '/\ud800'):
+            with self.subTest(value=repr(value)):
+                session = self.boundary_session()
+                (session.exchange_dir / 'usage.json').write_text(json.dumps({
+                    'resolved_model': value, 'resolved_effort': value}))
+                session._usage()
+                record = copy.deepcopy(session.record)
+                record['attempts'][-1]['question'] = value
+                real_resolve = Path.resolve
+                def checked(path, *args, **kwargs):
+                    self.assertNotIn(value, str(path), 'agent path was probed')
+                    return real_resolve(path, *args, **kwargs)
+                with mock.patch('workstream_session.Path.resolve', autospec=True, side_effect=checked):
+                    result = export_redacted(record, {})
+                self.assertEqual(result['binding']['resolved_model'], value)
+                self.assertEqual(result['attempts'][-1]['question'], value)
+
+    def test_round2_reported_strings_are_bounded_and_marked(self):
+        session = self.boundary_session()
+        huge = 'x' * (4096 + 100)
+        (session.exchange_dir / 'usage.json').write_text(json.dumps({
+            'resolved_model': huge, 'resolved_effort': huge}))
+        session._usage()
+        for key in ('resolved_model', 'resolved_effort'):
+            self.assertLessEqual(len(session.record['binding'][key]), 4096)
+            self.assertTrue(session.record['binding'][key].endswith('[truncated]'))
+            self.assertTrue(session.record['binding'][key + '_truncated'])
+        (session.exchange_dir / 'progress.jsonl').write_text(json.dumps({
+            'seq': 1, 'kind': 'blocked', 'step': 'one', 'summary': huge, 'question': huge}) + '\n')
+        session._ingest(time.time())
+        entry = session.ledger()[-1]
+        self.assertEqual(entry['truncated_fields'], ['summary', 'question'])
+        self.assertLessEqual(len(session.record['attempts'][-1]['question']), 4096)
+
+    def test_round2_progress_past_old_cap_accepts_later_done(self):
+        session = self.boundary_session(obligations=[])
+        path = session.exchange_dir / 'progress.jsonl'
+        # One oversized line spans multiple windows and is rejected only once.
+        with path.open('wb') as stream:
+            stream.write(b'x' * (4 * 1024 * 1024 + 200))
+        session._ingest(time.time())
+        with path.open('ab') as stream:
+            stream.write(b'\n' + json.dumps({'seq': 1, 'kind': 'note', 'step': 'later',
+                'summary': 'after old cap'}).encode() + b'\n')
+        session._ingest(time.time())
+        with path.open('ab') as stream:
+            stream.write(json.dumps({'seq': 2, 'kind': 'done', 'step': 'finish', 'summary': 'done'}).encode() + b'\n')
+        observed = []
+        real_read = os.read
+        def bounded(fd, count):
+            observed.append(count)
+            return real_read(fd, count)
+        with mock.patch('workstream_session.os.read', side_effect=bounded):
+            session._ingest(time.time())
+        self.assertEqual([e['kind'] for e in session.ledger()], ['note', 'done'])
+        self.assertLess(max(observed), 1024)
+        self.assertEqual([e['reason'] for e in self.rejected(session)], ['line_too_large'])
+        self.assertTrue(session.record['attempts'][-1]['done'])
+        session.handle_exit(0)
+        self.assertEqual(session.record['state'], 'complete')
+
+    def test_round2_sparse_artifact_past_old_cap_and_configured_limit(self):
+        session = self.boundary_session(obligations=[{'artifact_id': 'large', 'path': 'large'}])
+        size = 64 * 1024 * 1024 + 1
+        path = session.workspace / 'large'
+        with path.open('wb') as stream:
+            stream.truncate(size)
+        entry = {'seq': 1, 'kind': 'checkpoint', 'step': 'large', 'summary': 'sparse',
+                 'artifacts': [{'artifact_id': 'large', 'path': 'large'}]}
+        (session.exchange_dir / 'progress.jsonl').write_text(json.dumps(entry) + '\n' + json.dumps({
+            'seq': 2, 'kind': 'done', 'step': 'finish', 'summary': 'done'}) + '\n')
+        reads = []
+        real_read = os.read
+        def bounded(fd, count):
+            reads.append(count)
+            return real_read(fd, count)
+        with mock.patch('workstream_session.os.read', side_effect=bounded):
+            session._ingest(time.time())
+            session.handle_exit(0)
+        self.assertEqual(session.record['state'], 'complete')
+        self.assertTrue(session.record['obligations'][0]['met'])
+        self.assertEqual(session.ledger()[0]['artifacts'][0]['size_bytes'], size)
+        digest = hashlib.sha256()
+        with path.open('rb') as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+        self.assertEqual(session.ledger()[0]['artifacts'][0]['sha256'], digest.hexdigest())
+        self.assertLessEqual(max(reads), 1024 * 1024)
+        session.spec['limits']['max_artifact_bytes'] = size - 1
+        with self.assertRaises(sessions_module._RejectedInput):
+            session._hash_artifact('large')
+        self.assertEqual(self.rejected(session)[-1]['reason'], 'artifact_max_artifact_bytes_exceeded')
+        session.spec['limits']['max_artifact_bytes'] = size
+        self.assertEqual(session._hash_artifact('large')[1], digest.hexdigest())
+
+    def test_round2_reader_rejections_are_deduplicated_by_object(self):
+        session = self.boundary_session()
+        for name, kind in (('progress.jsonl', 'progress'), ('usage.json', 'usage')):
+            for hostile in ('fifo', 'directory', 'link', 'oversize'):
+                with self.subTest(name=name, hostile=hostile):
+                    path = session.exchange_dir / name
+                    path.unlink(missing_ok=True)
+                    if hostile == 'fifo':
+                        os.mkfifo(path)
+                    elif hostile == 'directory':
+                        path.mkdir()
+                    elif hostile == 'link':
+                        path.symlink_to(self.root / 'missing')
+                    else:
+                        with path.open('wb') as stream:
+                            stream.truncate(4 * 1024 * 1024 + 1)
+                    before = len(self.rejected(session))
+                    for _ in range(4):
+                        session._ingest(time.time()) if kind == 'progress' else session._usage()
+                    # Large progress is legal: a single long line is skipped once.
+                    self.assertEqual(len(self.rejected(session)), before + 1)
+                    if hostile == 'fifo':
+                        real_open = os.open
+                        def denied(raw, *args, **kwargs):
+                            if raw == name:
+                                raise PermissionError('fixture unreadable')
+                            return real_open(raw, *args, **kwargs)
+                        with mock.patch('workstream_session.os.open', side_effect=denied):
+                            session._ingest(time.time()) if kind == 'progress' else session._usage()
+                        session._ingest(time.time()) if kind == 'progress' else session._usage()
+                        self.assertEqual(len(self.rejected(session)), before + 2)
+                        before += 1
+                    old = session.exchange_dir / (name + '.old')
+                    path.rename(old)
+                    if hostile == 'directory':
+                        path.mkdir()
+                    elif hostile == 'fifo':
+                        os.mkfifo(path)
+                    elif hostile == 'link':
+                        path.symlink_to(self.root / 'other-missing')
+                    else:
+                        with path.open('wb') as stream:
+                            stream.truncate(4 * 1024 * 1024 + 1)
+                    session._ingest(time.time()) if kind == 'progress' else session._usage()
+                    if hostile != 'oversize' or kind != 'progress':
+                        self.assertEqual(len(self.rejected(session)), before + 2)
+                    if path.is_dir():
+                        path.rmdir()
+                        old.rmdir()
+                    else:
+                        path.unlink()
+                        old.unlink()
+
+    def test_round2_confinement_resolves_caller_links_before_reading(self):
+        for internal in (False, True):
+            with self.subTest(internal=internal):
+                spec = self.spec(isolation='confined', lease=None, strict=False)
+                parent = Path(spec['workspace']) if internal else self.root
+                target = parent / 'evidence.json'
+                target.write_text('{"enforced":true}')
+                alias = self.root / ('alias-' + str(internal))
+                alias.symlink_to(parent, target_is_directory=True)
+                link = alias / 'evidence-link.json'
+                link.symlink_to(target)
+                spec['confinement_evidence'] = str(link)
+                with mock.patch('workstream_session.process_control.identity', return_value=None):
+                    session = self.create(spec)
+                self.assertTrue(session.record['confinement']['enforced'])
+                self.assertEqual(session.record['confinement']['evidence_sha256'], hashlib.sha256(target.read_bytes()).hexdigest())
+
+    def test_round2_reader_preserves_process_control_exceptions(self):
+        session = self.boundary_session()
+        for exception in (KeyboardInterrupt, SystemExit):
+            with self.subTest(exception=exception.__name__):
+                before = session.record['rejected_entries']
+                with mock.patch('workstream_session.os.open', side_effect=exception):
+                    with self.assertRaises(exception):
+                        session._read_workspace('.swarm/session/progress.jsonl', kind='progress')
+                self.assertEqual(session.record['rejected_entries'], before)
+
+    def test_round2_launcher_group_error_reaches_caller(self):
+        def launcher(**kwargs):
+            with open(kwargs['stdout_path'], 'ab') as out, open(kwargs['stderr_path'], 'ab') as err:
+                proc = subprocess.Popen(kwargs['argv'], cwd=kwargs['cwd'], env=kwargs['env'],
+                    stdin=kwargs['stdin'], stdout=out, stderr=err)
+            return proc
+        spec = self.spec()
+        self.scenario(spec, steps=[], hang=True)
+        session = self.create(spec, launcher=launcher)
+        self.assert_code('launcher_process_group_required', session.start)
+        self.assertIsNotNone(session._process.poll())
+        self.assertFalse(session.record['lease']['held'])
+
+    def test_round2_inspection_and_group_errors_propagate_and_keep_lease(self):
+        for operation, code in (('start', 'process_inspection_unavailable'),
+                                ('poll', 'process_inspection_unavailable'),
+                                ('terminate', 'process_group_not_gone')):
+            with self.subTest(operation=operation, code=code):
+                spec = self.spec()
+                self.scenario(spec, steps=[], hang=True)
+                session = self.create(spec)
+                if operation == 'start':
+                    real_started = process_control.identity
+                    def started(pid):
+                        if pid == os.getpid():
+                            return real_started(pid)
+                        raise SessionError(code)
+                    with mock.patch('workstream_session.process_control.identity', side_effect=started), \
+                         mock.patch('workstream_session.process_control.terminate_group', side_effect=SessionError(code)):
+                        self.assert_code(code, session.start)
+                else:
+                    session.start()
+                    session._exits.put(0)
+                    with mock.patch('workstream_session.process_control.terminate_group', side_effect=SessionError(code)):
+                        self.assert_code(code, session.poll if operation == 'poll' else lambda: session.terminate('stop'))
+                wait_for(lambda: not alive(session._process.pid))
+                self.assertIsNotNone(session._process.poll())
+                self.assertTrue(session.record['lease']['held'])
+                with mock.patch('workstream_session.process_control.group_gone', return_value=False):
+                    self.assert_code('process_group_not_gone', session.release)
+                # Restore actual inspection before test cleanup gives the lease back.
+                session._kill_group()
+                session.release()
+
+
+class SessionRoundThreeTest(SessionFixture):
+    boundary_session = SessionRoundTwoTest.boundary_session
+    rejected = SessionRoundTwoTest.rejected
+
+    def bounded_call(self, callback):
+        expired = []
+        previous = signal.getsignal(signal.SIGALRM)
+        def alarm(*_):
+            expired.append(True)
+            raise TimeoutError('drain regression deadline')
+        signal.signal(signal.SIGALRM, alarm)
+        signal.setitimer(signal.ITIMER_REAL, DEADLINE)
+        try:
+            result = callback()
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+        self.assertFalse(expired, 'unbounded drain reached the test alarm')
+        return result
+
+    def test_round3_sparse_drain_is_bounded_at_every_exit(self):
+        for operation in ('handle_exit', 'terminate', 'recover'):
+            with self.subTest(operation=operation):
+                session = self.boundary_session()
+                session.spec['limits'].update(max_drain_bytes=128 * 1024, max_drain_seconds=DEADLINE)
+                size = 1024**4
+                with (session.exchange_dir / 'progress.jsonl').open('wb') as stream:
+                    stream.truncate(size)
+                started = time.monotonic()
+                with mock.patch('workstream_session.process_control.identity', return_value=None):
+                    if operation == 'handle_exit':
+                        self.bounded_call(lambda: session.handle_exit(0))
+                    elif operation == 'terminate':
+                        self.bounded_call(lambda: session.terminate('fixture_stop'))
+                    else:
+                        self.bounded_call(session.recover)
+                self.assertLess(time.monotonic() - started, DEADLINE)
+                rejected = [e for e in self.rejected(session) if e['reason'] == 'progress_drain_budget_exhausted']
+                self.assertEqual(len(rejected), 1)
+                self.assertGreaterEqual(rejected[0]['bytes_left_unread'], size - 128 * 1024)
+                self.assertLessEqual(session.record['attempts'][-1]['progress_offset'], 128 * 1024)
+
+    def test_round3_drain_time_budget_and_reader_deadlines(self):
+        session = self.boundary_session()
+        path = session.exchange_dir / 'progress.jsonl'
+        with path.open('wb') as stream:
+            stream.truncate(1024**4)
+        session.spec['limits'].update(max_drain_bytes=1024**3, max_drain_seconds=0.1)
+        clock = iter(i * 0.01 for i in range(10000))
+        with mock.patch('workstream_session.time.monotonic', side_effect=lambda: next(clock)):
+            self.bounded_call(lambda: session.handle_exit(0))
+        exhausted = [e for e in self.rejected(session) if e['reason'] == 'progress_drain_budget_exhausted']
+        self.assertEqual(len(exhausted), 1)
+        self.assertGreater(exhausted[0]['bytes_left_unread'], 1024**4 - 1024**3)
+        artifact = session.workspace / 'artifact'
+        artifact.write_bytes(b'x' * (2 * 1024 * 1024))
+        ticks = [0.0]
+        real_read = os.read
+        def slow_read(*args):
+            data = real_read(*args)
+            ticks[0] += 1
+            return data
+        with mock.patch('workstream_session.time.monotonic', side_effect=lambda: ticks[0]), \
+             mock.patch('workstream_session.os.read', side_effect=slow_read):
+            with self.assertRaises(sessions_module._RejectedInput):
+                session._hash_artifact('artifact')
+        self.assertEqual(self.rejected(session)[-1]['reason'], 'artifact_read_timeout')
+        nested = session.workspace / 'nested/deep'
+        nested.mkdir(parents=True)
+        (nested / 'evidence').write_text('evidence')
+        ticks[0] = 0
+        real_open = os.open
+        def slow_open(*args, **kwargs):
+            fd = real_open(*args, **kwargs)
+            ticks[0] += 1
+            return fd
+        with mock.patch('workstream_session.time.monotonic', side_effect=lambda: ticks[0]), \
+             mock.patch('workstream_session.os.open', side_effect=slow_open):
+            with self.assertRaises(sessions_module._RejectedInput):
+                session._hash_artifact('nested/deep/evidence')
+        self.assertEqual(self.rejected(session)[-1]['reason'], 'artifact_read_timeout')
+
+    def test_round3_honest_multiwindow_drain_renews_and_keeps_done(self):
+        session = self.boundary_session()
+        session.spec['limits']['max_drain_seconds'] = DEADLINE
+        with (session.exchange_dir / 'progress.jsonl').open('w') as stream:
+            for seq in range(1, 75):
+                stream.write(json.dumps({'seq': seq, 'kind': 'note', 'step': 'work', 'summary': 'x' * 60000}) + '\n')
+            stream.write(json.dumps({'seq': 75, 'kind': 'done', 'step': 'finish', 'summary': 'done'}) + '\n')
+        # No obligations: this checks that done beyond the first window determines completion.
+        session.record['obligations'] = []
+        with mock.patch.object(session, '_renew', wraps=session._renew) as renew:
+            session.handle_exit(0)
+        self.assertGreaterEqual(renew.call_count, 2)
+        self.assertEqual(session.record['state'], 'complete')
+        self.assertEqual(len(session.ledger()), 75)
+        self.assertEqual(session.ledger()[-1]['kind'], 'done')
+        self.assertNotIn('progress_drain_budget_exhausted', [e['reason'] for e in self.rejected(session)])
+
+    def test_round3_exit_kills_extending_descendant_before_drain(self):
+        spec = self.spec(obligations=[])
+        workspace = Path(spec['workspace'])
+        # Parent exits, leaving a child that extends the progress file until killed.
+        (workspace / 'agent.py').write_text('''import os, pathlib, signal, sys
+signal.alarm(120)
+path = pathlib.Path(os.environ['SWARM_SESSION_PROGRESS'])
+child = os.fork()
+if child:
+    pathlib.Path('child.tmp').write_text(str(child))
+    os.replace('child.tmp', 'child.pid')
+    sys.exit(0)
+signal.alarm(120)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with path.open('ab', buffering=0) as stream:
+    stream.write(b'{"seq":1,"kind":"done","step":"finish","summary":"done"}\\n')
+    while True:
+        stream.truncate(1024**4)
+''')
+        session = self.create(spec)
+        session.start()
+        progress = session.exchange_dir / 'progress.jsonl'
+        wait_for(lambda: (workspace / 'child.pid').exists() and not session._exits.empty()
+                 and progress.exists() and progress.stat().st_size == 1024**4)
+        child = int((workspace / 'child.pid').read_text())
+        real_read = session._read_workspace
+        def checked_read(*args, **kwargs):
+            self.assertFalse(alive(child), 'exit drain began with a surviving descendant')
+            return real_read(*args, **kwargs)
+        session.spec['limits'].update(max_drain_bytes=128 * 1024, max_drain_seconds=DEADLINE)
+        with mock.patch.object(session, '_read_workspace', side_effect=checked_read):
+            session.handle_exit(0)
+        self.assertTrue(session.record['attempts'][-1]['group_gone'])
+        self.assertEqual(session.record['state'], 'complete')
+        self.assertEqual(len([e for e in self.rejected(session) if e['reason'] == 'progress_drain_budget_exhausted']), 1)
+
+    def test_round3_recover_exited_agent_resume_releases_lease(self):
+        session = self.create()
+        session.start()
+        wait_for(lambda: session._process.poll() is not None)
+        gone = subprocess.Popen([sys.executable, '-c', 'pass'])
+        gone.wait(timeout=DEADLINE)
+        session.record['supervisor']['pid'] = gone.pid
+        session._save()
+        recovered = Session.load(self.state, session.session_id)
+        self.sessions.append(recovered)
+        with mock.patch('workstream_session.os.killpg', wraps=os.killpg) as send:
+            self.assertEqual(recovered.recover()['state'], 'interrupted')
+        send.assert_not_called()
+        self.assertTrue(recovered.record['attempts'][0]['group_gone'])
+        # Exercise release's retrospective check independently of recover's flag.
+        recovered.record['attempts'][0].pop('group_gone')
+        recovered.resume()
+        self.assertEqual(self.finish(recovered)['state'], 'complete')
+        self.assertTrue(recovered.record['attempts'][0]['group_gone'])
+        self.assertFalse(recovered.record['lease']['held'])
+        self.assertEqual(swarm_claims.read_claims(recovered.workspace, 'absent'), {})
+        session.record.update(recovered.record)
+
+    def test_round3_outer_guards_kill_before_journaling_and_reraise(self):
+        for operation, dependency in (('poll', '_save'), ('poll', '_renew'),
+                                      ('handle_exit', '_save'), ('terminate', '_save'),
+                                      ('poll', '_escalate'), ('recover', '_acquire')):
+            with self.subTest(operation=operation, dependency=dependency):
+                spec = self.spec()
+                self.scenario(spec, steps=[], hang=True, child=True)
+                session = self.create(spec)
+                session.start()
+                wait_for(lambda: (session.workspace / 'child.pid').exists())
+                session.record['lease']['renew_at'] = time.time() + 1000
+                pgid = session._process.pid
+                child = int((session.workspace / 'child.pid').read_text())
+                if dependency == '_escalate':
+                    session.record['attempts'][-1]['question'] = 'fixture question'
+                if operation == 'recover':
+                    gone = subprocess.Popen([sys.executable, '-c', 'pass'])
+                    gone.wait(timeout=DEADLINE)
+                    session.record['supervisor']['pid'] = gone.pid
+                emergency = dependency in {'_renew', '_acquire'} or (operation == 'poll' and dependency == '_save')
+                if emergency:
+                    session.spec['profile']['terminate_argv'] = ['{python}', '-c', 'pass']
+                fault = OSError('outside-ingest fault')
+                failed = []
+                real_dependency = getattr(session, dependency)
+                real_event = session._event
+                def fail_once(*args, **kwargs):
+                    if not failed:
+                        failed.append(True)
+                        raise fault
+                    return real_dependency(*args, **kwargs)
+                def checked_event(*args, **kwargs):
+                    self.assertFalse(alive(pgid), 'journal before kill')
+                    self.assertFalse(alive(child), 'journal before descendant kill')
+                    return real_event(*args, **kwargs)
+                with mock.patch.object(session, dependency, side_effect=fail_once), \
+                     mock.patch.object(session, '_event', side_effect=checked_event):
+                    with self.assertRaises(OSError) as caught:
+                        if operation == 'handle_exit':
+                            session.handle_exit(0)
+                        elif operation == 'terminate':
+                            session.terminate('fixture stop')
+                        else:
+                            getattr(session, operation)()
+                self.assertIs(caught.exception, fault)
+                self.assertFalse(not process_control.group_gone(pgid))
+                if emergency:
+                    self.assertFalse((session._attempt_dir() / 'terminate.stdout.log').exists())
+
+    def test_round3_exchange_retirement_removed_without_following_links(self):
+        spec = self.spec()
+        workspace = Path(spec['workspace'])
+        (workspace / '.gitignore').write_text('.swarm/session/\n')
+        self.scenario(spec, crash_attempt=1)
+        session = self.create(spec)
+        self.assertEqual(self.finish(session)['state'], 'failed')
+        outside = self.root / 'keep'
+        outside.mkdir()
+        (outside / 'secret').write_text('unchanged')
+        (session.exchange_dir / 'nested').mkdir()
+        (session.exchange_dir / 'nested/link').symlink_to(outside, target_is_directory=True)
+        session.resume()
+        self.assertEqual(self.finish(session)['state'], 'complete')
+        self.assertEqual(list((workspace / '.swarm').glob('.session-retired-*')), [])
+        self.assertNotIn('.session-retired-', git(workspace, 'ls-files', '--others', '--exclude-standard'))
+        self.assertEqual((outside / 'secret').read_text(), 'unchanged')
+
+    def test_round3_exchange_removal_refusal_retains_lease(self):
+        with mock.patch('workstream_session.process_control.identity', return_value=None):
+            session = self.create()
+        session.exchange_dir.mkdir(parents=True)
+        (session.exchange_dir / 'old').write_text('old brief')
+        with mock.patch('workstream_session.process_control.identity', return_value=None), \
+             mock.patch('workstream_session.os.unlink', side_effect=OSError('cannot remove')):
+            self.assert_code('exchange_prepare_failed', session.start)
+        self.assertEqual(session.record['attempts'], [])
+        self.assertTrue(session.record['lease']['held'])
+        self.assertTrue(session.exchange_dir.is_dir())
+        session.release()
+        self.assertFalse(session.record['lease']['held'])
+
+    def test_round3_artifact_rejections_count_each_progress_line(self):
+        for path in ('missing', '../forbidden', '/forbidden'):
+            with self.subTest(path=path):
+                session = self.boundary_session()
+                entry = {'seq': 1, 'kind': 'checkpoint', 'step': 'work', 'summary': 'bad',
+                         'artifacts': [{'artifact_id': 'output', 'path': path}]}
+                (session.exchange_dir / 'progress.jsonl').write_text((json.dumps(entry) + '\n') * 2)
+                session._ingest(time.time())
+                self.assertEqual(len(self.rejected(session)), 2)
+                self.assertEqual(session.record['rejected_entries'], 2)
+                self.assertEqual(session.ledger(), [])
+
+    def test_round3_pending_stricter_stop_survives_kill_error(self):
+        for state, reason in (('stalled', 'activity_clock'), ('lease_lost', 'lease_lost')):
+            with self.subTest(state=state):
+                session = self.create()
+                self.scenario(session.spec, steps=[], hang=True)
+                session.start()
+                if state == 'stalled':
+                    session.record['attempts'][-1]['last_activity'] = time.time() - session.spec['limits']['stall_after_seconds'] - 1
+                    session.record['lease']['renew_at'] = time.time() + 1000
+                else:
+                    git(session.workspace, 'update-ref', '-d', session.record['lease']['ref'])
+                    session.record['lease']['renew_at'] = 0
+                fault = OSError('kill failed')
+                # Only the kill boundary fails. The stop and exit handlers run unchanged.
+                with mock.patch.object(session, '_kill_group', side_effect=fault):
+                    with self.assertRaises(OSError) as caught:
+                        session.poll()
+                    self.assertIs(caught.exception, fault)
+                expected = {'state': state, 'reason': reason}
+                if state == 'stalled':
+                    expected['escalation'] = {'reason': 'stalled', 'clock': 'activity'}
+                self.assertEqual(session.record['attempts'][-1]['pending_stop'], expected)
+                saved = json.loads((session.session_dir / 'session.json').read_text())
+                self.assertEqual(saved['attempts'][-1]['pending_stop'], expected)
+                session.handle_exit(-signal.SIGKILL)
+                self.assertEqual(session.record['state'], state)
+                self.assertEqual(session.record['attempts'][-1]['end_reason'], reason)
+                if state == 'stalled':
+                    self.assert_code('operator_note_required', session.resume)
+                else:
+                    self.assert_code('invalid_state', session.resume)
+
+    def test_round3_resume_input_failure_raises_stable_code_without_attempt(self):
+        session = self.boundary_session()
+        session.handle_exit(0)
+        prior = copy.deepcopy(session.record['attempts'])
+        fault = RuntimeError('rehash failure')
+        with mock.patch.object(session, '_surviving', side_effect=fault):
+            self.assert_code('supervisor_input_error', session.resume)
+        self.assertEqual(session.record['attempts'], prior)
+        self.assertEqual(session.record['state'], 'incomplete')
+
+    def test_round3_ledger_errors_escape_input_validation(self):
+        session = self.boundary_session()
+        (session.exchange_dir / 'progress.jsonl').write_text(json.dumps({
+            'seq': 1, 'kind': 'note', 'step': 'work', 'summary': 'valid'}) + '\n')
+        fault = ValueError('ledger failure')
+        with mock.patch('workstream_session._append', side_effect=fault):
+            with self.assertRaises(ValueError) as caught:
+                session.poll()
+        self.assertIs(caught.exception, fault)
+        self.assertEqual(session.record['state'], 'failed')
+        self.assertEqual(self.rejected(session)[-1]['reason'], 'supervisor_input_error')
+
+    def test_round3_decision_rules_and_wiring_limits_documented(self):
+        text = (ROOT / 'docs/workstream_session.md').read_text()
+        decision = text.split('## Decision record', 1)[1]
+        self.assertIn("No loop's length is set by the agent.", decision)
+        self.assertIn('A failing supervisor step kills first.', decision)
+        row = next(line for line in text.splitlines() if line.startswith('| `exchange_prepare_failed`'))
+        self.assertIn('lease stays held', row)
+        self.assertIn('expires', row)
+        self.assertIn("hashing a very large artifact runs on the caller's thread", text)
+        self.assertIn('time-to-live must exceed', text)
+
+
 if __name__ == '__main__':
     unittest.main()
+
+
+class ProcessControlRoundOneTest(SessionFixture):
+    def hanging(self, *, child=False):
+        spec = self.spec(obligations=[])
+        self.scenario(spec, steps=[], hang=True, child=child)
+        session = self.create(spec)
+        session.start()
+        if child:
+            wait_for(lambda: (session.workspace / 'child.pid').exists())
+        return session
+
+    def expired_record(self, session):
+        record = Session.load(self.state, session.session_id)
+        # The identity belongs to another generation, rather than a real supervisor.
+        record.record['supervisor']['process_started']['start'] = {'foreign': True}
+        return record
+
+    def test_round1_permission_member_poll_terminate_poll_releases(self):
+        import errno
+        session = self.hanging(child=True)
+        child = int((session.workspace / 'child.pid').read_text())
+        backend = process_control._native()
+        name = '_info' if sys.platform == 'darwin' else 'identity'
+        real_detail = getattr(backend, name)
+        def denied(pid):
+            value = real_detail(pid)
+            if pid == child and value is not None:
+                raise PermissionError(errno.EPERM, 'fixture unreadable child')
+            return value
+        with mock.patch.object(backend, name, side_effect=denied):
+            session.poll()
+            session.terminate('permission fixture')
+            session.poll()
+        self.assertEqual(session.record['state'], 'interrupted')
+        self.assertFalse(session.record['lease']['held'])
+        wait_for(lambda: process_control.group_gone(session._process.pid))
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS setuid regression')
+    def test_round1_real_setuid_member_poll_terminate_poll(self):
+        spec = self.spec(obligations=[])
+        workspace = Path(spec['workspace'])
+        (workspace / 'agent.py').write_text('''import os, pathlib, signal, subprocess
+signal.alarm(120)
+try:
+    top = subprocess.Popen(['/usr/bin/top', '-l', '0'], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+except PermissionError as exc:
+    pathlib.Path('top-error.tmp').write_text(str(exc))
+    os.replace('top-error.tmp', 'top-error')
+else:
+    pathlib.Path('child.tmp').write_text(str(top.pid))
+    os.replace('child.tmp', 'child.pid')
+signal.pause()
+''')
+        session = self.create(spec)
+        session.start()
+        wait_for(lambda: (workspace / 'child.pid').exists() or (workspace / 'top-error').exists())
+        if (workspace / 'top-error').exists():
+            reason = (workspace / 'top-error').read_text()
+            if os.environ.get('CODEX_SANDBOX'):
+                print('SKIP real setuid session member: sandbox refused execution:', reason, flush=True)
+                self.skipTest('CODEX_SANDBOX refuses /usr/bin/top in agent group')
+            self.fail('setuid top could not start: ' + reason)
+        child = int((workspace / 'child.pid').read_text())
+        members = process_control.group_members(session._process.pid)
+        unreadable = next(m for m in members if m['pid'] == child)
+        self.assertFalse(unreadable['inspectable'])
+        session.poll()
+        session.terminate('setuid fixture')
+        session.poll()
+        self.assertFalse(session.record['lease']['held'])
+        wait_for(lambda: process_control.group_gone(session._process.pid))
+
+    def test_round1_recover_unreadable_recycled_pid_checks_expiry(self):
+        session = self.hanging()
+        observer = Session.load(self.state, session.session_id)
+        original = process_control.identity
+        def denied(pid):
+            if pid == observer.record['supervisor']['pid']:
+                raise PermissionError('foreign supervisor details')
+            return original(pid)
+        with mock.patch.object(process_control, 'identity', side_effect=denied), \
+             mock.patch('workstream_session.read_claims', wraps=sessions_module.read_claims) as claims:
+            self.assert_code('lease_held', observer.recover)
+        claims.assert_called()
+        self.assertEqual(session.record['state'], 'running')
+        session._renew(time.time(), force=True)
+
+    def test_round1_refused_takeover_before_pid_save_preserves_holder(self):
+        session = self.create()
+        save = session._save
+        observations = []
+        def inspect_window():
+            save()
+            if observations or session.record['state'] != 'running' or session.record['attempts'][-1]['pgid'] is not None:
+                return
+            observer = Session.load(self.state, session.session_id)
+            before = (session.session_dir / 'session.json').read_bytes()
+            claim = session.record['lease']['sha']
+            self.assert_code('lease_held', observer.recover)
+            self.assertEqual((session.session_dir / 'session.json').read_bytes(), before)
+            self.assertEqual(swarm_claims.read_claims(session.workspace, 'absent')[
+                'fixture-program/workstream'].sha, claim)
+            observations.append(True)
+            session._renew(time.time(), force=True)
+        with mock.patch.object(session, '_save', side_effect=inspect_window):
+            session.start()
+        self.assertEqual(observations, [True])
+        self.finish(session)
+
+    def test_round1_pending_stop_retries_escalation_before_finish(self):
+        session = self.hanging()
+        attempt = session.record['attempts'][-1]
+        attempt['last_activity'] = time.time() - 100
+        session.record['lease']['renew_at'] = time.time() + 1000
+        # Both the initial call and outer emergency cleanup fail in this call.
+        with mock.patch.object(session, '_kill_group', side_effect=SessionError('process_group_not_gone')):
+            self.assert_code('process_group_not_gone', session.poll)
+        session.poll()
+        self.assertEqual(session.record['state'], 'stalled')
+        escalations = [json.loads(x) for x in (session.session_dir / 'escalations.jsonl').read_text().splitlines()]
+        events = [json.loads(x) for x in (session.session_dir / 'events.jsonl').read_text().splitlines()]
+        self.assertEqual([(e['reason'], e['clock']) for e in escalations], [('stalled', 'activity')])
+        raised = next(i for i, e in enumerate(events) if e['event'] == 'session_escalated')
+        ended = next(i for i, e in enumerate(events) if e['event'] == 'attempt_ended')
+        self.assertLess(raised, ended)
+        self.assertFalse(session.record['lease']['held'])
+
+    def test_round1_artifact_failure_keys_are_constant(self):
+        session = self.create()
+        for n in range(100):
+            with self.assertRaises(sessions_module._RejectedInput):
+                session._hash_artifact(f'missing-{n}')
+        self.assertEqual(session.record['rejected_entries'], 100)
+        self.assertEqual(session._reader_failures, {})
+
+    def test_round1_leader_stays_waitable_until_descendant_killed(self):
+        spec = self.spec(obligations=[])
+        workspace = Path(spec['workspace'])
+        (workspace / 'agent.py').write_text('''import os, pathlib, signal
+signal.alarm(120)
+child = os.fork()
+if child == 0:
+    signal.alarm(120)
+    pathlib.Path('child.tmp').write_text(str(os.getpid()))
+    os.replace('child.tmp', 'child.pid')
+    signal.pause()
+else:
+    os._exit(7)
+''')
+        session = self.create(spec)
+        session.start()
+        wait_for(lambda: (workspace / 'child.pid').exists() and not session._exits.empty())
+        pgid = session._process.pid
+        waitable = []
+        real_killpg = os.killpg
+        def checked_signal(group, sig):
+            if group == pgid:
+                self.assertIsNone(session._process.returncode, 'leader was reaped before group termination')
+                self.assertEqual(process_control.child_exit(session._process, nohang=True), 7)
+                waitable.append(True)
+            return real_killpg(group, sig)
+        with mock.patch.object(process_control.os, 'killpg', side_effect=checked_signal):
+            session.poll()
+        self.assertTrue(waitable)
+        self.assertEqual(session._process.returncode, 7)
+        self.assertTrue(process_control.group_gone(pgid))
+
+    def test_round1_reaped_leader_never_adopts_unrecognised_members(self):
+        session = self.hanging()
+        pgid = session._process.pid
+        os.killpg(pgid, signal.SIGKILL)
+        session._process.wait(timeout=DEADLINE)
+        fake = {**session.record['attempts'][-1]['process_started'], 'start': {'foreign': True}}
+        with mock.patch.object(process_control, 'group_members', return_value=[fake]), \
+             mock.patch.object(process_control.os, 'killpg') as send:
+            self.assert_code('process_group_refused', session._kill_group)
+        send.assert_not_called()
+        session.poll()
+
+    def test_round1_resume_refuses_live_legacy_group(self):
+        session = self.hanging()
+        observer = self.expired_record(session)
+        observer.record['attempts'][-1]['process_started'] = 'legacy ps start'
+        observer.record['attempts'][-1].pop('group_identities', None)
+        observer.recover()
+        before = (observer.session_dir / 'session.json').read_bytes()
+        self.assert_code('process_group_not_gone', observer.resume)
+        self.assertEqual(len(observer.record['attempts']), 1)
+        self.assertEqual((observer.session_dir / 'session.json').read_bytes(), before)
+        session.terminate('owned cleanup')
+        session.record['lease']['held'] = False
+        observer.release()
+
+    def test_round1_recover_recognises_recorded_descendant(self):
+        session = self.hanging(child=True)
+        pgid = session._process.pid
+        session.poll()  # Retain the descendant's native identity.
+        observer = self.expired_record(session)
+        os.kill(pgid, signal.SIGKILL)
+        session._process.wait(timeout=DEADLINE)
+        child = int((session.workspace / 'child.pid').read_text())
+        self.assertTrue(alive(child))
+        observer.recover()
+        wait_for(lambda: process_control.group_gone(pgid))
+        self.assertFalse(observer.record['lease']['held'])
+        session.record.update(observer.record)
+
+    def test_round1_supervisor_group_change_is_not_death(self):
+        session = self.hanging()
+        observer = Session.load(self.state, session.session_id)
+        observer.record['supervisor']['process_started']['pgid'] += 1
+        before = (session.session_dir / 'session.json').read_bytes()
+        self.assert_code('lease_held', observer.recover)
+        self.assertEqual((session.session_dir / 'session.json').read_bytes(), before)
+        session._renew(time.time(), force=True)
+
+    def test_round1_cli_permission_error_is_stable_json(self):
+        import contextlib
+        import io
+        session = self.create()
+        spec_path = self.root / 'spec.json'
+        spec_path.write_text(json.dumps(self.spec()))
+        error = io.StringIO()
+        with mock.patch.object(process_control, 'identity', side_effect=PermissionError('denied')), \
+             contextlib.redirect_stderr(error):
+            rc = sessions_module.main(['run', '--spec', str(spec_path), '--state-dir', str(self.state)])
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(json.loads(error.getvalue())['code'], 'process_inspection_unavailable')

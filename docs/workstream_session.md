@@ -7,6 +7,44 @@ which model actually ran. The caller owns all state changes; a waiter thread onl
 waits for process exit and notifies the caller. The scheduler can call `start`,
 `poll`, `next_deadline` and `handle_exit`, or use `run_to_completion`.
 
+## Decision record
+
+- **No loop's length is set by the agent.** Every read of an agent-writable file
+  is bounded per call by bytes and by time, and every loop over such reads has a
+  budget that the supervisor sets. A file's size as reported by the file system
+  is never a loop bound.
+- **A failing supervisor step kills first.** While an attempt is open, any
+  exception raised anywhere inside `poll`, `terminate`, the exit handler,
+  `resume` or `recover` leads first to the bounded kill-and-wait of the agent's
+  process group, then to journaling, and only then is the original exception
+  re-raised to the caller. No write to the state directory stands between an
+  exception and the kill. Recovery retains its identity/host signal restriction;
+  an unconfirmed group is inspected without signalling it. A refused takeover
+  never journals over or settles the other holder's open attempt.
+
+The owner's process-control review decisions are part of this contract:
+
+| Item | Decision and regression |
+|---|---|
+| 1 | Permission is never absence. Group listing, unreadable live markers and owned-group signalling follow [process control](process_control.md#decision-record). `test_round1_permission_member_poll_terminate_poll_releases` exercises poll/terminate/poll and lease release; `test_round1_recover_unreadable_recycled_pid_checks_expiry` exercises the expiry check. |
+| 2 | `_owns_attempt`, set at launch and after successful recovery acquisition, gates error settlement even before the PID save. Loaded observers never acquire authority from a saved held bit. `test_round1_refused_takeover_before_pid_save_preserves_holder` verifies unchanged bytes, unchanged claim and successful holder renewal. |
+| 3 | Pending stops retain their escalation payload through failed kills. Write the escalation and event after cleanup and before finishing, including retry and exit/error paths. `test_round1_pending_stop_retries_escalation_before_finish` checks both journals and ordering. |
+| 4 | Only progress, usage and snapshot reader failures retain deduplication keys (two polled paths plus five snapshot names). Other failures increment the rejection count without retaining agent-chosen paths. `test_round1_artifact_failure_keys_are_constant` rejects 100 distinct paths with zero stored keys. |
+| 5 | The waiter uses non-reaping `waitid`; reap only after group cleanup. An already reaped leader gives no authority over unrecognised members. `test_round1_leader_stays_waitable_until_descendant_killed` and `test_round1_reaped_leader_never_adopts_unrecognised_members` verify both sides. |
+| 6 | Linux state Z with more than one thread is live; `test_round1_zombie_leader_with_live_threads_is_live` covers it in a fixture. |
+| 7 | Resume requires every previous local group to be confirmed gone, and refuses unknown foreign groups. Recovery recognises any recorded member, including a descendant after leader exit. `test_round1_resume_refuses_live_legacy_group` and `test_round1_recover_recognises_recorded_descendant` exercise these rules. |
+| 8 | Supervisor death compares platform, PID and start stamp only. A group change proves no death. `test_round1_supervisor_group_change_is_not_death` keeps the claim held. |
+| 9 | Remaining inspection permission errors become `process_inspection_unavailable`; denied signalling with live members becomes `process_group_not_gone`. The CLI prints the stable code as JSON and exits nonzero. `test_round1_cli_permission_error_is_stable_json` and the native signal-failure test cover this. |
+
+`start`, `poll`, `handle_exit`, `terminate`, `resume` and `recover` share the outer
+exception guard. Resume input-preparation failures raise the stable
+`supervisor_input_error` code (preserving existing `SessionError` codes), without
+consuming an attempt. `create` has no agent yet; `load`, `ledger`, `next_deadline`,
+profile validation and redaction are observers. `release` refuses a live or
+uninspectable group; for ended local attempts it rechecks missing `group_gone`
+flags. The blocking runner has the same guard around its deadline/wait loop;
+the CLI delegates supervision to these guarded calls.
+
 ## State transitions
 
 | From | Trigger | To |
@@ -27,15 +65,19 @@ waits for process exit and notifies the caller. The scheduler can call `start`,
 | `running` | Activity or checkpoint clock expires | `stalled`; escalation names the clock |
 | `running` | Lease renewal fails or claim disappears/is superseded | `lease_lost` |
 | `created` or resumable | Prelaunch claim compare-and-swap fails | `lease_lost`; workspace untouched, no launch |
-| Any input-handling transition | Unexpected exchange-input exception | `failed`, reason `supervisor_input_error`; owned/confirmed process group terminated |
+| Running input handling | Unexpected exchange-input exception | `failed`, reason `supervisor_input_error`; owned/confirmed process group terminated first |
+| Settlement as `stalled`, `blocked`, `envelope_breached` or `lease_lost` | Unexpected input error | Retain intended state and resume gates; record input error beside it |
+| `created` or resumable | Exchange preparation fails | Raise `exchange_prepare_failed`; no attempt consumed or prior exit rewritten |
 | `running` with lost supervisor | Successful `recover()` and conditional orphan termination | `interrupted` |
 | `failed`, `interrupted`, `incomplete` | `resume()`, attempts remain | `running`, next attempt |
 | `stalled`, `blocked` | `resume(operator_note=...)`, attempts remain | `running`, next attempt; note recorded |
 | `envelope_breached` | `resume(envelope=...)` exceeds usage already recorded, attempts remain | `running`, next attempt |
 | Any state | Invalid operation or failed precondition | Refusal; no launch |
 
-Every settled attempt releases its lease. `release()` is idempotent. Calling it
-while a process is running gives up exclusion; the owner should terminate first.
+A settled attempt releases its lease only after its process group is confirmed gone.
+Inspection or cleanup failure raises its stable code and retains the lease.
+`release()` is idempotent. Ended local groups without `group_gone` are inspected
+again; absent groups get the flag, and a live group raises `process_group_not_gone`.
 `stalled` never resumes automatically. `complete`, `lease_lost`, and `refused` have
 no resume transition. Budget and blocked conditions take precedence over ordinary
 exit classification. A blocked entry stops the process even if it would otherwise
@@ -58,18 +100,66 @@ symlinks remain valid only when their resolved target is inside the workspace.
 Caller-selected confinement evidence also uses this reader, including when its
 path names an exchange file. Its hash and parsed evidence come from the same bytes.
 
-Each exchange read is capped at 4 MiB (including accumulated progress); each
-artifact at 64 MiB. Excess is rejected before reading. A concurrently growing
-file cannot extend the read beyond the bound. Immutable supervisor inputs are
-checked against their written hashes before snapshotting. Supervisor writes
-inside the workspace unlink each destination and create it with
-`O_CREAT | O_EXCL | O_NOFOLLOW`, through no-follow directory descriptors. There
-are no supervisor temporary files there; stdin is staged outside the workspace.
-The poll, finish, resume and recover input boundaries have a final exception
-defence: record `supervisor_input_error` with the exception class, terminate the
-owned/confirmed agent group, and settle as resumable `failed` without further
-workspace reads. Unconfirmed orphan identities retain the recovery signal
-restriction below.
+Progress reads use a window of at most 4 MiB starting at the recorded byte offset
+on each poll; the file has no cumulative size cap. A line over 64 KiB is rejected
+once and skipped through its newline, including across windows. Exit handling,
+termination and recovery confirm group cleanup before draining, snapshot the
+progress size once, and read no bytes beyond that snapshot. A drain is capped by
+`spec.limits.max_drain_bytes` (positive integer, default **16 MiB**) and
+`spec.limits.max_drain_seconds` (positive finite number, default **5 seconds**).
+Due lease renewals run between windows. Exhaustion records one
+`progress_drain_budget_exhausted` rejection with `bytes_left_unread`; classification
+uses the entries accepted so far. Unfinished final lines do not cause a retry loop.
+Usage and local snapshots
+are capped at 4 MiB. Artifact hashes stream from a no-follow descriptor in chunks
+of at most 1 MiB, with a default limit of **16 GiB per artifact**. Set the positive
+integer `spec.limits.max_artifact_bytes` higher for larger research outputs;
+`artifact_max_artifact_bytes_exceeded` names the limit to raise. All reads also
+use `max_drain_seconds` as their per-call time cap. Progress parsing and artifact
+validation share one such deadline per window; a checkpoint rehash pass shares
+one deadline across all files. The five-name snapshot loop shares one deadline
+and reads at most 20 MiB. Hash streaming checks bytes and time between 1 MiB
+chunks; timeout is `<kind>_read_timeout`. Polled `progress`, `usage` and `snapshot`
+failures are journaled once per filename, reason, device and inode until the
+object changes or a read succeeds. Artifact failures always produce a rejection
+for each progress line citing them, without storing a deduplication key.
+
+Immutable supervisor inputs are checked against their written hashes before
+snapshotting. Before launch, the old `.swarm/session` object is renamed under a
+unique `.swarm/.session-retired-*` name through directory descriptors, without
+following links; a fresh directory replaces it. The retired tree is then removed
+through no-follow directory descriptors, including nested objects, without
+traversing symlink targets. Removal shares the supervisor's `max_drain_seconds`
+deadline and `max_drain_bytes` budget for enumerated name bytes; it cannot loop
+over an agent-sized directory indefinitely. Preparation/removal failure raises
+`exchange_prepare_failed` without settling or consuming an attempt. Supervisor
+writes use `O_CREAT | O_EXCL | O_NOFOLLOW` and mode 0600 through no-follow directory
+descriptors. There are no supervisor temporary files there; stdin is staged outside
+the workspace. Caller-supplied confinement evidence paths are resolved first,
+then classified against the resolved workspace and read through the helper.
+
+The public supervision guards cover input handling, lease operations, state
+writes and escalations: terminate and wait for the owned/confirmed agent group
+first, then attempt journaling and settlement, then re-raise the original error.
+Each cleanup step is separately guarded so state-directory write failures cannot
+prevent signalling or replace the original exception. Only open attempts can
+settle. Emergency exception cleanup skips the optional termination hook and its
+log opens; orderly termination retains the hook. Stop state, reason and required
+escalation are stored on the attempt before killing, so a later retry or exit
+retains them even when killing itself raises. Errors in `_surviving`
+or `_snapshot` retain a pending `stalled`,
+`blocked`, `envelope_breached` or `lease_lost` result and its resume gates, with an
+`input_error` exception class on the attempt. An already settled result and its
+obligations are never rewritten by the fallback. Event/lease failures after
+settlement propagate to the caller. Unconfirmed orphan identities retain the
+recovery signal restriction below. Process-control exceptions (`KeyboardInterrupt`
+and `SystemExit`) propagate out of the reader.
+
+Tool-reported model and effort are capped at 4096 characters, including a
+`[truncated]` suffix, with a corresponding `resolved_model_truncated` or
+`resolved_effort_truncated` boolean when recorded. Progress summaries and questions
+use the same cap and name any truncations in `truncated_fields`; other progress
+strings are bounded by the 64 KiB line limit. These values remain untrusted.
 
 The literal [protocol](../contracts/execution/session/protocol.md) is appended to
 every brief and pinned by its manifest SHA256. The supervisor writes
@@ -116,8 +206,9 @@ working directory, environment names, stdout/stderr, exchange-file copies, and a
 exit record. Raw evidence stays local; `export --redacted` exports only the record,
 replacing resolved and unresolved workspace, state directory and home roots,
 including aliases in lease repos, confinement evidence and input paths. Unresolved
-roots are retained at creation; export also finds equivalent path aliases in
-older records. Pass additional replacements
+roots are retained at creation; alias discovery probes only supervisor-supplied
+`unresolved_roots`, `spec.lease.repo`, `spec.confinement_evidence`, and
+`spec.inputs[].path`. Agent-reported text is never interpreted as a filesystem path. Pass additional replacements
 to `export_redacted` for other local roots. Exporting is not publication authority.
 
 ## Lease and recovery
@@ -141,21 +232,37 @@ or registry file is edited, and no lease is silently delegated to `run-task`.
 
 `recover` is distinct from `resume`: it handles a record still saying `running`
 after supervisor loss. Takeover requires an expired authoritative lease, or proof
-that the recorded supervisor on this host is gone. Process identity is PID plus
-`ps -p <pid> -o lstart=` at launch, with C locale and UTC timezone. A matching live
-process or unavailable identity proof cannot justify an early takeover. Ref updates
+that the recorded supervisor on this host is gone. Process identities come from
+[process_control](process_control.md): platform, PID, process group and the native
+start stamp (macOS seconds/microseconds; Linux boot ID/start ticks). Group member
+recognition compares every field. Supervisor death compares platform, PID and
+start stamp only; changing group is not proof of death. Legacy text start stamps remain readable but never confirm an agent;
+a live supervisor with a legacy stamp is unproven, not proof of death. A matching
+live process or unavailable identity proof cannot justify an early takeover. Ref updates
 remain guarded by their expected tip. Orphan termination is allowed only on the
-recorded host and with matching agent PID/start time. Otherwise an
+recorded host and with any recognised recorded group member, including a
+descendant after the leader exits. Otherwise an
 `orphan_process_unconfirmed` event is written and no signal is sent to that identity.
+On this host its group is inspected anyway; if absent, `group_gone` is recorded
+and recovery can drain and release normally. Unconfirmed live/foreign groups
+are never drained and retain the lease until cleanup can be confirmed.
 
 The launcher's process must head its own process group. The default uses
 `start_new_session=True`. Termination runs an optional bounded `terminate_argv`
 hook, sends SIGTERM to the agent group, waits the configured grace, then SIGKILL if
-needed. `ps -axo pid=,pgid=,stat=` confirms that no executing group members remain;
+needed, through `process_control.terminate_group`. Native group inspection
+confirms that no executing group members remain;
 zombies are already dead and remain the responsibility of their parent to reap.
 Failure to confirm cleanup raises `process_group_not_gone`. Unavailable process
 inspection fails closed as `process_inspection_unavailable`. Detached descendants
 that deliberately leave the group require real confinement, outside this module.
+Owned attempts retain recognised native group-member identities before termination,
+including descendants left after parent exit. A non-reaping waiter keeps the
+direct leader waitable until group cleanup; that pinned child also authorises
+termination when member details are unreadable. Once the leader is reaped, only
+recognised recorded members authorise the group. Recovery requires such a member.
+Inspection failures retain the lease. `process_group_refused` reports a safety refusal.
+There is no inspection subprocess or tool-output parser.
 
 ## Timers and envelopes
 
@@ -204,7 +311,8 @@ to hide lost evidence. Attempts are bounded by `max_attempts`.
 | `invalid_profile` | Launch profile validation failed |
 | `invalid_spec` | Invalid identifier, binding backend, workspace, limits, isolation or envelope value; state directory inside workspace (`state_dir_in_workspace` detail) |
 | `exchange_dir_not_ignored` | An exchange filename or directory probe is not ignored |
-| `exchange_path_forbidden` | Exchange directory or its machine-local parent is a symlink at launch |
+| `exchange_path_forbidden` | Machine-local `.swarm` parent is a symlink at launch |
+| `exchange_prepare_failed` | Fresh exchange directory or inputs could not be prepared/removed; prior attempt unchanged; lease stays held until the caller releases it or it expires |
 | `confinement_required` | Confined operation lacks evidence declaring `enforced: true` |
 | `envelope_unenforceable` | Strict limits with usage source `none` |
 | `lease_required` | Strict mode without a lease |
@@ -220,8 +328,15 @@ to hide lost evidence. Attempts are bounded by `max_attempts`.
 | `attempts_exhausted` | No attempt remains |
 | `operator_note_required` | Stalled or blocked resume lacks a note |
 | `envelope_exhausted` | Breached resume lacks an envelope above usage |
-| `launcher_process_group_required` | Injected launcher did not isolate its process group |
-| `process_inspection_unavailable`, `process_group_not_gone` | Process identity/cleanup cannot be established |
+| `launcher_process_group_required` | Injected launcher did not isolate its process group; raised after child cleanup |
+| `process_group_refused` | Unsafe group ID, own group or neither a recognised member nor a pinned direct child |
+| `process_inspection_unavailable`, `process_group_not_gone` | Raised during create/start/poll/exit/terminate/recover when process identity/cleanup cannot be established; lease retained until group confirmed gone |
+| `supervisor_input_error` | Resume input preparation failed unexpectedly; no attempt consumed; the original error is chained |
+| `artifact_read_timeout` | Checkpoint rehash pass exceeded `max_drain_seconds` |
+
+At wiring, hashing a very large artifact runs on the caller's thread, so the
+lease time-to-live must exceed that operation (up to `max_drain_seconds`, plus
+other caller work and scheduling margin). There is no heartbeat thread here.
 
 Profile diagnostics are `invalid_profile`, `empty_argv`, `unknown_placeholder`, and
 `codex_model_override`. Allowed placeholders are `{python}`, `{workspace}`,
@@ -239,22 +354,26 @@ what the launcher passed.
 
 Progress rejection reasons are `line_too_large`, `invalid_json`, `unknown_kind`,
 `invalid_seq`, `invalid_entry`, `invalid_artifacts`, `question_required`,
-`artifact_path_forbidden`, `artifact_missing`, `artifact_changed`, and
-`progress_truncated`. None advances the expected sequence or creates a checkpoint.
+`artifact_path_forbidden`, `artifact_missing`, `artifact_changed`,
+`artifact_max_artifact_bytes_exceeded` (raise `spec.limits.max_artifact_bytes`), and
+`progress_truncated`, plus `progress_drain_budget_exhausted` with the bytes left
+unread. None advances the expected sequence or creates a checkpoint.
 Truncation is recorded once until the file catches up, shrinks again or changes
 identity. Reader failures use `<kind>_missing`, `<kind>_path_forbidden`,
-`<kind>_not_regular`, `<kind>_too_large`, `<kind>_io_error`, or `<kind>_read_error`,
+`<kind>_not_regular`, `<kind>_too_large`, `<kind>_io_error`, `<kind>_read_error`,
+or `<kind>_read_timeout`,
 where kind is `progress`, `usage`, `snapshot`, `artifact` or `confinement`.
 Malformed confinement evidence uses `confinement_invalid_json`.
 `exchange_content_changed` records changed supervisor inputs.
 `supervisor_input_error` records an unexpected input-boundary failure and its
-exception class; it ends the attempt as `failed`, so normal resume rules apply.
+exception class; an open ordinary attempt ends as `failed`. Pending stricter
+settlements retain their state, and settled attempts retain their prior exit.
 
 ## Enforcement evidence and remaining work
 
 The following tests are the acceptance mapping, not a claim of live model proof.
-Runtime tests require working `ps` process inspection; a restricted sandbox that
-denies it cannot certify the process properties below. All test workspaces and
+Runtime tests use native process inspection in the builder sandbox. Linux backend
+evidence is fixture-only; no live Linux run was performed in this lane. All test workspaces and
 state directories are temporary, outside the source checkout. No model, network
 service or container is used. Bare remotes are local temporary git directories.
 
@@ -284,7 +403,7 @@ service or container is used. Bare remotes are local temporary git directories.
 | Exit wakeup despite far-future deadlines | `test_exit_callback_wakes_far_future_timers` |
 | Redaction and out-of-checkout event journal | `test_redaction_and_external_event_journal` |
 | Artifact loops, replaced checkpoint loops, huge usage, progress directory and unreadable progress cannot escape input handling; terminal state permits resume | `test_artifact_self_link_rejected`, `test_checkpoint_replaced_with_link_loop`, `test_hundreds_digit_usage_rejected`, `test_progress_directory_rejected`, `test_unreadable_progress_rejected` |
-| Every exchange name rejects links, loops, FIFOs, directories, oversized files, invalid UTF-8, deep JSON and huge numbers within a one-second alarm | `test_every_exchange_file_rejects_hostile_objects` |
+| Every exchange name rejects links, loops, FIFOs, directories, oversized files, invalid UTF-8, deep JSON and huge numbers within a 35-second safety alarm | `test_every_exchange_file_rejects_hostile_objects` |
 | Single workspace reader; no other exchange opens | `test_workspace_reads_are_centralized` |
 | Planted final/temporary links cannot overwrite a target on resume | `test_planted_temporary_links_do_not_write_target` |
 | Unexpected poll/finish/resume/recover input error records class, terminates live agent/child, releases lease and permits resume | `test_unexpected_exchange_error_stops_agent` |
@@ -298,11 +417,27 @@ service or container is used. Bare remotes are local temporary git directories.
 | Resolution exception classes and all numeric usage rejection cases | `test_artifact_resolution_errors_and_usage_ranges` |
 | Confinement evidence cannot bypass the exchange reader | `test_confinement_exchange_input_uses_reader` |
 | Durable state cannot be inside a nongit agent workspace | `test_state_directory_cannot_be_agent_writable` |
+| Hostile exchange objects cleared before real resume; preparation refusal preserves prior exit | `test_round2_resume_clears_every_exchange_object`, `test_round2_start_clears_session_file`, `test_round2_preparation_failure_raises_without_settling` |
+| Kill precedes fallible state writes; settled completion and stricter resume gates survive fallback | `test_round2_handler_kills_before_failed_state_writes`, `test_round2_release_failure_preserves_complete`, `test_round2_fallback_preserves_stricter_states_and_resume_gates` |
+| Agent NUL/surrogate strings never probed as paths; reported text bounded with truncation evidence | `test_round2_export_never_resolves_agent_strings`, `test_round2_reported_strings_are_bounded_and_marked` |
+| Progress beyond 4 MiB accepted; streamed artifacts beyond 64 MiB accepted and configured limit enforced | `test_round2_progress_past_old_cap_accepts_later_done`, `test_round2_sparse_artifact_past_old_cap_and_configured_limit` |
+| Reader failures deduplicated by object | `test_round2_reader_rejections_are_deduplicated_by_object` |
+| Caller confinement links resolved before no-follow read | `test_round2_confinement_resolves_caller_links_before_reading` |
+| Reader preserves process-control exceptions | `test_round2_reader_preserves_process_control_exceptions` |
+| Launch/group inspection errors reach caller; unconfirmed group retains lease | `test_round2_launcher_group_error_reaches_caller`, `test_round2_inspection_and_group_errors_propagate_and_keep_lease` |
+| Sparse exit drains bounded by bytes/time; honest multiwindow done retained; descendant gone before drain | `test_round3_sparse_drain_is_bounded_at_every_exit`, `test_round3_drain_time_budget_and_reader_deadlines`, `test_round3_honest_multiwindow_drain_renews_and_keeps_done`, `test_round3_exit_kills_extending_descendant_before_drain` |
+| Exited orphan and ended groups rechecked, resume completes and releases | `test_round3_recover_exited_agent_resume_releases_lease` |
+| Outer guards kill before journaling and preserve save/renew/escalation errors | `test_round3_outer_guards_kill_before_journaling_and_reraise` |
+| Retired trees removed without following links; removal refusal retains lease | `test_round3_exchange_retirement_removed_without_following_links`, `test_round3_exchange_removal_refusal_retains_lease` |
+| Every invalid artifact line counted | `test_round3_artifact_rejections_count_each_progress_line` |
+| Pending stop survives kill errors and retains resume gate | `test_round3_pending_stricter_stop_survives_kill_error` |
+| Resume input failures raise without consuming an attempt | `test_round3_resume_input_failure_raises_stable_code_without_attempt` |
+| Decision rules and lease/hash wiring limits documented | `test_round3_decision_rules_and_wiring_limits_documented` |
 
 | Recorded only | Limit |
 |---|---|
 | Requested family and effort | No proof here of which model ran |
-| Resolved model and effort | Exactly what the tool reported, otherwise null; never inferred from the request |
+| Resolved model and effort | Tool-reported text, capped and marked when truncated, otherwise null; never inferred from the request |
 | Exchange-file usage | A writer of this file can under-report; unreported metrics remain unverifiable |
 | Confinement evidence and its hash | Taken at face value; this module does not implement confinement |
 | Raw local logs and argv | May contain local/private data; not publication artifacts |
@@ -320,29 +455,31 @@ service or container is used. Bare remotes are local temporary git directories.
 Every condition wait has a 35-second deadline, polled on the condition (20 ms wait
 between observations). There are no tests that sleep for a fixed duration and then
 assert. The fixture itself may pause or print at intervals to exercise clocks.
-Every stub and spawned child has its own 25-second hard alarm. Cleanup signals and
+Every stub and spawned child has its own 120-second hard alarm. Cleanup signals and
 checks every recorded stub PID and descendant PID; CLI processes have their own
 process groups and are always waited. CLI commands have a 35-second timeout.
 
 | Tests | Windows |
 |---|---|
-| Mode completion, usage/binding, stdin/environment, incomplete/blocked, ordinary failures, confinement | Activity 3 s; checkpoint clock off; lease TTL 2 s; TERM grace 0.15 s |
-| Kill/resume, changed/missing checkpoint, supervisor-loss recovery | First-attempt fixture pause 15 s; condition wait 35 s; other clocks as above; CLI parent wait 10 s |
-| Activity stall and ignored TERM (including children) | Activity 1 s; checkpoint clock off; TTL 2 s; TERM grace 0.15 s |
-| Printing without progress | Checkpoint 1 s; activity 3 s; print every 0.02 s; TTL 2 s; TERM grace 0.15 s |
-| Changed obligation before normal exit | Fixture pauses 1 s after each checkpoint; activity 3 s; TTL 2 s |
-| Renewal | Fixture pauses 2.4 s, exceeding TTL 2 s; activity 3 s; renewal every TTL/3 |
-| Injected launcher and terminate hook | Attempt limit 1 s; activity 3 s; TTL 2 s; TERM grace 0.15 s |
+| Mode completion, usage/binding, stdin/environment, incomplete/blocked, ordinary failures, confinement | Activity 30 s; checkpoint clock off; lease TTL 60 s; TERM grace 0.15 s |
+| Kill/resume, changed/missing checkpoint, supervisor-loss recovery | First-attempt fixture pause 15 s; condition wait 35 s; other clocks as above; CLI parent wait 35 s |
+| Activity stall and ignored TERM (including children) | Activity 1 s; checkpoint clock off; TTL 60 s; TERM grace 0.15 s |
+| Printing without progress | Checkpoint 1 s; activity 3 s; print every 0.02 s; TTL 60 s; TERM grace 0.15 s |
+| Changed obligation before normal exit | Fixture pauses 1 s after each checkpoint; activity 30 s; TTL 60 s |
+| Renewal | Separate hanging stub with TTL 2 s; wait for elapsed time past TTL and a larger lease ID, then terminate; other lease tests use TTL 60 s |
+| Injected launcher and terminate hook | Attempt limit 1 s; activity 30 s; TTL 60 s; TERM grace 0.15 s |
 | Expired creation takeover | Explicit claim timestamp minus 4 s against TTL 2 s; 35 s wait for supersession |
-| Lease loss, untrusted progress, live recovery refusal | Stub hangs with 25 s alarm; normal clocks; 35 s condition wait |
-| Exit callback | Activity/checkpoint/lease deadlines 3600 s; scan deadline forced 3600 s; quick exit must wake within 5 s; safety wake guard 35 s |
+| Lease loss, untrusted progress, live recovery refusal | Stub hangs with 120 s alarm; normal clocks; 35 s condition wait |
+| Exit callback | Activity/checkpoint/lease deadlines 3600 s; scan deadline forced 3600 s; quick exit must wake within its 35 s safety deadline; safety wake guard 35 s |
 | Claim primitive expiry | No sleeping: explicit claim timestamp plus 3 s against TTL 2 s |
-| Hostile-input matrix | Each of 40 cells has a 1 s real-time alarm and elapsed-time assertion; data-boundary fixture has no live PID |
-| Unexpected input-error cleanup | Real stub hangs with child; 35 s condition waits; TTL 2 s and TERM grace 0.15 s; each operation is injected separately |
+| Hostile-input matrix | Each of 40 cells has a 35 s real-time alarm and elapsed-time assertion; data-boundary fixture has no live PID |
+| Round-two exchange/cleanup process tests | Normal activity 30 s, TTL 60 s, TERM grace 0.15 s; crash on attempt one for resume matrix; 35 s condition deadlines and 120 s stub alarms |
+| Round-three drain/cleanup tests | Sparse progress 1 TiB; byte cap 128 KiB and time cap 35 s; data-only call deadline 35 s; descendant drain uses the same 35 s budget and byte cap; time exhaustion uses a deterministic clock; process clocks/alarms/deadlines as above |
+| Unexpected input-error cleanup | Real stub hangs with child; 35 s condition waits; TTL 60 s and TERM grace 0.15 s; each operation is injected separately |
 
 After SIGKILL, group cleanup allows up to 5 s to confirm no executing members. A
 failed assertion still invokes cleanup and waits up to 35 s for recorded PIDs to
-stop. The 25-second fixture alarm remains an independent final bound.
+stop. The 120-second fixture alarm remains an independent final bound.
 
 Run from the repository root with bytecode disabled to keep checks out of the tree:
 
@@ -351,3 +488,127 @@ PYTHONDONTWRITEBYTECODE=1 make gate
 PYTHONDONTWRITEBYTECODE=1 python3.11 -m unittest discover -s tests -p 'test_m10_sessions.py'
 PYTHONDONTWRITEBYTECODE=1 python3.11 -m unittest discover -s tests
 ```
+
+## Loop and entry-point audit
+
+The state directory is supervisor-owned and outside the agent workspace. Ledger,
+record and specification loops operate on supervisor-owned data. The following
+are all loops over agent-writable data or paths:
+
+| Loop | Supervisor-set budget |
+|---|---|
+| `_workspace_parent` component traversal | Input path bounded by the 64 KiB progress line or supervisor filename; reader deadline checked per component |
+| `_read_workspace` artifact chunks | `max_artifact_bytes` (default 16 GiB), chunks at most 1 MiB; `max_drain_seconds` (default 5 s) |
+| `_remove_exchange_tree` directory enumeration/recursion | `max_drain_bytes` (default 16 MiB) in name bytes, and `max_drain_seconds`; no-follow directory descriptors |
+| `_surviving` checkpoint rehashes | Supervisor ledger checkpoint count; one shared `max_drain_seconds` deadline plus each artifact byte cap |
+| `_ingest` progress lines | Per-call window at most 4 MiB, per-line 64 KiB, shared read/parse deadline |
+| `_ingest` artifact validation and sink calls | At most the items encodable in one 64 KiB line; hashes share the ingest deadline and artifact cap; caller-provided sink must itself return |
+| `_drain` progress windows | One size snapshot after group death, further capped by `max_drain_bytes` and `max_drain_seconds`; renewal between windows |
+| `_usage` metrics and reported binding fields | Fixed four metrics and two strings; input at most 4 MiB with reader deadline; reported strings capped at 4096 characters |
+| `_snapshot` exchange files | Fixed five names; each at most 4 MiB; one shared `max_drain_seconds` deadline |
+| `_poll` output metadata | Fixed stdout/stderr pair, metadata only; no content-driven loop |
+
+JSON decoding works on the bounded read/line; filesystem calls, JSON parsing,
+fsync and caller callbacks are synchronous and cannot be preempted by Python's
+cooperative deadline checks. No progress loop uses file size as its sole bound.
+
+| Public entry point | Guard |
+|---|---|
+| `validate_profile` | Validates caller-supplied profile; no agent exists |
+| `Session.create` | Validates before launch; refusal state saved if allocated; no running agent |
+| `Session.load`, `Session.__init__` | Validated identifier/state-root containment; observers with no launch |
+| `start`, `poll`, `handle_exit`, `terminate`, `resume`, `recover` | `_supervised`: open owned/confirmed attempt cleanup before best-effort journal/settlement, then original exception re-raised |
+| `release` | Refuses open/live/foreign/uninspectable groups; rechecks ended local groups missing `group_gone` before releasing |
+| `ledger`, `next_deadline` | Supervisor-state observers; no agent-writable content opened |
+| `run_to_completion` | Same `_supervised` guard around deadline and wake handling |
+| `export_redacted` | In-memory copy; filesystem alias scan only on caller-supplied roots/input paths, never reported strings |
+| `main` | CLI delegates to the guarded primitives; serializes `SessionError` codes |
+
+Supervisor-written exchange files are mode 0600. A future launcher that changes
+user ID therefore needs a separate access design. Lease renewal uses
+`git update-ref` in the lease repository; Git's `reference-transaction` hook can
+run there as the supervisor. The wiring lane must keep the lease repository and
+its hook configuration outside agent control.
+
+## Prior failure diagnosis
+
+The three failures named in the process-control brief were test defects:
+
+- `test_unexpected_exchange_error_stops_agent` (recover) patched `_ingest`, which
+  `_drain` correctly never calls when progress is already consumed. The existing
+  setup poll could consume the note, making the injected failure unreachable.
+  Injecting at `_drain` exercises the recovery error guard regardless of offset.
+- `test_round3_exit_kills_extending_descendant_before_drain` waited for PID-file
+  existence, which does not mean its numeric contents have been written. Its
+  forked writer could publish progress while the parent was descheduled between
+  creating `child.pid` and writing it. It also assigned only 0.5 s to a drain
+  that renews a Git lease and fsyncs accepted lines. PID files are now published
+  by atomic rename; the test retains its 128 KiB byte budget and sets a generous
+  35 s time budget. Its independent read spy still asserts the descendant is
+  dead before any drain read.
+- `test_round3_outer_guards_kill_before_journaling_and_reraise` (recover/acquire)
+  had the same partial PID-file publication race across its subtests. Waiting
+  with `tick=poll` could also settle a deliberately silent stub on the original
+  3 s activity clock before fault injection. Atomic PID publication and setup
+  waits that do not poll separate readiness from the fault under test. Ordinary
+  process fixtures now use a 30 s activity clock and 60 s lease; tests of short
+  clocks and expiry explicitly choose their short windows.
+
+The load runs also exposed unrelated short-TTL assumptions in exclusion and
+foreign-holder refusal tests. A 2 s claim may legitimately expire during setup.
+These now use a 60 s claim; renewal past a 2 s TTL remains tested separately by
+waiting on both elapsed time and a renewed lease ID. Safety alarms and elapsed
+assertions use generous deadlines rather than assuming disk or process scheduling
+completes within one second. Every process fixture still has an independent alarm
+and asserts no executing owned process remains after cleanup.
+
+## Imported fix rounds and verification map
+
+The process-control lane starts from the later uncommitted round-two/three files;
+these fixes are preserved and their tests run with native inspection.
+
+| Round-two item | Implementation and regression tests |
+|---|---|
+| 1: clear planted exchange objects; preserve ended attempts on preparation failure | `_start` replaces the exchange object and removes the retired tree through descriptors; `exchange_prepare_failed` reaches the caller. `test_round2_resume_clears_every_exchange_object`, `test_round2_start_clears_session_file`, `test_round2_preparation_failure_raises_without_settling` |
+| 2: kill before journal; settle only open attempts; retain stricter states | `_input_error`, `_settle`, pending stop state and the outer guard. `test_round2_handler_kills_before_failed_state_writes`, `test_round2_release_failure_preserves_complete`, `test_round2_fallback_preserves_stricter_states_and_resume_gates` |
+| 3: redact only supervisor path fields; bound reported strings | `export_redacted` restricts filesystem alias scans; `_usage` and `_ingest` cap reported strings and mark truncation. `test_round2_export_never_resolves_agent_strings`, `test_round2_reported_strings_are_bounded_and_marked` |
+| 4: incremental progress and streamed, configurable artifact hashes | `_ingest` reads from its offset; `_hash_artifact` uses bounded chunks and `max_artifact_bytes`. `test_round2_progress_past_old_cap_accepts_later_done`, `test_round2_sparse_artifact_past_old_cap_and_configured_limit` |
+| 5: deduplicate persistent reader failures by object | `_read_workspace` keys polled failures by name/kind, reason, device and inode. `test_round2_reader_rejections_are_deduplicated_by_object` |
+| 6: resolve caller confinement links first | `create` resolves evidence before classifying and reading it. `test_round2_confinement_resolves_caller_links_before_reading` |
+| 7: reader preserves process-control exceptions | `_read_workspace` catches `Exception`. `test_round2_reader_preserves_process_control_exceptions` |
+| 8: propagate stable process errors and retain unconfirmed leases | `_inspect` converts native codes; guards re-raise after cleanup; `release` requires group confirmation. `test_round2_launcher_group_error_reaches_caller`, `test_round2_inspection_and_group_errors_propagate_and_keep_lease` |
+
+| Round-three item | Implementation and regression tests |
+|---|---|
+| 1: stop descendants before a bounded drain | `_handle_exit`, `_stop` and confirmed recovery kill before `_drain`; one size snapshot, byte/time budgets, renewal between windows. `test_round3_sparse_drain_is_bounded_at_every_exit`, `test_round3_drain_time_budget_and_reader_deadlines`, `test_round3_honest_multiwindow_drain_renews_and_keeps_done`, `test_round3_exit_kills_extending_descendant_before_drain` |
+| 2: recheck ended/unconfirmed groups before release | `release` and unconfirmed recovery inspect local groups without signalling unconfirmed identities. `test_round3_recover_exited_agent_resume_releases_lease` |
+| 3: restore outer guards and kill before escalation/journaling | `_supervised` covers public supervision calls and the blocking runner; `_poll` escalates after stopping. `test_round3_outer_guards_kill_before_journaling_and_reraise` |
+| 4: remove retired exchange trees safely | `_remove_exchange_tree` uses no-follow descriptors with budgets; failures retain the lease. `test_round3_exchange_retirement_removed_without_following_links`, `test_round3_exchange_removal_refusal_retains_lease` |
+| 5: count every invalid artifact line | Reader deduplication is restricted to progress/usage/snapshot polling. `test_round3_artifact_rejections_count_each_progress_line` |
+| 6: retain intended stop state if killing fails | `_stop` stores `pending_stop` before killing; the exit handler honours it. `test_round3_pending_stricter_stop_survives_kill_error` |
+| 7: resume input errors must reach the caller | `resume` preserves stable codes or raises `supervisor_input_error`, without consuming an attempt. `test_round3_resume_input_failure_raises_stable_code_without_attempt` |
+| 8: document preparation lease retention and synchronous hash/TTL requirements | Raised-code table and caller-thread hashing note above. `test_round3_decision_rules_and_wiring_limits_documented` |
+
+## Inspection migration inventory
+
+| Previous inspection | Native replacement |
+|---|---|
+| `_started` command in creation, launch (supervisor and agent) and recovery | `process_control.identity`, stored as the full identity object |
+| `_matches` in recovery's supervisor-death and agent-confirmation decisions | Supervisor platform/PID/start comparison and recognised recorded group members; legacy strings cannot confirm a live process |
+| `_group_alive` command in release, termination (agent and optional hook) and unconfirmed recovery | `process_control.group_gone` / `group_members` |
+| Handwritten TERM/KILL inspection/wait loop, including hook cleanup | `process_control.terminate_group`; direct child `wait` still reaps the owned child |
+| Test helper's command-based `alive` check | `process_control.identity` |
+
+`test_supervisor_inspects_without_process_tools` checks the source structure:
+no inspection command literal or retired parser helpers, `subprocess.run` only
+inside the Git helper, and `subprocess.Popen` only inside the launcher.
+`test_native_process_records_and_legacy_recovery` exercises the new record form
+and a legacy string recovery that sends no signal to the unconfirmed process.
+
+## Live unconfirmed recovery groups
+
+The owner resolved the earlier resume policy gap in review item 7. Recovery of a
+live legacy group still sends no signal and retains the lease. Resume now refuses
+with `process_group_not_gone` until every prior group is confirmed gone, so no
+second attempt can overlap the first. Unconfirmed groups on another host also
+refuse; the local supervisor cannot establish their absence.

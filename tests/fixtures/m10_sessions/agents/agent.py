@@ -9,7 +9,7 @@ import time
 
 # Every process, including descendants, stops independently even if its supervisor dies.
 signal.signal(signal.SIGALRM, lambda *_: os._exit(124))
-signal.alarm(25)
+signal.alarm(120)
 if len(sys.argv) > 1 and sys.argv[1] == '--child':
     if '--ignore-term' in sys.argv:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -40,7 +40,7 @@ if scenario.get('ignore_term'):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if scenario.get('child'):
     child = subprocess.Popen([sys.executable, __file__, '--child', *(['--ignore-term'] if scenario.get('ignore_term') else [])])
-    (workspace / 'child.pid').write_text(str(child.pid))
+    write_json(workspace / 'child.pid', child.pid)
     if not scenario.get('ignore_term'):
         def stop(*_):
             child.terminate()
