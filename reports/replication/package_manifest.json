@@ -510,6 +510,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 43331,
+      "path": "contracts/schemas/calibration_analysis_v1.json",
+      "sha256": "dafa4d3fc738b89ae1567644107af087e1a42227e3a994d6483160b201886c9c",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 3189,
       "path": "contracts/schemas/calibration_case_v1.json",
       "sha256": "b0d90a9d9e5225207af8434bedcd7f76dce6c590838a2e1bcdc2db942f8837da",
@@ -1371,6 +1377,12 @@
       "bytes": 46077,
       "path": "docs/calibration.md",
       "sha256": "f945902d1bce23c41a0203073ef1bbc74de083ee22d8e138cd93871886942ae1",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 21109,
+      "path": "docs/calibration_analysis.md",
+      "sha256": "bd2eb90eb73895b3f186bca3aa2e373528e9e3f1b9837465e5b9110f918cdda5",
       "verification_bar": "byte_identity"
     },
     {
@@ -2441,6 +2453,12 @@
       "bytes": 117367,
       "path": "scripts/calibration.py",
       "sha256": "c6e9658fc9ffe46bf4e8f8ce873e85cebaad7ff53112599d339186a1e83de246",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 45879,
+      "path": "scripts/calibration_analysis.py",
+      "sha256": "3cd19c8257b484ee3d3ee71e12c04bedcaf5890b527b797f9935fe4181894ff2",
       "verification_bar": "byte_identity"
     },
     {
