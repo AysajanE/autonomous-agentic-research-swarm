@@ -79,14 +79,271 @@ class VenuePanelTest(unittest.TestCase):
         self.assertEqual(argv[-1], "-")
         self.assertFalse(any("model" in arg or "effort" in arg for arg in argv))
 
+    def test_blind_minimum_refuses_whole_plan_before_any_launch(self):
+        original = copy.deepcopy(self.plan)
+        for backend in ("claude", "grok"):
+            for effort in (None, "low", "medium", "high"):
+                self.plan = copy.deepcopy(original)
+                seat = self.make_live(backend)
+                if effort is None:
+                    del seat["effort"]
+                else:
+                    seat["effort"] = effort
+                with self.subTest(backend=backend, effort=effort), \
+                        mock.patch.object(panel, "run_seat") as launch, \
+                        self.assertRaisesRegex(ValueError, "effort_below_minimum"):
+                    self.run_plan()
+                launch.assert_not_called()
+                self.assertFalse(self.out.exists())
+        self.plan = copy.deepcopy(original)
+        self.make_live("claude")["effort"] = "max"
+        panel.validate_plan(self.plan)
+
+    def test_effort_evidence_comes_from_claude_and_grok_tool_output(self):
+        original = copy.deepcopy(self.plan)
+        for backend in ("claude", "grok"):
+            for reported, evidence in (("xhigh", "reported_match"), ("high", "reported_mismatch"),
+                                       (None, "unreported")):
+                self.plan = copy.deepcopy(original)
+                self.make_live(backend)
+                self.plan["out_dir"] = str(self.base / f"{backend}-{evidence}")
+                self.out = Path(self.plan["out_dir"])
+                if backend == "claude":
+                    envelope = {"result": "```json\n" + json.dumps(self.report()) + "\n```"}
+                else:
+                    stream = [json.loads(line) for line in (FIXTURES / "grok_clean.jsonl").read_bytes().split(b"\n") if line]
+                    envelope = stream[-1]
+                if reported is not None:
+                    envelope["reasoning_effort"] = reported
+                envelope["usage"] = {"output_tokens_details": {"reasoning_tokens": 123}}
+                if backend == "claude":
+                    stub = mock.patch.object(panel.subprocess, "run", return_value=subprocess.CompletedProcess(
+                        [], 0, json.dumps(envelope).encode(), b""))
+                else:
+                    raw = b"\n".join(json.dumps(event).encode() for event in stream) + b"\n"
+                    stub = self.stub_grok(seat_output=raw)
+                with self.subTest(backend=backend, evidence=evidence), stub:
+                    self.assertEqual(self.run_plan(), 0)
+                meta = panel.read_json(self.out / "editor/meta.json")
+                self.assertEqual(meta["effort_requested"], "xhigh")
+                self.assertEqual(meta["effort_reported"], reported)
+                self.assertEqual(meta["reasoning_tokens"], 123)
+                self.assertEqual(meta["effort_evidence"], evidence)
+                summary = panel.summarize(self.out)
+                self.assertEqual(summary["effort_seats"][0]["flags"],
+                                 ["effort_below_request"] if evidence == "reported_mismatch" else [])
+                self.assertEqual(summary["vendor_effort_counts"][panel.PROVIDERS[backend]],
+                                 {"voting": {"like_for_like": int(evidence == "reported_match"),
+                                             "not_like_for_like": int(evidence != "reported_match")},
+                                  "excluded": {"like_for_like": 0, "not_like_for_like": 0}})
+
+    def test_conflicting_effort_reports_never_select_a_single_value(self):
+        cases = ([{"effort": "low"}, {"reasoning_effort": "xhigh"}],
+                 [{"model_reasoning_effort": "xhigh"}, {"effort": "low"}],
+                 [{"effort": "low", "reasoning_effort": "xhigh", "model_reasoning_effort": "low"}])
+        self.make_live("grok")
+        for index, fields in enumerate(cases):
+            self.plan["out_dir"] = str(self.base / f"conflicting-{index}")
+            self.out = Path(self.plan["out_dir"])
+            stream = [json.loads(line) for line in (FIXTURES / "grok_clean.jsonl").read_bytes().split(b"\n") if line]
+            for event, values in zip(stream, fields):
+                event.update(values)
+            raw = b"\n".join(json.dumps(event).encode() for event in stream) + b"\n"
+            with self.subTest(fields=fields), self.stub_grok(seat_output=raw):
+                self.assertEqual(self.run_plan(), 0)
+                meta = panel.read_json(self.out / "editor/meta.json")
+                self.assertEqual(meta["effort_evidence"], "reported_mismatch")
+                self.assertEqual(meta["effort_reported_values"],
+                                 ["xhigh", "low"] if index == 1 else ["low", "xhigh"])
+                self.assertIsNone(meta["effort_reported"])
+                self.assertEqual(panel.summarize(self.out)["effort_seats"][0]["flags"],
+                                 ["effort_below_request"])
+
+    def test_codex_effort_is_not_requestable_even_when_tool_reports_effort(self):
+        self.make_live("codex")
+        for reported in (None, "xhigh"):
+            self.plan["out_dir"] = str(self.base / f"codex-{reported}")
+            self.out = Path(self.plan["out_dir"])
+
+            def child(argv, **kwargs):
+                Path(argv[argv.index("-o") + 1]).write_text("```json\n" + json.dumps(self.report()) + "\n```")
+                stream = [
+                    {"type": "thread.started", "thread_id": "<THREAD>"},
+                    {"type": "turn.started"},
+                    {"type": "item.completed", "item": {"id": "<ITEM>", "type": "agent_message", "text": "ok"}},
+                    {"type": "turn.completed", "usage": {"input_tokens": 19298, "cached_input_tokens": 0,
+                     "cache_write_input_tokens": 0, "output_tokens": 5, "reasoning_output_tokens": 0}},
+                ]
+                if reported:
+                    stream[-1]["model_reasoning_effort"] = reported
+                return subprocess.CompletedProcess(argv, 0,
+                    b"\n".join(json.dumps(event).encode() for event in stream) + b"\n", b"")
+
+            with mock.patch.object(panel.subprocess, "run", side_effect=child):
+                self.assertEqual(self.run_plan(), 0)
+            meta = panel.read_json(self.out / "editor/meta.json")
+            self.assertIsNone(meta["effort_requested"])
+            self.assertEqual(meta["effort_reported"], reported)
+            self.assertEqual(meta["reasoning_tokens"], 0)
+            self.assertIs(type(meta["reasoning_tokens"]), int)
+            self.assertEqual(meta["effort_evidence"], "unreported")
+            summary = panel.summarize(self.out)
+            self.assertEqual(summary["effort_seats"][0]["flags"], ["effort_not_requestable"])
+            self.assertEqual(summary["vendor_effort_counts"]["openai"],
+                             {"voting": {"like_for_like": 0, "not_like_for_like": 1},
+                              "excluded": {"like_for_like": 0, "not_like_for_like": 0}})
+
+    def test_effort_evidence_ignores_report_content_and_rejects_metadata_invention(self):
+        self.make_live("claude")
+        report = self.report()
+        report["summary_for_authors"] += ' The manuscript quotes {"reasoning_effort":"xhigh"}.'
+        raw = json.dumps({"result": "```json\n" + json.dumps(report) + "\n```",
+                          "content": [{"effort": "xhigh", "usage": {"reasoning_tokens": 999}}]}).encode()
+        with mock.patch.object(panel.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, raw, b"")):
+            self.assertEqual(self.run_plan(), 0)
+        path = self.out / "editor/meta.json"
+        meta = panel.read_json(path)
+        self.assertIsNone(meta["effort_reported"])
+        self.assertIsNone(meta["reasoning_tokens"])
+        self.assertEqual(meta["effort_evidence"], "unreported")
+        meta.update(effort_reported="xhigh", effort_evidence="reported_match")
+        panel.write_json(path, meta)
+        with self.assertRaisesRegex(ValueError, "metadata mismatch: effort_reported"):
+            panel.summarize(self.out)
+
+    def test_grok_missing_authentication_refuses_before_even_version_call(self):
+        self.make_live("grok")
+        with mock.patch.object(Path, "home", return_value=self.base / "missing-home"), \
+                mock.patch.object(panel.subprocess, "run") as version, \
+                mock.patch.object(panel.subprocess, "Popen") as child:
+            self.assertEqual(self.run_plan(), 1)
+        version.assert_not_called()
+        child.assert_not_called()
+        meta = panel.read_json(self.out / "editor/meta.json")
+        self.assertEqual(meta["status"], "refused_not_authenticated")
+        self.assertIsNone(meta["effort_reported"])
+        summary = panel.summarize(self.out)
+        self.assertEqual(summary["vendor_effort_counts"]["xai"],
+                         {"voting": {"like_for_like": 0, "not_like_for_like": 0},
+                          "excluded": {"like_for_like": 0, "not_like_for_like": 1}})
+
+    def test_refused_codex_seat_still_has_not_requestable_evidence(self):
+        self.make_live("codex")["document_providers_allowed"] = []
+        with mock.patch.object(panel.subprocess, "run") as child:
+            self.assertEqual(self.run_plan(), 1)
+        child.assert_not_called()
+        meta = panel.read_json(self.out / "editor/meta.json")
+        self.assertIsNone(meta["effort_requested"])
+        self.assertIsNone(meta["effort_reported"])
+        self.assertIsNone(meta["reasoning_tokens"])
+        summary = panel.summarize(self.out)
+        self.assertEqual(summary["effort_seats"][0]["flags"], ["effort_not_requestable"])
+        self.assertEqual(summary["vendor_effort_counts"]["openai"],
+                         {"voting": {"like_for_like": 0, "not_like_for_like": 0},
+                          "excluded": {"like_for_like": 0, "not_like_for_like": 1}})
+
+    def test_gemini_reasoning_usage_is_recorded_without_inventing_effort(self):
+        venues = self.enable_gemini()
+        response = panel.read_json(FIXTURES / "gemini_response.json")
+        response["usageMetadata"]["thoughtsTokenCount"] = 42
+        with mock.patch.object(panel, "VENUES", venues), \
+                mock.patch.dict(panel.os.environ, {"GEMINI_API_KEY": "fixture-key"}), \
+                mock.patch.object(panel.request, "urlopen") as call:
+            call.return_value.__enter__.return_value.read.return_value = json.dumps(response).encode()
+            self.assertEqual(self.run_plan(), 0)
+        meta = panel.read_json(self.out / "editor/meta.json")
+        self.assertEqual(meta["reasoning_tokens"], 42)
+        self.assertEqual(meta["effort_requested"], "high")
+        self.assertIsNone(meta["effort_reported"])
+        self.assertEqual(meta["effort_evidence"], "unreported")
+
+    def test_grok_version_timeout_removes_its_isolated_home(self):
+        self.make_live("grok")
+        homes = []
+
+        def timeout(argv, **kwargs):
+            homes.append(Path(kwargs["env"]["GROK_HOME"]))
+            self.assertTrue(homes[-1].is_dir())
+            raise subprocess.TimeoutExpired(argv, 5)
+
+        with self.stub_grok() as calls, mock.patch.object(panel.subprocess, "run", side_effect=timeout):
+            self.assertEqual(self.run_plan(), 1)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(homes), 1)
+        self.assertFalse(homes[0].exists())
+        self.assertTrue(panel.read_json(self.out / "editor/meta.json")["grok_home_removed"])
+
+    def test_grok_isolated_homes_override_operator_environment_and_leave_no_contents(self):
+        self.make_live("grok")
+        with mock.patch.dict(panel.os.environ, {"GROK_HOME": "/operator/config", "GROK_AUTH_PATH": "/wrong/auth",
+                                               "GROK_MEMORY": "1", "GROK_DISABLE_AUTOUPDATER": "0",
+                                               "GROK_DISABLE_EXPERIMENTS": "0", "GROK_CONFIG": "/operator/settings",
+                                               "GROK_SOMETHING_NEW": "private-setting", "XAI_API_BASE": "private-route"}), \
+                self.stub_grok() as calls:
+            removed = sorted(key for key in panel.os.environ if key.startswith(("GROK_", "XAI_")))
+            self.assertEqual(self.run_plan(), 0)
+        self.assertEqual(len(self.grok_homes), 3)  # Version, discovery, seat.
+        meta = panel.read_json(self.out / "editor/meta.json")
+        self.assertEqual(meta["host_configuration"], "isolated_home")
+        self.assertTrue(meta["grok_home_removed"])
+        self.assertEqual(meta["grok_environment_removed"], removed)
+        self.assertEqual(meta["grok_probe"]["grok_environment_removed"], removed)
+        self.assertEqual([argv[0] for argv, _, _ in calls], ["/fixture/grok", "/fixture/grok"])
+        for value in ("private-setting", "private-route", "/operator/settings"):
+            self.assertNotIn(value, json.dumps(meta))
+        for directory in self.grok_homes:
+            self.assertFalse(directory.exists())
+            self.assertNotIn(str(directory), json.dumps(meta))
+        self.assertFalse(any(path.name == "tool-created-config" for path in self.out.rglob("*")))
+
+    def test_below_minimum_report_is_flagged_without_changing_votes(self):
+        seat = {"backend": "claude", "effort": "high"}
+        record = panel.effort_record(seat, b'{"effort":"high"}')
+        self.assertEqual(record["effort_evidence"], "reported_match")
+        flags = panel.effort_flags(seat, record, panel.read_json(panel.VENUES / "models.json"))
+        self.assertEqual(flags, ["effort_below_request"])
+        self.plan["seats"] = self.plan["seats"][:1]
+        self.assertEqual(self.run_plan(), 0)
+        rows, errors, inspected = panel.inspect_run(self.out)
+        self.assertEqual(errors, [])
+        inspected["effort_seats"][0].update(record, flags=flags)
+        with mock.patch.object(panel, "inspect_run", return_value=(rows, errors, inspected)):
+            summary = panel.summarize(self.out)
+        self.assertEqual(summary["vendor_effort_counts"]["anthropic"],
+                         {"voting": {"like_for_like": 0, "not_like_for_like": 1},
+                          "excluded": {"like_for_like": 0, "not_like_for_like": 0}})
+        self.assertEqual(summary["vendor_seat_counts"]["anthropic"], 1)
+        self.assertEqual(summary["panel_probabilities"], rows[0]["decision_probabilities"])
+
+    def test_failed_seat_effort_counts_are_excluded_from_voting(self):
+        self.make_live("claude")
+        raw = json.dumps({"result": "```json\n" + json.dumps(self.report()) + "\n```",
+                          "effort": "xhigh"}).encode()
+        with mock.patch.object(panel.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, raw, b"")):
+            self.assertEqual(self.run_plan(), 1)
+        summary = panel.summarize(self.out)
+        self.assertEqual(summary["vendor_effort_counts"]["anthropic"],
+                         {"voting": {"like_for_like": 0, "not_like_for_like": 0},
+                          "excluded": {"like_for_like": 1, "not_like_for_like": 0}})
+        self.assertEqual(summary["vendor_seat_counts"]["anthropic"], 0)
+        self.assertEqual(summary["excluded_seats"][0]["reason"], "failed")
+
+    def test_effort_contract_changelog_names_key_and_migration(self):
+        entries = [line for line in (ROOT / "contracts/CHANGELOG.md").read_text().splitlines()
+                   if line.startswith("- ") and "blind_seat_min_effort" in line]
+        self.assertEqual(len(entries), 1)
+        for text in ("Claude", "Grok", "xhigh", "effort_below_minimum", "effort_requested", "effort_reported",
+                     "reasoning_tokens", "effort_evidence", "isolated", "run_predates_effort_contract"):
+            self.assertIn(text, entries[0])
+
     def make_live(self, backend):
         self.plan["seats"] = self.plan["seats"][:1]
         seat = self.plan["seats"][0]
         seat["backend"] = backend
         seat["model_alias"] = panel.default_alias(backend)
         seat["document_providers_allowed"] = [panel.PROVIDERS[backend]]
-        if backend == "grok":
-            seat["effort"] = "low"
+        if backend in ("claude", "grok"):
+            seat["effort"] = "xhigh"
         del seat["vendor"], seat["fixture"]
         return seat
 
@@ -98,6 +355,8 @@ class VenuePanelTest(unittest.TestCase):
                 self.plan["seats"][0]["backend"] = backend
                 self.plan["seats"][0]["model_alias"] = panel.default_alias(backend)
                 self.plan["seats"][0]["document_providers_allowed"] = [panel.PROVIDERS[backend]]
+                if backend == "codex":
+                    self.plan["seats"][0].pop("effort", None)
                 self.plan["out_dir"] = str(self.base / backend)
                 self.out = Path(self.plan["out_dir"])
                 report_text = "```json\n" + json.dumps(self.report()) + "\n```"
@@ -374,6 +633,7 @@ class VenuePanelTest(unittest.TestCase):
                 self.assertEqual(meta["provider_routing_override_variables"], [name])
         # An override for the other backend has no effect on a Claude seat.
         self.plan["seats"][0]["backend"] = "claude"
+        self.plan["seats"][0]["effort"] = "xhigh"
         self.plan["seats"][0]["model_alias"] = "sonnet"
         self.plan["seats"][0]["document_providers_allowed"] = ["anthropic"]
         self.plan["out_dir"] = str(self.base / "unaffected")
@@ -392,6 +652,9 @@ class VenuePanelTest(unittest.TestCase):
         self.assertEqual((self.out / "editor/raw.json").read_bytes(), b"partial")
         self.assertEqual(len((self.out / "invocations.jsonl").read_text().splitlines()), 2)
         self.assertTrue(panel.inspect_run(self.out)[1])
+        self.assertEqual(panel.summarize(self.out)["vendor_effort_counts"]["anthropic"],
+                         {"voting": {"like_for_like": 0, "not_like_for_like": 0},
+                          "excluded": {"like_for_like": 0, "not_like_for_like": 1}})
 
     def test_cli_errors_still_record_raw_output_and_end(self):
         self.make_live("claude")
@@ -541,6 +804,7 @@ class VenuePanelTest(unittest.TestCase):
         plan = panel.read_json(self.out / "plan.json")
         seat = plan["seats"][0]
         seat["backend"] = "claude"
+        seat["effort"] = "xhigh"
         del seat["fixture"], seat["vendor"]
         panel.write_json(self.out / "plan.json", plan)
         meta_path = self.out / "editor/meta.json"
@@ -565,6 +829,34 @@ class VenuePanelTest(unittest.TestCase):
         panel.GROK_PROBES.clear()
         calls = []
         owner = self
+        home = self.base / "operator-home"
+        auth = home / ".grok/auth.json"
+        auth.parent.mkdir(parents=True, exist_ok=True)
+        if not auth.exists():
+            auth.write_text("fixture credential that the harness must never read")
+        auth.chmod(0)
+        self.grok_homes = []
+        original_open = Path.open
+
+        def guarded_open(path, *args, **kwargs):
+            owner.assertNotEqual(path, auth, "the harness opened the authentication file")
+            return original_open(path, *args, **kwargs)
+
+        def check_environment(env):
+            owner.assertEqual(sorted(key for key in env if key.startswith(("GROK_", "XAI_"))),
+                              sorted(["GROK_HOME", "GROK_AUTH_PATH", "GROK_MEMORY",
+                                      "GROK_DISABLE_AUTOUPDATER", "GROK_DISABLE_EXPERIMENTS"]))
+            directory = Path(env["GROK_HOME"])
+            owner.assertTrue(directory.is_dir())
+            owner.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+            owner.assertEqual(list(directory.iterdir()), [])
+            owner.assertNotIn(directory, owner.grok_homes)
+            owner.grok_homes.append(directory)
+            owner.assertEqual(env["GROK_AUTH_PATH"], str(auth))
+            for key, value in (("GROK_MEMORY", "0"), ("GROK_DISABLE_AUTOUPDATER", "1"),
+                               ("GROK_DISABLE_EXPERIMENTS", "1")):
+                owner.assertEqual(env[key], value)
+            (directory / "tool-created-config").write_text("must be removed")
 
         class Process:
             def __init__(self, argv, **kwargs):
@@ -576,7 +868,7 @@ class VenuePanelTest(unittest.TestCase):
                     kwargs["stderr"].write(stderr)
                 calls.append((argv, kwargs, self))
                 owner.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
-                owner.assertEqual(kwargs["env"]["GROK_MEMORY"], "0")
+                check_environment(kwargs["env"])
                 owner.assertEqual(list(Path(kwargs["cwd"]).iterdir()), [])
                 path = Path(argv[argv.index("--prompt-file") + 1])
                 owner.assertTrue(path.is_absolute() and path.is_file())
@@ -608,10 +900,17 @@ class VenuePanelTest(unittest.TestCase):
                 self.returncode = -9
 
         version = subprocess.CompletedProcess([], 0, b"fixture-cli\n", b"")
+        def version_call(argv, **kwargs):
+            check_environment(kwargs["env"])
+            return version
+
         with mock.patch.dict(panel.os.environ, {"GROK_BIN": "/fixture/grok"}), \
-                mock.patch.object(panel.subprocess, "run", return_value=version), \
+                mock.patch.object(Path, "home", return_value=home), \
+                mock.patch.object(Path, "open", guarded_open), \
+                mock.patch.object(panel.subprocess, "run", side_effect=version_call), \
                 mock.patch.object(panel.subprocess, "Popen", side_effect=Process):
             yield calls
+        self.assertTrue(all(not directory.exists() for directory in self.grok_homes))
 
     def enable_gemini(self):
         seat = self.make_live("gemini_api")
@@ -656,8 +955,8 @@ class VenuePanelTest(unittest.TestCase):
             seat = plan["seats"][0]
             seat.update(backend=backend, model_alias=panel.default_alias(backend))
             del seat["fixture"], seat["vendor"]
-            if backend == "grok":
-                seat["effort"] = "low"
+            if backend in ("claude", "grok"):
+                seat["effort"] = "xhigh"
             if backend == "gemini_api":
                 with self.assertRaisesRegex(ValueError, "model_alias outside"):
                     panel.validate_plan(plan)
@@ -667,10 +966,10 @@ class VenuePanelTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "effort outside"):
                 panel.validate_plan(plan)
             del seat["effort"], seat["model_alias"]
-            if backend == "grok":
-                with self.assertRaisesRegex(ValueError, "invalid plan"):
+            if backend in ("claude", "grok"):
+                with self.assertRaisesRegex(ValueError, "effort_below_minimum"):
                     panel.validate_plan(plan)
-                seat["effort"] = "medium"
+                seat["effort"] = "xhigh"
             panel.validate_plan(plan)
         self.plan["seats"][0].pop("model_alias")
         self.assertEqual(self.run_plan(), 0)
@@ -700,7 +999,7 @@ class VenuePanelTest(unittest.TestCase):
 
     def test_grok_discovery_stream_metadata_and_journal(self):
         seat = self.make_live("grok")
-        seat["effort"] = "high"
+        seat["effort"] = "xhigh"
         with self.stub_grok() as calls:
             self.assertEqual(self.run_plan(), 0)
         self.assertEqual(len(calls), 2)
@@ -708,13 +1007,14 @@ class VenuePanelTest(unittest.TestCase):
         tools = argv[argv.index("--disallowed-tools") + 1].split(",")
         self.assertIn("future_tool", tools)
         self.assertTrue(set(panel.GROK_KNOWN_TOOLS).issubset(tools))
-        self.assertEqual(argv[argv.index("--reasoning-effort") + 1], "high")
+        self.assertEqual(argv[argv.index("--reasoning-effort") + 1], "xhigh")
         self.assertIn("Queue signals", calls[1][2].prompt)
         for _, _, proc in calls:
             self.assertFalse(proc.prompt_path.exists())
         meta = panel.read_json(self.out / "editor/meta.json")
         self.assertEqual(meta["isolation"], "enforced_no_tools")
-        self.assertEqual(meta["host_configuration"], "user_level_loaded")
+        self.assertEqual(meta["host_configuration"], "isolated_home")
+        self.assertTrue(meta["grok_home_removed"])
         self.assertEqual(meta["skills_count"], 2)
         self.assertEqual(meta["slash_commands_count"], 1)
         self.assertEqual(meta["mcp_servers"][0]["status"], "needs-auth")
@@ -722,8 +1022,8 @@ class VenuePanelTest(unittest.TestCase):
         self.assertEqual(meta["cost_usd"], .03)
         self.assertEqual(meta["probe_cost_usd"], .001)
         self.assertEqual(meta["usage"], {"input_tokens": 12, "output_tokens": 34})
-        self.assertEqual(meta["effort"], "high")
-        self.assertEqual(meta["applied_settings"], {"model": None, "effort": "high"})
+        self.assertEqual(meta["effort"], "xhigh")
+        self.assertEqual(meta["applied_settings"], {"model": None, "effort": "xhigh"})
         self.assertEqual(panel.read_json(self.out / "editor/report.json"), self.report())
         events = [json.loads(line) for line in (self.out / "invocations.jsonl").read_text().splitlines()]
         expected = list(argv)
@@ -1059,7 +1359,7 @@ class VenuePanelTest(unittest.TestCase):
 
     def test_non_object_grok_event_is_invalid_without_crashing_cli(self):
         seat = self.plan["seats"][0]
-        seat.update(backend="grok", model_alias="default", effort="high", document_providers_allowed=["xai"])
+        seat.update(backend="grok", model_alias="default", effort="xhigh", document_providers_allowed=["xai"])
         del seat["fixture"], seat["vendor"]
         with self.stub_grok():
             self.assertEqual(self.run_plan(parallel=1), 0)
@@ -1112,7 +1412,7 @@ class VenuePanelTest(unittest.TestCase):
             self.plan = copy.deepcopy(original)
             seat = self.make_live(backend)
             if backend == "claude":
-                seat["effort"] = "high"
+                seat["effort"] = "xhigh"
             self.plan["out_dir"] = str(self.base / backend)
             self.out = Path(self.plan["out_dir"])
             calls = []
@@ -1132,7 +1432,7 @@ class VenuePanelTest(unittest.TestCase):
             meta, argv = panel.read_json(self.out / "editor/meta.json"), calls[0]
             self.assertEqual(meta["applied_settings"]["model"], argv[argv.index("--model") + 1] if "--model" in argv else None)
             self.assertEqual(meta["applied_settings"]["effort"], argv[argv.index("--effort") + 1] if "--effort" in argv else None)
-            self.assertEqual(meta["effort"], "high" if backend == "claude" else None)
+            self.assertEqual(meta["effort"], "xhigh" if backend == "claude" else None)
 
     def test_failed_codex_seats_with_commands_have_audited_isolation(self):
         self.make_live("codex")
@@ -1489,6 +1789,55 @@ class VenuePanelTest(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             self.assertEqual(panel.main(["validate", "--run-dir", str(self.out)]), 1)
         self.assertIn("recorded_before_backend_registry", output.getvalue())
+
+    def test_grok_run_before_effort_contract_has_named_refusal(self):
+        self.make_live("grok")
+        with self.stub_grok():
+            self.assertEqual(self.run_plan(), 0)
+        historical = panel.read_json(FIXTURES / "before_effort_contract_grok.json")
+        path = self.out / "editor/meta.json"
+        original = panel.read_json(path)
+        for configuration in (historical["host_configuration"], None):
+            meta = dict(original)
+            if configuration is None:
+                del meta["host_configuration"]
+            else:
+                meta["host_configuration"] = configuration
+            panel.write_json(path, meta)
+            for strict in (False, True):
+                with self.subTest(configuration=configuration, strict=strict), \
+                        self.assertRaisesRegex(ValueError, "run_predates_effort_contract"):
+                    panel.summarize(self.out, strict=strict)
+
+    def test_run_without_snapshot_and_old_effort_has_named_refusal(self):
+        historical = panel.read_json(FIXTURES / "before_effort_contract_no_snapshot.json")
+        original = copy.deepcopy(self.plan)
+        for backend in ("claude", "grok"):
+            self.plan = copy.deepcopy(original)
+            self.make_live(backend)
+            self.plan["out_dir"] = str(self.base / f"old-{backend}")
+            self.out = Path(self.plan["out_dir"])
+            raw = json.dumps({"result": "```json\n" + json.dumps(self.report()) + "\n```"}).encode()
+            stub = self.stub_grok() if backend == "grok" else mock.patch.object(
+                panel.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, raw, b""))
+            with stub:
+                self.assertEqual(self.run_plan(), 0)
+            path = self.out / "inputs.json"
+            inputs = panel.read_json(path)
+            for key in historical["remove_inputs"]:
+                del inputs[key]
+            panel.write_json(path, inputs)
+            for effort in historical["efforts"]:
+                plan = copy.deepcopy(self.plan)
+                if effort is None:
+                    del plan["seats"][0]["effort"]
+                else:
+                    plan["seats"][0]["effort"] = effort
+                panel.write_json(self.out / "plan.json", plan)
+                for strict in (False, True):
+                    with self.subTest(backend=backend, effort=effort, strict=strict), \
+                            self.assertRaisesRegex(ValueError, "run_predates_effort_contract"):
+                        panel.summarize(self.out, strict=strict)
 
     def test_legacy_fixture_run_without_models_snapshot_uses_pinned_current(self):
         self.assertEqual(self.run_plan(), 0)

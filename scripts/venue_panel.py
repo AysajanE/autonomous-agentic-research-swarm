@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import http.client
@@ -28,6 +29,7 @@ SCHEMAS = ROOT / "contracts/schemas"
 INSTRUCTION_FILES = {"v1": "reviewer_instructions.md", "v2": "reviewer_instructions_v2.md"}
 DECISIONS = ("desk_reject", "reject_after_review", "major_revision", "minor_revision", "accept")
 DEFAULT_TIMEOUT = 3600
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 GROK_KNOWN_TOOLS = (
     "run_terminal_command", "read_file", "search_replace", "list_dir", "grep",
     "kill_command_or_subagent", "todo_write", "get_command_or_subagent_output",
@@ -145,6 +147,16 @@ def validate_plan(plan: dict, models: dict | None = None) -> None:
                 errors.append(f"{seat['id']}: model_alias outside models allowlist")
             if "effort" in seat and seat["effort"] not in allowed["efforts"]:
                 errors.append(f"{seat['id']}: effort outside models allowlist")
+    models = read_json(VENUES / "models.json") if models is None else models
+    if isinstance(plan, dict) and isinstance(plan.get("seats"), list):
+        for seat in plan["seats"]:
+            if not isinstance(seat, dict) or not isinstance(seat.get("backend"), str):
+                continue
+            minimum = models.get(seat.get("backend"), {}).get("blind_seat_min_effort")
+            effort = seat.get("effort")
+            if minimum and (effort not in EFFORT_LEVELS or
+                            EFFORT_LEVELS.index(effort) < EFFORT_LEVELS.index(minimum)):
+                errors.append(f"{seat.get('id')}: effort_below_minimum")
     if errors:
         raise ValueError("invalid plan: " + "; ".join(errors))
 
@@ -345,6 +357,58 @@ def cli_metadata(value, meta: dict) -> None:
             cli_metadata(child, meta)
 
 
+def effort_record(seat: dict, raw: bytes) -> dict:
+    """Read structured tool metadata only, never report text or the requested setting."""
+    requested = None if seat["backend"] == "codex" else seat.get("effort")
+    reported_values, tokens = [], None
+    if seat["backend"] != "mock":
+        lines = event_lines(raw) if seat["backend"] in ("codex", "grok") else [raw]
+        for line in lines:
+            try:
+                event = json.loads(line, parse_constant=reject_constant)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if not isinstance(event, dict):
+                continue
+            # These are envelope/event fields; manuscript and assistant content are not evidence.
+            for key, value in event.items():
+                if (key in ("effort", "reasoning_effort", "model_reasoning_effort") and
+                        isinstance(value, str) and value and value.lower() not in reported_values):
+                    reported_values.append(value.lower())
+            usage = event.get("usageMetadata" if seat["backend"] == "gemini_api" else "usage")
+            if isinstance(usage, dict):
+                candidates = [usage.get("reasoning_tokens"), usage.get("thoughtsTokenCount")]
+                if seat["backend"] == "codex" and event.get("type") == "turn.completed":
+                    candidates.append(usage.get("reasoning_output_tokens"))
+                for key in ("output_tokens_details", "completion_tokens_details"):
+                    details = usage.get(key)
+                    if isinstance(details, dict):
+                        candidates.append(details.get("reasoning_tokens"))
+                for value in candidates:
+                    if type(value) is int and value >= 0:
+                        tokens = value
+    evidence = "unreported"
+    reported = reported_values[0] if len(reported_values) == 1 else None
+    if len(reported_values) > 1:
+        evidence = "reported_mismatch"
+    elif requested is not None and reported is not None:
+        evidence = "reported_match" if reported == requested else "reported_mismatch"
+    return {"effort_requested": requested, "effort_reported": reported,
+            "effort_reported_values": reported_values,
+            "reasoning_tokens": tokens, "effort_evidence": evidence}
+
+
+def effort_flags(seat: dict, record: dict, models: dict) -> list[str]:
+    flags = ["effort_not_requestable"] if seat["backend"] == "codex" else []
+    minimum = models[seat["backend"]].get("blind_seat_min_effort")
+    if (record["effort_evidence"] == "reported_mismatch" or
+            minimum and any(reported in EFFORT_LEVELS and
+                            EFFORT_LEVELS.index(reported) < EFFORT_LEVELS.index(minimum)
+                            for reported in record["effort_reported_values"])):
+        flags.append("effort_below_request")
+    return flags
+
+
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -417,6 +481,31 @@ def grok_init(event: dict, meta: dict, enforce: bool) -> None:
 def grok_stream(argv: list[str], cwd: Path, env: dict, timeout: float, meta: dict,
                 enforce: bool = True) -> tuple[bytes, bytes, str]:
     """Inspect init while the child is running, stopping before accepting any report."""
+    with grok_environment(env, meta) as isolated_env:
+        return _grok_stream(argv, cwd, isolated_env, timeout, meta, enforce)
+
+
+@contextmanager
+def grok_environment(env: dict, meta: dict):
+    # Check metadata only. The CLI alone may open the operator's authentication file.
+    auth_path = Path.home().resolve() / ".grok/auth.json"
+    if not auth_path.is_file():
+        raise Refusal("refused_not_authenticated")
+    temporary = tempfile.TemporaryDirectory(prefix="")
+    try:
+        with temporary as directory:
+            removed = sorted(key for key in env if key.startswith(("GROK_", "XAI_")))
+            meta["grok_environment_removed"] = removed
+            child_env = {key: value for key, value in env.items() if key not in removed}
+            child_env.update(GROK_HOME=str(Path(directory).resolve()), GROK_AUTH_PATH=str(auth_path),
+                             GROK_MEMORY="0", GROK_DISABLE_AUTOUPDATER="1", GROK_DISABLE_EXPERIMENTS="1")
+            yield child_env
+    finally:
+        meta["grok_home_removed"] = not Path(temporary.name).exists()
+
+
+def _grok_stream(argv: list[str], cwd: Path, env: dict, timeout: float, meta: dict,
+                 enforce: bool) -> tuple[bytes, bytes, str]:
     chunks, initialized, result = [], False, None
     expired = threading.Event()
     with tempfile.TemporaryFile() as errors:
@@ -490,12 +579,12 @@ def grok_stream(argv: list[str], cwd: Path, env: dict, timeout: float, meta: dic
 def prepare_grok(meta: dict, cwd: Path, env: dict, timeout: float) -> None:
     binary = os.environ.get("GROK_BIN") or shutil.which("grok") or "grok"
     meta.update(grok_binary=binary, grok_discovered_tools=[])
-    env["GROK_MEMORY"] = "0"
     deadline = time.monotonic() + timeout
     with GROK_PROBE_LOCK:
         remaining = max(.001, deadline - time.monotonic())
-        version = subprocess.run([binary, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
-                                 timeout=remaining, cwd=cwd, env=env, check=False)
+        with grok_environment(env, meta) as isolated_env:
+            version = subprocess.run([binary, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
+                                     timeout=remaining, cwd=cwd, env=isolated_env, check=False)
         if b"You are not authenticated." in version.stdout + version.stderr:
             raise Refusal("refused_not_authenticated")
         if version.returncode != 0 or not version.stdout.strip():
@@ -618,7 +707,7 @@ BACKENDS = {
                "argv": lambda s, c, d, m, meta: claude_argv(s["model_alias"], s.get("effort")), "invoke": invoke_claude},
     "codex": {"vendor": "openai", "isolation": "enforced_no_tools", "host_configuration": "user_config_ignored",
               "argv": lambda s, c, d, m, meta: codex_argv(c, d / "last_message.txt", m), "invoke": invoke_codex},
-    "grok": {"vendor": "xai", "isolation": "enforced_no_tools", "host_configuration": "user_level_loaded",
+    "grok": {"vendor": "xai", "isolation": "enforced_no_tools", "host_configuration": "isolated_home",
              "argv": lambda s, c, d, m, meta: grok_argv(meta.get("grok_binary", "grok"), "<prompt-file>", c,
                                                        s["effort"], meta.get("grok_discovered_tools", [])),
              "invoke": invoke_grok},
@@ -731,6 +820,7 @@ def run_seat(seat: dict, plan: dict, instructions: str, profile: str, hashes: di
             except Exception as exc:
                 meta.update(status="failed_audit", isolation="audited_read_only_sandbox", audit_clean=False, error=f"audit failed: {exc}")
             finally:
+                meta.update(effort_record(seat, raw))
                 meta.update(duration_seconds=round(time.monotonic() - started, 6), output_sha256=sha(raw))
                 meta["report_sha256"] = sha((seat_dir / "report.json").read_bytes()) if (seat_dir / "report.json").exists() else None
                 write_json(seat_dir / "meta.json", meta)
@@ -850,6 +940,13 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
             if sha(models_text.encode("utf-8")) != read_json(VENUES / "manifest.json")["sha256"].get("models.json"):
                 raise ValueError("current models manifest mismatch")
         models = json.loads(models_text)
+        if models_snapshot == "absent_used_current":
+            for seat in plan["seats"]:
+                if seat["backend"] in ("claude", "grok"):
+                    minimum = models[seat["backend"]]["blind_seat_min_effort"]
+                    effort = seat.get("effort")
+                    if effort not in EFFORT_LEVELS or EFFORT_LEVELS.index(effort) < EFFORT_LEVELS.index(minimum):
+                        raise ValueError("run_predates_effort_contract: live run must be re-run")
         validate_plan(plan, models)
         plan["models_snapshot"] = models_snapshot
         hash_keys = ["instruction_sha256", "profile_sha256"]
@@ -868,9 +965,11 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
         models = read_json(VENUES / "models.json")
     plan["run_errors"] = list(errors)
     plan["excluded_seats"] = []
+    plan["effort_seats"] = []
     for seat in plan["seats"]:
         sid, seat_dir = seat["id"], run_dir / seat["id"]
         problems, status, run_refusal = [], None, None
+        effort = effort_record(seat, b"")
         seat_events = [event for event in events if event.get("seat") == sid]
         if [event.get("event") for event in seat_events] != ["start", "end"]:
             problems.append("unjournaled: expected exactly one start then one end")
@@ -887,6 +986,9 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
             if len(seat_events) == 2 and seat_events[1].get("status") != status:
                 run_refusal = "journal_binding_mismatch"
                 problems.append("journal_binding_mismatch: metadata status differs from journal end status")
+            if seat["backend"] == "grok" and meta.get("host_configuration") != "isolated_home":
+                run_refusal = "run_predates_effort_contract"
+                raise ValueError("run_predates_effort_contract: live run must be re-run")
             if seat["backend"] != "mock" and "host_configuration" not in meta:
                 run_refusal = "recorded_before_backend_registry"
                 raise ValueError("recorded_before_backend_registry: live run must be re-run")
@@ -908,7 +1010,13 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
                 if (seat_dir / f"{key}.sha256").read_text().strip() != meta.get(f"{key}_sha256"):
                     problems.append(f"hash record mismatch: {key}")
             raw_file = "events.jsonl" if seat["backend"] in ("codex", "grok") else "raw.json"
-            output_sha = sha((seat_dir / raw_file).read_bytes())
+            raw = (seat_dir / raw_file).read_bytes()
+            output_sha = sha(raw)
+            effort = effort_record(seat, raw)
+            if any(key in meta for key in effort):
+                for key, value in effort.items():
+                    if key not in meta or meta[key] != value:
+                        problems.append(f"metadata mismatch: {key}")
             if output_sha != meta.get("output_sha256"):
                 problems.append("output_hash_mismatch: output/report hash mismatch")
             if len(seat_events) == 2:
@@ -954,6 +1062,8 @@ def inspect_run(run_dir: Path) -> tuple[list[dict], list[str], dict]:
                              "decision_probabilities": report["decision_probabilities"]})
         except (OSError, ValueError, KeyError, TypeError) as exc:
             problems.append(str(exc))
+        plan["effort_seats"].append({"seat": sid, "vendor": seat_vendor(seat), "role": seat["role"],
+                                     "status": status, **effort, "flags": effort_flags(seat, effort, models)})
         if problems:
             if run_refusal or status == "completed" or not isinstance(status, str) or not status:
                 reason = run_refusal or ("completed_seat_evidence_invalid" if status == "completed" else "seat_status_unavailable")
@@ -975,12 +1085,24 @@ def summarize(run_dir: Path, strict: bool = False) -> dict:
         vendors[vendor] = {decision: math.fsum(row["decision_probabilities"][decision] for row in members) / len(members)
                            for decision in DECISIONS}
     contains_mock = any(seat["backend"] == "mock" for seat in plan["seats"])
+    effort_seats = plan["effort_seats"]
     summary = {"venue": plan["venue"], "contains_mock": contains_mock, "live_run": not contains_mock,
                "instructions_version": plan["instructions_version"], "instruction_sha256": plan["instruction_sha256"],
                "profile_sha256": plan["profile_sha256"],
                "manifest_drift": plan["manifest_drift"], "manifest_drift_files": plan["manifest_drift_files"],
                "models_snapshot": plan["models_snapshot"],
                "seats": rows, "excluded_seats": plan["excluded_seats"], "vendor_probabilities": vendors,
+               "effort_seats": effort_seats,
+               "vendor_effort_counts": {
+                   vendor: {
+                       group: {"like_for_like": sum(row["effort_evidence"] == "reported_match" and not row["flags"]
+                                                    for row in members),
+                               "not_like_for_like": sum(row["effort_evidence"] != "reported_match" or bool(row["flags"])
+                                                        for row in members)}
+                       for group, ids in (("voting", {row["seat"] for row in rows}),
+                                          ("excluded", {row["id"] for row in plan["excluded_seats"]}))
+                       for members in [[row for row in effort_seats if row["vendor"] == vendor and row["seat"] in ids]]}
+                   for vendor in sorted({seat_vendor(seat) for seat in plan["seats"]})},
                "vendor_seat_counts": {vendor: sum(row["vendor"] == vendor for row in rows)
                                       for vendor in sorted({seat_vendor(seat) for seat in plan["seats"]})},
                "missing_vote": sorted({seat_vendor(seat) for seat in plan["seats"]} - vendors.keys()),

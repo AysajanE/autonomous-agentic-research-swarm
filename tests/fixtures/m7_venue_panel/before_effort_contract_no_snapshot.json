@@ -1,0 +1,4 @@
+{
+  "remove_inputs": ["models_text", "models_sha256"],
+  "efforts": ["high", null]
+}

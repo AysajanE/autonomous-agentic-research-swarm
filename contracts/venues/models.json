@@ -11,7 +11,8 @@
       "high",
       "xhigh",
       "max"
-    ]
+    ],
+    "blind_seat_min_effort": "xhigh"
   },
   "codex": {
     "aliases": [
@@ -40,7 +41,8 @@
       "medium",
       "high",
       "xhigh"
-    ]
+    ],
+    "blind_seat_min_effort": "xhigh"
   },
   "gemini_api": {
     "aliases": [],
