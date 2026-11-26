@@ -497,7 +497,7 @@ expiry, return code, elapsed time and a bounded redacted stderr tail. Planner,
 referee and auditor records bind the original JSON envelope in the private
 store, preserving its bytes rather than storing only the parsed response.
 Stderr diagnostics remain separate so they cannot modify the envelope's hash.
-The venue panel and reconstruction harness launch their own processes.
+The venue panel launches its own processes.
 
 ## Review schema migration
 
@@ -545,8 +545,8 @@ host-path legacy list or pin.
 10. Task frontmatter accepts only `codex` or `claude`; `mock` requires a launch flag.
 11. Codex model, effort and sandbox reports come only from the opening stderr
     banner delimited by `--------`; stdout and later activity are untrusted.
-12. The shared runner covers the five roles above; venue panel and reconstruction
-    use their own launchers. No synthesis-family selection is promised here.
+12. The shared runner covers the five roles above; the venue panel uses its own
+    launcher. No synthesis-family selection is promised here.
 13. `--codex-model` fails with `codex_model_flag_unsupported`; Codex configuration
     remains the machine's authority.
 14. Executors use `Popen(start_new_session=True)` and `proc.pid` for group cleanup,

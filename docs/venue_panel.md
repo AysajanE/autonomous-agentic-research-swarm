@@ -162,12 +162,12 @@ are preserved in appearance order in `effort_reported_values`; disagreement is
 `effort_not_requestable` in its summary flags, even if its output reports effort.
 `reported_mismatch` or reported effort below the plan's model-snapshot minimum
 adds `effort_below_request`. The separate `effort_seats` entries preserve the
-existing decision and exclusion row formats consumed by calibration.
+existing decision and exclusion row formats.
 Summary `vendor_effort_counts` splits `like_for_like` and `not_like_for_like`
 counts into `voting` seats (consistent with `vendor_seat_counts`) and `excluded`
 seats (failed, timed out or refused); like-for-like requires `reported_match` and no flags.
 Validation rechecks these fields against the saved tool output. Effort flags do
-not change decision aggregation or grounds; calibration decides which seats count.
+not change decision aggregation or grounds; the operator decides which seats count.
 
 - `enforced_no_tools`: Claude runs with `--tools ""`, strict empty MCP config,
   and an empty per-seat working directory. Codex runs with `--ignore-user-config`,

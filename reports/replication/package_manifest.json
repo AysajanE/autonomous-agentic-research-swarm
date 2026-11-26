@@ -936,9 +936,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 31150,
+      "bytes": 31106,
       "path": "docs/operator_runbook.md",
-      "sha256": "bfe81e09980d4beb79d7ce3961891484079edc0df08fea0daad75f4aabebddd2",
+      "sha256": "c4e4f1bf9910d59866a8df079b57f3657a425da88584afc04aa602f8917249ae",
       "verification_bar": "byte_identity"
     },
     {
@@ -1062,9 +1062,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 18608,
+      "bytes": 18585,
       "path": "docs/venue_panel.md",
-      "sha256": "88c0281067b06693e7352106aaa21a46c3856655ecc51e8a07f6f347488b734d",
+      "sha256": "572a5d9f3775c4a3b041fe2763d1723d23710030f7bfa443d2e4e6ba1944ce53",
       "verification_bar": "byte_identity"
     },
     {

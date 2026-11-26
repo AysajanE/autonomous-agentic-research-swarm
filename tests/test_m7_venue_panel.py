@@ -5,6 +5,7 @@ import copy
 import importlib.util
 import io
 import json
+import hashlib
 from pathlib import Path
 import re
 import shutil
@@ -1867,6 +1868,37 @@ class VenuePanelTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "current models manifest mismatch"):
                 panel.summarize(self.out)
 
+
+class VenueProfileManifestTest(unittest.TestCase):
+    def test_all_venue_profiles_keep_the_existing_shape(self):
+        profiles = sorted(path for path in (panel.VENUES / "profiles").glob("*.md") if path.name != "SOURCES.md")
+        pattern = r"(?:\A|\n\n)\*\*([^*\n]+)\*\*"
+        expected = re.findall(pattern, (panel.VENUES / "profiles/management_science.md").read_text(encoding="utf-8"))
+        self.assertEqual(len(expected), 5)
+        self.assertEqual(len(profiles), 7)
+        for path in profiles:
+            with self.subTest(profile=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertTrue(300 <= len(text.split()) <= 600)
+                lead_ins = re.findall(pattern, text)
+                self.assertEqual(len(lead_ins), 5)
+                self.assertEqual([lead_ins[i] for i in (0, 1, 3)], [expected[i] for i in (0, 1, 3)])
+                self.assertRegex(lead_ins[2].lower(), r"\bprocess\b")
+                self.assertTrue(lead_ins[4].startswith("Public figures"))
+
+    def test_manifest_exactly_pins_all_profiles_models_and_instructions(self):
+        paths = sorted((panel.VENUES / "profiles").glob("*.md"))
+        pins = panel.read_json(panel.VENUES / "manifest.json")["sha256"]
+        expected = {"models.json", *panel.INSTRUCTION_FILES.values(),
+                    *(path.relative_to(panel.VENUES).as_posix() for path in paths)}
+        self.assertEqual(set(pins), expected)
+        for name, digest in pins.items():
+            with self.subTest(file=name):
+                self.assertEqual(hashlib.sha256((panel.VENUES / name).read_bytes()).hexdigest(), digest)
+        for path in paths:
+            for version in panel.INSTRUCTION_FILES:
+                with self.subTest(profile=path.name, version=version):
+                    panel.checked_texts(path.stem, version)
 
 
 if __name__ == "__main__":
