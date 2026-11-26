@@ -69,7 +69,9 @@ def validate_text(value, where, field=''):
         if any((unicodedata.category(c).startswith('C') or c in '\u2028\u2029')
                and not (multiline and c == '\n') for c in value):
             fail('text_structure_invalid:' + where)
-        if any(phrase in value for phrase in RENDER_PHRASES):
+        # Also as rendered: field_text collapses each line's whitespace (no-break spaces too).
+        rendered = [' '.join(line.split()) for line in value.splitlines()]
+        if any(phrase in text for phrase in RENDER_PHRASES for text in [value] + rendered):
             fail('text_structure_invalid:' + where)
         if any(line.lstrip().startswith('#') or re.fullmatch(r'[=-]+', line.strip())
                for line in value.splitlines()):
@@ -743,6 +745,11 @@ def validate_review(home, review, rid, path, data, policy):
         fail('unrecorded_considerations_not_empty')
     schema_validate(review, load(SCHEMAS / 'triage_review_v1.json'), 'review_invalid')
     validate_text(review, 'triage_review')
+    # A generated question uses what_would_change_it as an option consequence; refuse here,
+    # before anything is recorded, what the question schema would refuse after.
+    option = load(SCHEMAS / 'owner_ledger_v1.json')['oneOf'][0]['properties']['question']['properties']['options']['items']
+    if any(len(p['what_would_change_it']) > option['properties']['consequence']['maxLength'] for p in projects):
+        fail('review_invalid:what_would_change_it_too_long')
 
 
 def review_question(home, project, input_project, data, stamp, policy):

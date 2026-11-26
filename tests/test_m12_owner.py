@@ -833,6 +833,17 @@ class ReviewRegressions(Base):
         self.assertFalse(any(r['entry_type'] == 'question_refused' for r in self.rows()))
         self.cli('check')
 
+    def test_01b_consequence_too_long_for_its_question_refused_before_recording(self):
+        _, review = self.triage()
+        review['projects'][0]['what_would_change_it'] = 'x' * 241
+        before = self.rows()
+        _, err = self.record(review, code=2)
+        self.assertIn('review_invalid:what_would_change_it_too_long', err)
+        self.assertEqual(self.rows(), before)
+        review['projects'][0]['what_would_change_it'] = 'x' * 240
+        self.record(review)
+        self.assertFalse(any(r['entry_type'] == 'question_refused' for r in self.rows()))
+
     def test_02_generated_refusal_reported_recorded_and_briefed(self):
         _, review = self.triage()
         review['projects'][0]['expected_value']['summary'] = 'x' * 5001
@@ -1041,6 +1052,14 @@ class DeltaRegressions(Base):
             with self.subTest(phrase=phrase):
                 q = self.question()
                 q['recommendation']['reason'] = 'Context includes ' + phrase
+                self.assertEqual(self.ask(q, code=3)[1], 'text_structure_invalid:question.recommendation.reason')
+
+    def test_renderer_phrases_refused_after_the_renderers_whitespace_collapse(self):
+        for text in ("No effect on the project's  disposition", 'Owner action\u00a0required: no',
+                     'Effect on the project:  committed'):
+            with self.subTest(text=text):
+                q = self.question()
+                q['recommendation']['reason'] = 'Context includes ' + text
                 self.assertEqual(self.ask(q, code=3)[1], 'text_structure_invalid:question.recommendation.reason')
 
     def test_option_ids_and_field_lengths_bounded_by_schema(self):
