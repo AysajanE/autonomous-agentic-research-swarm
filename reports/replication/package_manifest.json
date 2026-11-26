@@ -30,9 +30,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 14901,
+      "bytes": 15682,
       "path": "contracts/CHANGELOG.md",
-      "sha256": "00349f74d04edd17d0b2cb2019b48267ba3308085a9a8800104eeccae406e07c",
+      "sha256": "2d9179fbff9762c914d9247505e399a189d3dc570e97e1326ee4cd13dadd1ab3",
       "verification_bar": "byte_identity"
     },
     {
@@ -1010,13 +1010,13 @@
     {
       "bytes": 1404,
       "path": "contracts/venues/manifest.json",
-      "sha256": "43b8d313bc1e951e4d7011b234e8b9d9428bec17e35bd63db80d10441bca8a62",
+      "sha256": "14a104f8947798381415ba4e6957c31adc79f0c47751c58947e7077e396766e1",
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 1090,
+      "bytes": 1166,
       "path": "contracts/venues/models.json",
-      "sha256": "79c9badc53a7a548bd7b3b9b31f221b57073e78a3746378e70e8529b184c18ce",
+      "sha256": "3c49d84c9c3158dee64d2fb8bb34bbaa0b1faa09bb2d707da0044e4c24e3ca42",
       "verification_bar": "byte_identity"
     },
     {
@@ -1686,9 +1686,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 15735,
+      "bytes": 18608,
       "path": "docs/venue_panel.md",
-      "sha256": "473a9c27a90260dff0431bbd07061ab2ef4b883d76321338aa3b4d9574278a65",
+      "sha256": "88c0281067b06693e7352106aaa21a46c3856655ecc51e8a07f6f347488b734d",
       "verification_bar": "byte_identity"
     },
     {
@@ -2702,9 +2702,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 56824,
+      "bytes": 64028,
       "path": "scripts/venue_panel.py",
-      "sha256": "e3cf2d6c50bc23df35c89ee7cffe050586117e8f97bec430a26a7a28b18e71a2",
+      "sha256": "23f6a8b4dc10c77cfad847eb1c6cf031c611036559b6006a2ddd03822c6a0355",
       "verification_bar": "byte_identity"
     },
     {
