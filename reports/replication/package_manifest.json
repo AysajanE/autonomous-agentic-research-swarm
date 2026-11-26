@@ -858,9 +858,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 8243,
+      "bytes": 11377,
       "path": "contracts/schemas/session_record_v1.json",
-      "sha256": "2e5a056d3c625e6a09d1bdb2456765e03cc706061bc46d50e69a646bbcbfdc8c",
+      "sha256": "e5abf38d18fb3c46befe3ff3086c05abc0c46241a6995418b630b1b4d118b993",
       "verification_bar": "byte_identity"
     },
     {
@@ -1512,6 +1512,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 6789,
+      "path": "docs/process_control.md",
+      "sha256": "f6e6e0bdb593cb2e07be9135d15728c65a334e5a6950a8d478163832dd91c334",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 25911,
       "path": "docs/program_graph.md",
       "sha256": "a58b54aede8915fc3c106c058fac714dbb08e4aba3b8d78d114ed15b14b1b33a",
@@ -1602,9 +1608,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 26402,
+      "bytes": 51792,
       "path": "docs/workstream_session.md",
-      "sha256": "dc59af6f091b793d2e22bcb7d10f87528dbc459b19825eaeb914c7390a230d4a",
+      "sha256": "c1c5764a9524aa6f028148a51ebb932e77ff571d8f2f3dd45a5429d072c5ab00",
       "verification_bar": "byte_identity"
     },
     {
@@ -2474,6 +2480,12 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 14123,
+      "path": "scripts/process_control.py",
+      "sha256": "8be653e913659f954e16cac79f5f59fa4306929360131e15f9ce02fd97cb2472",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 28122,
       "path": "scripts/program_graph.py",
       "sha256": "c0b218ad0b3274ea3c17d7eeb9ba9e47070ac3a9c8d47e7fa64916f065910ffe",
@@ -2624,9 +2636,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 62078,
+      "bytes": 76370,
       "path": "scripts/workstream_session.py",
-      "sha256": "bae2fb995cd67ac64ef7b9ad79b2dfcb824ea5223cb74c30d7e8475415156cb5",
+      "sha256": "0dc0ae7ab5b7573541df51478befef0bee948780b63340e3142e83ecf57c81d1",
       "verification_bar": "byte_identity"
     },
     {
