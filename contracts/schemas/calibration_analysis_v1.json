@@ -1,0 +1,1954 @@
+{
+  "$defs": {
+    "base_map": {
+      "additionalProperties": false,
+      "properties": {
+        "cumulative_base": {
+          "items": {
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "levels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mean_index": {
+          "type": "number"
+        },
+        "slope": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "levels",
+        "cumulative_base",
+        "mean_index",
+        "slope"
+      ],
+      "type": "object"
+    },
+    "decoy": {
+      "additionalProperties": false,
+      "properties": {
+        "bar": {
+          "additionalProperties": false,
+          "properties": {
+            "margin_min": {
+              "type": "number"
+            },
+            "min_cases": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "min_cases",
+            "margin_min"
+          ],
+          "type": "object"
+        },
+        "by_research_mode": {
+          "additionalProperties": false,
+          "properties": {
+            "empirical": {
+              "$ref": "#/$defs/decoy_figures"
+            },
+            "hybrid": {
+              "$ref": "#/$defs/decoy_figures"
+            },
+            "modeling": {
+              "$ref": "#/$defs/decoy_figures"
+            }
+          },
+          "required": [
+            "empirical",
+            "modeling",
+            "hybrid"
+          ],
+          "type": "object"
+        },
+        "cases": {
+          "items": {
+            "$ref": "#/$defs/decoy_case"
+          },
+          "type": "array"
+        },
+        "count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "decoy_decisive_recall": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "failed_pairs": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "case_id": {
+                "$ref": "#/$defs/id"
+              },
+              "pass": {
+                "$ref": "#/$defs/id"
+              }
+            },
+            "required": [
+              "case_id",
+              "pass"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "informative_pairs": {
+          "type": "null"
+        },
+        "margin": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seed": {
+          "type": "string"
+        },
+        "true_decisive_recall": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verdict": {
+          "$ref": "#/$defs/verdict"
+        }
+      },
+      "required": [
+        "cases",
+        "count",
+        "informative_pairs",
+        "true_decisive_recall",
+        "decoy_decisive_recall",
+        "margin",
+        "bar",
+        "seed",
+        "verdict",
+        "reason",
+        "failed_pairs",
+        "by_research_mode"
+      ],
+      "type": "object"
+    },
+    "decoy_case": {
+      "additionalProperties": false,
+      "properties": {
+        "case_id": {
+          "$ref": "#/$defs/id"
+        },
+        "decoy_case_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decoy_decisive_recall": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "research_mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "true_decisive_recall": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "case_id",
+        "decoy_case_id",
+        "research_mode",
+        "true_decisive_recall",
+        "decoy_decisive_recall"
+      ],
+      "type": "object"
+    },
+    "decoy_figures": {
+      "additionalProperties": false,
+      "properties": {
+        "cases": {
+          "items": {
+            "$ref": "#/$defs/decoy_case"
+          },
+          "type": "array"
+        },
+        "count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "decoy_decisive_recall": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "informative_pairs": {
+          "type": "null"
+        },
+        "margin": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "true_decisive_recall": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "cases",
+        "count",
+        "informative_pairs",
+        "true_decisive_recall",
+        "decoy_decisive_recall",
+        "margin"
+      ],
+      "type": "object"
+    },
+    "decoy_spec": {
+      "additionalProperties": false,
+      "properties": {
+        "margin_min": {
+          "type": "number"
+        },
+        "min_cases": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seed": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "seed",
+        "min_cases",
+        "margin_min"
+      ],
+      "type": "object"
+    },
+    "descriptive_discrimination": {
+      "additionalProperties": false,
+      "properties": {
+        "cases": {
+          "items": {
+            "$ref": "#/$defs/point"
+          },
+          "type": "array"
+        },
+        "concordance": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "criterion": {
+          "type": "string"
+        },
+        "index": {
+          "$ref": "#/$defs/index"
+        },
+        "informative_pairs": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "permutations": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seed": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "criterion",
+        "index",
+        "cases",
+        "count",
+        "informative_pairs",
+        "concordance",
+        "p",
+        "permutations",
+        "seed"
+      ],
+      "type": "object"
+    },
+    "descriptive_discrimination_modes": {
+      "additionalProperties": false,
+      "properties": {
+        "by_research_mode": {
+          "additionalProperties": false,
+          "properties": {
+            "empirical": {
+              "$ref": "#/$defs/descriptive_discrimination"
+            },
+            "hybrid": {
+              "$ref": "#/$defs/descriptive_discrimination"
+            },
+            "modeling": {
+              "$ref": "#/$defs/descriptive_discrimination"
+            }
+          },
+          "required": [
+            "empirical",
+            "modeling",
+            "hybrid"
+          ],
+          "type": "object"
+        },
+        "cases": {
+          "items": {
+            "$ref": "#/$defs/point"
+          },
+          "type": "array"
+        },
+        "concordance": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "criterion": {
+          "type": "string"
+        },
+        "index": {
+          "$ref": "#/$defs/index"
+        },
+        "informative_pairs": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "permutations": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seed": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "criterion",
+        "index",
+        "cases",
+        "count",
+        "informative_pairs",
+        "concordance",
+        "p",
+        "permutations",
+        "seed",
+        "by_research_mode"
+      ],
+      "type": "object"
+    },
+    "discrimination": {
+      "additionalProperties": false,
+      "properties": {
+        "bar": {
+          "$ref": "#/$defs/discrimination_bar"
+        },
+        "by_research_mode": {
+          "additionalProperties": false,
+          "properties": {
+            "empirical": {
+              "$ref": "#/$defs/descriptive_discrimination"
+            },
+            "hybrid": {
+              "$ref": "#/$defs/descriptive_discrimination"
+            },
+            "modeling": {
+              "$ref": "#/$defs/descriptive_discrimination"
+            }
+          },
+          "required": [
+            "empirical",
+            "modeling",
+            "hybrid"
+          ],
+          "type": "object"
+        },
+        "cases": {
+          "items": {
+            "$ref": "#/$defs/point"
+          },
+          "type": "array"
+        },
+        "concordance": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "criterion": {
+          "type": "string"
+        },
+        "index": {
+          "$ref": "#/$defs/index"
+        },
+        "informative_pairs": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "permutations": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seed": {
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/verdict"
+        }
+      },
+      "required": [
+        "criterion",
+        "index",
+        "cases",
+        "count",
+        "informative_pairs",
+        "concordance",
+        "p",
+        "permutations",
+        "seed",
+        "by_research_mode",
+        "bar",
+        "verdict",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "discrimination_bar": {
+      "additionalProperties": false,
+      "properties": {
+        "concordance_min": {
+          "type": "number"
+        },
+        "min_cases": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p_max": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "min_cases",
+        "concordance_min",
+        "p_max"
+      ],
+      "type": "object"
+    },
+    "discrimination_spec": {
+      "additionalProperties": false,
+      "properties": {
+        "concordance_min": {
+          "type": "number"
+        },
+        "criterion": {
+          "type": "string"
+        },
+        "index": {
+          "$ref": "#/$defs/index"
+        },
+        "min_cases": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p_max": {
+          "type": "number"
+        },
+        "permutations": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seed": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "min_cases",
+        "concordance_min",
+        "p_max",
+        "criterion",
+        "index",
+        "seed",
+        "permutations"
+      ],
+      "type": "object"
+    },
+    "fold": {
+      "additionalProperties": false,
+      "properties": {
+        "base_rate_score": {
+          "type": "number"
+        },
+        "case_id": {
+          "$ref": "#/$defs/id"
+        },
+        "cumulative_forecast": {
+          "items": {
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "index": {
+          "type": "number"
+        },
+        "map": {
+          "$ref": "#/$defs/base_map"
+        },
+        "rank": {
+          "type": "integer"
+        },
+        "research_mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "score": {
+          "type": "number"
+        },
+        "skill": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "case_id",
+        "research_mode",
+        "rank",
+        "index",
+        "cumulative_forecast",
+        "score",
+        "base_rate_score",
+        "skill",
+        "map"
+      ],
+      "type": "object"
+    },
+    "fold_figures": {
+      "additionalProperties": false,
+      "properties": {
+        "cases": {
+          "items": {
+            "$ref": "#/$defs/fold"
+          },
+          "type": "array"
+        },
+        "count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "informative_pairs": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mean_base_rate_score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mean_score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mean_skill": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "cases",
+        "count",
+        "informative_pairs",
+        "mean_score",
+        "mean_base_rate_score",
+        "mean_skill"
+      ],
+      "type": "object"
+    },
+    "forecast_case": {
+      "additionalProperties": false,
+      "properties": {
+        "base_rate_score": {
+          "type": "number"
+        },
+        "case_id": {
+          "$ref": "#/$defs/id"
+        },
+        "cumulative_forecast": {
+          "items": {
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "index": {
+          "type": "number"
+        },
+        "rank": {
+          "type": "integer"
+        },
+        "research_mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "score": {
+          "type": "number"
+        },
+        "skill": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "case_id",
+        "research_mode",
+        "rank",
+        "index",
+        "cumulative_forecast",
+        "score",
+        "base_rate_score",
+        "skill"
+      ],
+      "type": "object"
+    },
+    "forecast_figures": {
+      "additionalProperties": false,
+      "properties": {
+        "cases": {
+          "items": {
+            "$ref": "#/$defs/forecast_case"
+          },
+          "type": "array"
+        },
+        "count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "informative_pairs": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mean_base_rate_score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mean_score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mean_skill": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "cases",
+        "count",
+        "informative_pairs",
+        "mean_score",
+        "mean_base_rate_score",
+        "mean_skill"
+      ],
+      "type": "object"
+    },
+    "frozen_map": {
+      "additionalProperties": false,
+      "properties": {
+        "cumulative_base": {
+          "items": {
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "dimension": {
+          "type": "string"
+        },
+        "index": {
+          "$ref": "#/$defs/index"
+        },
+        "levels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mean_index": {
+          "type": "number"
+        },
+        "protocol_sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "slope": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "levels",
+        "cumulative_base",
+        "mean_index",
+        "slope",
+        "dimension",
+        "index",
+        "protocol_sha256"
+      ],
+      "type": "object"
+    },
+    "grade_forecast": {
+      "additionalProperties": false,
+      "properties": {
+        "bar": {
+          "$ref": "#/$defs/grade_forecast_bar"
+        },
+        "by_research_mode": {
+          "additionalProperties": false,
+          "properties": {
+            "empirical": {
+              "additionalProperties": false,
+              "properties": {
+                "cases": {
+                  "items": {
+                    "$ref": "#/$defs/forecast_case"
+                  },
+                  "type": "array"
+                },
+                "count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "informative_pairs": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "mean_base_rate_score": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "mean_score": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "mean_skill": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "cases",
+                "count",
+                "informative_pairs",
+                "mean_score",
+                "mean_base_rate_score",
+                "mean_skill"
+              ],
+              "type": "object"
+            },
+            "hybrid": {
+              "additionalProperties": false,
+              "properties": {
+                "cases": {
+                  "items": {
+                    "$ref": "#/$defs/forecast_case"
+                  },
+                  "type": "array"
+                },
+                "count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "informative_pairs": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "mean_base_rate_score": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "mean_score": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "mean_skill": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "cases",
+                "count",
+                "informative_pairs",
+                "mean_score",
+                "mean_base_rate_score",
+                "mean_skill"
+              ],
+              "type": "object"
+            },
+            "modeling": {
+              "additionalProperties": false,
+              "properties": {
+                "cases": {
+                  "items": {
+                    "$ref": "#/$defs/forecast_case"
+                  },
+                  "type": "array"
+                },
+                "count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "informative_pairs": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "mean_base_rate_score": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "mean_score": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "mean_skill": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "cases",
+                "count",
+                "informative_pairs",
+                "mean_score",
+                "mean_base_rate_score",
+                "mean_skill"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "empirical",
+            "modeling",
+            "hybrid"
+          ],
+          "type": "object"
+        },
+        "cases": {
+          "items": {
+            "$ref": "#/$defs/forecast_case"
+          },
+          "type": "array"
+        },
+        "count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "informative_pairs": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "const": "test"
+        },
+        "map": {
+          "$ref": "#/$defs/frozen_map"
+        },
+        "mean_base_rate_score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mean_score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mean_skill": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verdict": {
+          "$ref": "#/$defs/verdict"
+        }
+      },
+      "required": [
+        "cases",
+        "count",
+        "informative_pairs",
+        "mean_score",
+        "mean_base_rate_score",
+        "mean_skill",
+        "label",
+        "map",
+        "bar",
+        "verdict",
+        "reason",
+        "by_research_mode"
+      ],
+      "type": "object"
+    },
+    "grade_forecast_bar": {
+      "additionalProperties": false,
+      "properties": {
+        "min_cases": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skill_min": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "min_cases",
+        "skill_min"
+      ],
+      "type": "object"
+    },
+    "hash": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+      "type": "string"
+    },
+    "index": {
+      "enum": [
+        "evidence_severity",
+        "contribution_severity",
+        "top_three_severity",
+        "rejection_probability"
+      ]
+    },
+    "leave_one_out": {
+      "additionalProperties": false,
+      "properties": {
+        "by_research_mode": {
+          "additionalProperties": false,
+          "properties": {
+            "empirical": {
+              "additionalProperties": false,
+              "properties": {
+                "cases": {
+                  "items": {
+                    "$ref": "#/$defs/fold"
+                  },
+                  "type": "array"
+                },
+                "count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "informative_pairs": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "mean_base_rate_score": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "mean_score": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "mean_skill": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "cases",
+                "count",
+                "informative_pairs",
+                "mean_score",
+                "mean_base_rate_score",
+                "mean_skill"
+              ],
+              "type": "object"
+            },
+            "hybrid": {
+              "additionalProperties": false,
+              "properties": {
+                "cases": {
+                  "items": {
+                    "$ref": "#/$defs/fold"
+                  },
+                  "type": "array"
+                },
+                "count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "informative_pairs": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "mean_base_rate_score": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "mean_score": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "mean_skill": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "cases",
+                "count",
+                "informative_pairs",
+                "mean_score",
+                "mean_base_rate_score",
+                "mean_skill"
+              ],
+              "type": "object"
+            },
+            "modeling": {
+              "additionalProperties": false,
+              "properties": {
+                "cases": {
+                  "items": {
+                    "$ref": "#/$defs/fold"
+                  },
+                  "type": "array"
+                },
+                "count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "informative_pairs": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "mean_base_rate_score": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "mean_score": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "mean_skill": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "cases",
+                "count",
+                "informative_pairs",
+                "mean_score",
+                "mean_base_rate_score",
+                "mean_skill"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "empirical",
+            "modeling",
+            "hybrid"
+          ],
+          "type": "object"
+        },
+        "cases": {
+          "items": {
+            "$ref": "#/$defs/fold"
+          },
+          "type": "array"
+        },
+        "count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dimension": {
+          "type": "string"
+        },
+        "fitted_map": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/base_map"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "index": {
+          "$ref": "#/$defs/index"
+        },
+        "informative_pairs": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "input_cases": {
+          "items": {
+            "$ref": "#/$defs/point"
+          },
+          "type": "array"
+        },
+        "input_count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "const": "diagnostic"
+        },
+        "mean_base_rate_score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mean_score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mean_skill": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "penalty": {
+          "type": "number"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "cases",
+        "count",
+        "informative_pairs",
+        "mean_score",
+        "mean_base_rate_score",
+        "mean_skill",
+        "label",
+        "input_count",
+        "input_cases",
+        "penalty",
+        "reason",
+        "fitted_map",
+        "dimension",
+        "index",
+        "by_research_mode"
+      ],
+      "type": "object"
+    },
+    "mode": {
+      "enum": [
+        "empirical",
+        "modeling",
+        "hybrid"
+      ]
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "base_rate_shift": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "dimension": {
+                  "type": "string"
+                },
+                "index": {
+                  "$ref": "#/$defs/index"
+                },
+                "penalty": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "dimension",
+                "index",
+                "penalty"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decoy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/decoy_spec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "discrimination": {
+          "$ref": "#/$defs/discrimination_spec"
+        },
+        "frozen_map": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/frozen_map"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "grade_forecast": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/grade_forecast_bar"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "secondary": {
+          "items": {
+            "$ref": "#/$defs/secondary_spec"
+          },
+          "type": "array"
+        },
+        "training_cutoff_assumed": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "discrimination",
+        "secondary",
+        "decoy",
+        "base_rate_shift",
+        "frozen_map",
+        "grade_forecast",
+        "training_cutoff_assumed"
+      ],
+      "type": "object"
+    },
+    "point": {
+      "additionalProperties": false,
+      "properties": {
+        "case_id": {
+          "$ref": "#/$defs/id"
+        },
+        "index": {
+          "type": "number"
+        },
+        "rank": {
+          "type": "integer"
+        },
+        "research_mode": {
+          "$ref": "#/$defs/mode"
+        }
+      },
+      "required": [
+        "case_id",
+        "research_mode",
+        "rank",
+        "index"
+      ],
+      "type": "object"
+    },
+    "recall": {
+      "additionalProperties": false,
+      "properties": {
+        "all_count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "all_recall": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cases": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "decisive_count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "decisive_recall": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "cases",
+        "count",
+        "decisive_recall",
+        "all_recall",
+        "decisive_count",
+        "all_count"
+      ],
+      "type": "object"
+    },
+    "secondary_spec": {
+      "additionalProperties": false,
+      "properties": {
+        "criterion": {
+          "type": "string"
+        },
+        "index": {
+          "$ref": "#/$defs/index"
+        }
+      },
+      "required": [
+        "criterion",
+        "index"
+      ],
+      "type": "object"
+    },
+    "tables": {
+      "additionalProperties": false,
+      "properties": {
+        "by_key_preparer_and_seat_vendor": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "all_count": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "all_recall": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "cases": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "count": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "decisive_count": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "decisive_recall": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "key_preparer_vendor": {
+                "type": "string"
+              },
+              "seat_vendor": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "cases",
+              "count",
+              "decisive_recall",
+              "all_recall",
+              "key_preparer_vendor",
+              "seat_vendor",
+              "decisive_count",
+              "all_count"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "by_public_before_cutoff": {
+          "additionalProperties": false,
+          "properties": {
+            "groups": {
+              "additionalProperties": false,
+              "properties": {
+                "before": {
+                  "$ref": "#/$defs/recall"
+                },
+                "on_or_after": {
+                  "$ref": "#/$defs/recall"
+                },
+                "unknown": {
+                  "$ref": "#/$defs/recall"
+                }
+              },
+              "required": [
+                "before",
+                "on_or_after",
+                "unknown"
+              ],
+              "type": "object"
+            },
+            "training_cutoff_assumed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "training_cutoff_assumed",
+            "groups"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "by_key_preparer_and_seat_vendor",
+        "by_public_before_cutoff"
+      ],
+      "type": "object"
+    },
+    "verdict": {
+      "enum": [
+        "pass",
+        "fail"
+      ]
+    }
+  },
+  "$id": "calibration_analysis_v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "analysis_version": {
+      "const": 1
+    },
+    "base_rate_shift": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/leave_one_out"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "controls": {
+      "additionalProperties": {
+        "enum": [
+          "pass",
+          "fail"
+        ]
+      },
+      "type": "object"
+    },
+    "decoy": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/decoy"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "definitions": {
+      "additionalProperties": false,
+      "properties": {
+        "base_rate_shift": {
+          "type": "string"
+        },
+        "cases": {
+          "type": "string"
+        },
+        "concordance": {
+          "type": "string"
+        },
+        "contribution_severity": {
+          "type": "string"
+        },
+        "criterion": {
+          "type": "string"
+        },
+        "decoy": {
+          "type": "string"
+        },
+        "discrimination": {
+          "type": "string"
+        },
+        "evidence_severity": {
+          "type": "string"
+        },
+        "frozen_map": {
+          "type": "string"
+        },
+        "leave_one_out": {
+          "type": "string"
+        },
+        "permutation": {
+          "type": "string"
+        },
+        "ranked_probability_score": {
+          "type": "string"
+        },
+        "rejection_probability": {
+          "type": "string"
+        },
+        "severity_weights": {
+          "type": "string"
+        },
+        "top_three_severity": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cases",
+        "severity_weights",
+        "evidence_severity",
+        "contribution_severity",
+        "top_three_severity",
+        "rejection_probability",
+        "criterion",
+        "concordance",
+        "permutation",
+        "discrimination",
+        "decoy",
+        "ranked_probability_score",
+        "base_rate_shift",
+        "leave_one_out",
+        "frozen_map"
+      ],
+      "type": "object"
+    },
+    "discrimination": {
+      "$ref": "#/$defs/discrimination"
+    },
+    "fixture": {
+      "type": "boolean"
+    },
+    "grade_forecast": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/grade_forecast"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "limits": {
+      "type": "string"
+    },
+    "parameters": {
+      "$ref": "#/$defs/parameters"
+    },
+    "protocol_id": {
+      "$ref": "#/$defs/id"
+    },
+    "protocol_sha256": {
+      "$ref": "#/$defs/hash"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "score_sha256": {
+      "$ref": "#/$defs/hash"
+    },
+    "secondary": {
+      "items": {
+        "$ref": "#/$defs/descriptive_discrimination_modes"
+      },
+      "type": "array"
+    },
+    "sensitivity": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "discrimination": {
+              "$ref": "#/$defs/descriptive_discrimination_modes"
+            },
+            "label": {
+              "const": "sensitivity_analysis_no_decision_as_rejection"
+            },
+            "secondary": {
+              "items": {
+                "$ref": "#/$defs/descriptive_discrimination_modes"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "label",
+            "discrimination",
+            "secondary"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tables": {
+      "$ref": "#/$defs/tables"
+    }
+  },
+  "required": [
+    "schema_version",
+    "analysis_version",
+    "definitions",
+    "protocol_id",
+    "protocol_sha256",
+    "score_sha256",
+    "parameters",
+    "discrimination",
+    "secondary",
+    "decoy",
+    "base_rate_shift",
+    "grade_forecast",
+    "sensitivity",
+    "tables",
+    "fixture",
+    "controls",
+    "limits"
+  ],
+  "type": "object"
+}
