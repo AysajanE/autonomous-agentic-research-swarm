@@ -960,6 +960,18 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 4583,
+      "path": "contracts/schemas/scheduler_run_v1.json",
+      "sha256": "a5e0c3d065440f704d8c256465b8309b2929df695e53b8224cc901a6a5676898",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 6947,
+      "path": "contracts/schemas/scheduler_state_v1.json",
+      "sha256": "b5432a9ac034fb05cc1d7d96761dfa8d2d69ce1d2b8d52adf4a99935fdcf91ac",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 2791,
       "path": "contracts/schemas/session_progress_v1.json",
       "sha256": "917676b937b24999689b4fa76864af741b8afe1251f7df977ac71858e0d9ac49",
@@ -999,6 +1011,12 @@
       "bytes": 5960,
       "path": "contracts/schemas/venue_panel_report_v1.json",
       "sha256": "da451b66296991301bc05d311a3438ba540f8ed4fc16a32f06547b0523b2d229",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 990,
+      "path": "contracts/schemas/verification_verdict_v1.json",
+      "sha256": "9a928f53665a77ed16f3d48518b60eb1eba0bd733775eda76991cd5ff763738f",
       "verification_bar": "byte_identity"
     },
     {
@@ -1461,6 +1479,12 @@
       "bytes": 7980,
       "path": "docs/empirical_battle_test_retrospective_2026-04-12.md",
       "sha256": "e630665b2d27d81dfd99dc241f3071611f4428c490cc765fdf6af4f6997fc3a9",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 60490,
+      "path": "docs/execution_layer.md",
+      "sha256": "a465093d092161666648a09362b16fca71a5ea341d47e039b1a63483a8ecdc60",
       "verification_bar": "byte_identity"
     },
     {
@@ -2795,6 +2819,12 @@
       "bytes": 11518,
       "path": "scripts/workstream_brief.py",
       "sha256": "26b1b0803c86438d1f329df722517fe3b413dea01217094776c91e7e0ca0e00a",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 67386,
+      "path": "scripts/workstream_scheduler.py",
+      "sha256": "52a23402bd501d8a038f8373801af68e4d9e5fb8f5ced6d3f848c73db224b653",
       "verification_bar": "byte_identity"
     },
     {
