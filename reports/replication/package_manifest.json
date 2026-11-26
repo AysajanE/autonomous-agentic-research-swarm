@@ -792,6 +792,18 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 1820,
+      "path": "contracts/schemas/proof_review_v1.json",
+      "sha256": "fce9d0fff8e538636272193cac6b183e33673db540991ec9dbca881e8eb2dea2",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 5973,
+      "path": "contracts/schemas/proof_status_v1.json",
+      "sha256": "d3c6e1b4db98780ebd4773d43f74f5ddafc8e9fb486b80396e4d5f4486572908",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 850,
       "path": "contracts/schemas/raw_manifest_v1.json",
       "sha256": "92d4766c2ae1f8408183cc2d061f592b271dff661bc0d2a5abbea691e06ccab4",
@@ -1539,6 +1551,12 @@
       "bytes": 1852,
       "path": "docs/prompts/worker.md",
       "sha256": "f9456ea91a55a47aa2625b01c44eda52462794bc7080974a86e005f83a0c3a16",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 34167,
+      "path": "docs/proof_ladder.md",
+      "sha256": "8d86405f3439e1aebed9401fe6a3bbb738730e6140fbd3d0e99bb4ca09b1385c",
       "verification_bar": "byte_identity"
     },
     {
@@ -2465,6 +2483,12 @@
       "bytes": 19330,
       "path": "scripts/program_integration.py",
       "sha256": "c96d52cfe468d1739c1a9bdc3595238b2172723200b751c8dbf3b381e6115f24",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 75731,
+      "path": "scripts/proof_ladder.py",
+      "sha256": "a3d237395fa279d6d417db7f7d626c2ba219dc97362a95a8c2bf27e01450fecd",
       "verification_bar": "byte_identity"
     },
     {
