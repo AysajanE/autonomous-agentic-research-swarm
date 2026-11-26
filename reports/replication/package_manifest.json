@@ -30,9 +30,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 15682,
+      "bytes": 15940,
       "path": "contracts/CHANGELOG.md",
-      "sha256": "2d9179fbff9762c914d9247505e399a189d3dc570e97e1326ee4cd13dadd1ab3",
+      "sha256": "8cb168fe0ac947900a565024b808d12c7e305833bb3f6a3be223ef2bdf4f2769",
       "verification_bar": "byte_identity"
     },
     {
@@ -882,9 +882,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 7931,
+      "bytes": 8080,
       "path": "contracts/schemas/referee_report_v2.json",
-      "sha256": "3106000812dbeb6a5b70a498e1ae1c8311f3550c7e39882b6fd21d0a8bb41d4d",
+      "sha256": "feed8cd6d55e7c164db300cd913f60de2eddd50bb7d611379d1486dc752cc7d4",
       "verification_bar": "byte_identity"
     },
     {
@@ -1668,9 +1668,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 13127,
+      "bytes": 13553,
       "path": "docs/runbook_gate_staging.md",
-      "sha256": "f14bb73b9347be5946124e77ae4e084100304484b8975429674ac4890d1e5660",
+      "sha256": "ffda47813e2946aafc66e9e34ed6af9378f3e499f03397cabd1129470f3b1105",
       "verification_bar": "byte_identity"
     },
     {
@@ -2606,9 +2606,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 507564,
+      "bytes": 507993,
       "path": "scripts/quality_gates.py",
-      "sha256": "e5b4670cc23b2e9b6833bef6c9a90d638e3f7658a14de73011c8f4ddf0017100",
+      "sha256": "6b9a32e0528a2acf9085d7b96d5f67f2d4939c9d65028dfc9c6a8c3f552cca8d",
       "verification_bar": "byte_identity"
     },
     {
@@ -2666,9 +2666,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 439250,
+      "bytes": 438657,
       "path": "scripts/swarm.py",
-      "sha256": "89d5274abe1adcb599f5081cb00bf03e6daa2bad691afe64b09825cc1488a05c",
+      "sha256": "6dee5bc151d554aaf0c945cf474c4b7ba4c314d0f75a964e129ac969ec5b419a",
       "verification_bar": "byte_identity"
     },
     {
@@ -2702,9 +2702,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 54286,
+      "bytes": 56737,
       "path": "scripts/swarm_taskfile.py",
-      "sha256": "28b39eac7347f8d44300bb941c8996c5fbbd6463f575649ae23e96729a328b2f",
+      "sha256": "dd721918d46ca9422d05d99465ba94c92384f01103c7730d5ab5799048789474",
       "verification_bar": "byte_identity"
     },
     {

@@ -21,6 +21,7 @@ keys, including its quote-stripping behavior.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 import datetime as dt
 import hashlib
@@ -46,12 +47,13 @@ HOST_CONFIGURATION_ALLOWLIST = {
 RUN_RECORD_SYSTEM_ROOTS = ("/usr/", "/bin/", "/opt/homebrew/")
 
 
-def run_record_host_paths(text: str) -> list[re.Match[str]]:
+def run_record_host_paths(text: str, *, ignore_url_exemptions: bool = False) -> list[re.Match[str]]:
     """The machine-independent host-path detector shared by writers and gate.
 
     Matches retain spans so the writer replaces exactly what the gate rejects.
     URL paths (except file:), known placeholders, pinned executable roots and
-    exact configuration/sandbox tokens are the only exemptions.
+    exact configuration/sandbox tokens are the only exemptions. The writer's
+    final cleanup can ignore URL exemptions without changing gate detection.
     """
     # An option prefix counts only at a token start, so `plan-b/x.csv` stays a relative identifier.
     boundary = r'(?:(?<![A-Za-z0-9_./~<\\])|(?<=\\n)|(?<=\\t)|(?<=\\")|(?<=(?<![\w./~-])-[A-Za-z]))'
@@ -61,14 +63,38 @@ def run_record_host_paths(text: str) -> list[re.Match[str]]:
         path for paths in HOST_CONFIGURATION_ALLOWLIST.values()
         for path in paths if path.startswith("/")
     }
-    exemptions = [match.span() for match in re.finditer(
-        boundary + r'''(?!file:)[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+''', text, re.IGNORECASE)]
+    exemptions = []
+    if not ignore_url_exemptions:
+        # Find the delimiter before scanning the scheme, so scheme-like runs
+        # without :// cannot trigger repeated, overlapping regex searches.
+        scheme_start = re.compile(boundary + r'(?!file:)[A-Za-z]', re.IGNORECASE)
+        # Match the old IGNORECASE character class, including its four Unicode letters.
+        scheme_chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-İıſK'
+        url_body = re.compile(r'''[^\s"'<>]+''')
+        consumed = 0
+        for delimiter in re.finditer('://', text):
+            if delimiter.start() < consumed:
+                continue
+            start = delimiter.start()
+            while start > consumed and text[start - 1] in scheme_chars:
+                start -= 1
+            scheme = scheme_start.search(text, start, delimiter.start() + 1)
+            body = url_body.match(text, delimiter.end()) if scheme is not None else None
+            if body is not None:
+                exemptions.append((scheme.start(), body.end()))
+                consumed = body.end()
     exemptions.extend(match.span() for match in re.finditer(
         r'<(?:CHECKOUT|HOME|WORKTREE|HOST_PATH)>(?:/' + path_chars + r'*)?', text))
     exemptions.extend(match.span() for match in re.finditer(
         boundary + '(?:' + '|'.join(re.escape(path) for path in sorted(allowed)) + ')' + right, text))
+    starts: list[int] = []
+    ends: list[int] = []
+    for start, end in sorted(exemptions):
+        starts.append(start)
+        ends.append(max(end, ends[-1] if ends else 0))
     return [match for match in re.finditer(boundary + '/' + path_chars + '+', text)
-            if not any(start <= match.start() < end for start, end in exemptions)
+            if not ((index := bisect_right(starts, match.start()) - 1) >= 0
+                    and match.start() < ends[index])
             and not posixpath.normpath(match.group()).startswith(RUN_RECORD_SYSTEM_ROOTS)]
 
 
@@ -87,8 +113,19 @@ def _redact_host_paths(value: object, repo: Path) -> object:
         home = str(Path.home())
         if len(home) > 1:
             value = re.sub(re.escape(home) + r"(?![\w.-])", "<HOME>", value)
-        for match in reversed(run_record_host_paths(value)):
-            value = value[:match.start()] + "<HOST_PATH>" + value[match.end():]
+        # Replacements can expose paths previously covered by a URL. Bound the
+        # work to three passes; the last ignores URLs to remove every such path.
+        for ignore_urls in (False, False, True):
+            matches = run_record_host_paths(value, ignore_url_exemptions=ignore_urls)
+            if not matches:
+                return value
+            pieces: list[str] = []
+            end = 0
+            for match in matches:
+                pieces.extend((value[end:match.start()], "<HOST_PATH>"))
+                end = match.end()
+            pieces.append(value[end:])
+            value = "".join(pieces)
         return value
     if isinstance(value, (list, tuple)):
         return [_redact_host_paths(item, repo) for item in value]
@@ -97,6 +134,21 @@ def _redact_host_paths(value: object, repo: Path) -> object:
                        and item.startswith("/")
                        else _redact_host_paths(item, repo)) for key, item in value.items()}
     return value
+
+
+def artifact_quote_challenge(
+    *, raw: bytes, seed: str, task_id: str, claim_id: str, path: str,
+) -> tuple[int, str]:
+    """Select one deterministic non-blank line; zero means no challenge exists."""
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    candidates = [(number, text) for number, text in enumerate(lines, start=1) if text.strip()]
+    if not candidates:
+        return 0, ""
+    selector = hashlib.sha256(
+        f"{seed}\0{task_id}\0{claim_id}\0{path}\0quoted-span".encode("utf-8")
+    ).digest()
+    index = int.from_bytes(selector[:8], "big") % len(candidates)
+    return candidates[index]
 
 
 TASK_SCHEMA_VERSION = "research_swarm.task.v2"

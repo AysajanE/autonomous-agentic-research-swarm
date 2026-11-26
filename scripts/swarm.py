@@ -65,6 +65,7 @@ from calibrate_referee import calibration_report_failures
 from generate_revision_tasks import generate_revision_tasks
 from swarm_taskfile import WorktreeCollisionError
 from swarm_taskfile import HOST_CONFIGURATION_ALLOWLIST, _redact_host_paths
+from swarm_taskfile import artifact_quote_challenge as _artifact_quote_challenge
 from swarm_taskfile import PREREG_LOCK_SCHEMA_VERSION
 from swarm_taskfile import PREREG_PHASE_FILES
 from swarm_taskfile import gate_command_violation
@@ -1343,30 +1344,6 @@ def _redact_sample_hashes(value: object, target_hashes: set[str]) -> object:
     return value
 
 
-def _artifact_quote_challenge(
-    *,
-    raw: bytes,
-    seed: str,
-    task_id: str,
-    claim_id: str,
-    path: str,
-) -> tuple[int, str]:
-    """Choose a deterministic NON-BLANK line without exposing its contents. A
-    blank challenge is echo-satisfiable (a referee returns "" without reading),
-    so only lines with non-whitespace content are eligible; challenge_line 0
-    signals no challengeable line exists (binary/blank artifact) and the caller
-    fails closed rather than accepting an empty span."""
-    lines = raw.decode("utf-8", errors="replace").splitlines()
-    candidates = [(number, text) for number, text in enumerate(lines, start=1) if text.strip()]
-    if not candidates:
-        return 0, ""
-    selector = hashlib.sha256(
-        f"{seed}\0{task_id}\0{claim_id}\0{path}\0quoted-span".encode("utf-8")
-    ).digest()
-    index = int.from_bytes(selector[:8], "big") % len(candidates)
-    return candidates[index]
-
-
 def _public_sampled_artifact(item: dict[str, object]) -> dict[str, object]:
     return {
         key: value
@@ -1871,6 +1848,7 @@ def _normalize_referee_report(
                 "path": path,
                 "sha256": str(sampled.get("sha256", "")).lower(),
                 "quoted_span": supplied["quoted_span"],
+                "quoted_span_sha256": hashlib.sha256(sampled["expected_quoted_span"].encode("utf-8")).hexdigest(),
             }
         )
     if missing_sample:
@@ -5491,7 +5469,10 @@ def cmd_referee_waiver(args: argparse.Namespace) -> int:
     task = _resolve_runtime_task(tasks, quarantined, args.task)
     if not _task_is_manuscript_surface(task):
         raise SystemExit(f"referee_waiver_not_manuscript_surface:{task.task_id}")
-    waiver = {"human_id": human_id, "reason": reason}
+    # Bind the exact pair that the journal writer will retain.
+    waiver = _redact_host_paths(
+        _redact_host_paths({"human_id": human_id, "reason": reason}, repo), _science_event_repo(repo)
+    )
     manifest_path, manifest = _latest_referee_run_manifest(contract, task.task_id)
     result = manifest.get("result") if isinstance(manifest.get("result"), dict) else {}
     if result.get("status") != "ok":

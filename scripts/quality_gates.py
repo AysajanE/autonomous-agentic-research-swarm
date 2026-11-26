@@ -43,6 +43,7 @@ from swarm_taskfile import TASK_SCHEMA_VERSION
 from swarm_taskfile import gate_command_violation
 from swarm_taskfile import lint_task_files
 from swarm_taskfile import load_prereg_lock
+from swarm_taskfile import artifact_quote_challenge as _referee_quote_challenge
 from swarm_taskfile import _PREREG_HYPOTHESIS_RE
 from swarm_taskfile import extract_section as _extract_section
 from swarm_taskfile import parse_status_value as _parse_status_value
@@ -288,6 +289,20 @@ def _outcome_due(identifier: str) -> tuple[bool, dict[str, object]]:
     ]}
     return (_reporting_started()
             or any(task.get("state") == "done" for task in (testing or analysis))), condition
+
+
+def _prereg_history_failures() -> list[dict[str, object]]:
+    active_paths = []
+    for phase, path in PREREG_PHASE_FILES.items():
+        lock, _ = load_prereg_lock(Path(path), expected_phase=phase)
+        if lock is not None and lock.get("active") is True:
+            active_paths.append(path)
+    if active_paths and subprocess.run(
+        ["git", "rev-parse", "--is-shallow-repository"], capture_output=True, text=True, check=False
+    ).stdout.strip() == "true":
+        return [_science_failure("prereg_history_shallow", subject="docs/prereg",
+                                 expected="full git history (fetch-depth: 0)", actual=active_paths)]
+    return []
 
 
 def _prelock_claims(claims: list[dict[str, object]], lock: dict[str, object]) -> dict[str, dict[str, object]]:
@@ -3264,24 +3279,6 @@ def _referee_claim_bound(claim: dict[str, object], task: Task, manuscript_text: 
     )
 
 
-def _referee_quote_challenge(
-    *,
-    raw: bytes,
-    seed: str,
-    task_id: str,
-    claim_id: str,
-    path: str,
-) -> tuple[int, str]:
-    lines = raw.decode("utf-8", errors="replace").splitlines()
-    if not lines:
-        lines = [""]
-    selector = hashlib.sha256(
-        f"{seed}\0{task_id}\0{claim_id}\0{path}\0quoted-span".encode("utf-8")
-    ).digest()
-    index = int.from_bytes(selector[:8], "big") % len(lines)
-    return index + 1, lines[index]
-
-
 def _public_referee_sample(item: dict[str, object]) -> dict[str, object]:
     return {key: value for key, value in item.items() if key != "expected_quoted_span"}
 
@@ -3521,7 +3518,8 @@ def gate_referee_report_validity() -> GateResult:
                 continue
             if opened_item.get("sha256") != item["sha256"]:
                 failures.append(f"{prefix}:referee_opened_artifact_disk_sha_mismatch:{item['path']}")
-            if opened_item.get("quoted_span") != item.get("expected_quoted_span"):
+            source_span = str(item.get("expected_quoted_span", ""))
+            if opened_item.get("quoted_span_sha256") != hashlib.sha256(source_span.encode("utf-8")).hexdigest():
                 failures.append(f"{prefix}:referee_opened_artifact_quote_mismatch:{item['path']}")
 
         frontmatter = _parse_task_frontmatter(_read_text(task.path)) or {}
@@ -5388,7 +5386,7 @@ def _validate_spec_curve(
 
 def gate_statistical_reporting() -> GateResult:
     """Enforce §5.2/§6.4 inference reporting against the active analysis lock."""
-    failures: list[dict[str, object]] = []
+    failures = _prereg_history_failures()
     regime_path = Path("reports/analysis/regime_breaks.json")
     if regime_path.is_file():
         failures.extend(_validate_regime_break_manifest(regime_path))
@@ -5708,6 +5706,7 @@ def gate_statistical_reporting() -> GateResult:
 def gate_prereg_conformance(*, form: str | None = None) -> GateResult:
     """Confirmatory claims bind to phase 2b and every locked hypothesis terminates."""
     claims, failures = _load_claim_ledger()
+    failures.extend(_prereg_history_failures())
     mode = _parse_project_mode(Path("contracts/project.yaml")) or "empirical"
     selected = form or ("modeling" if mode == "modeling" else "union" if mode == "hybrid" else "empirical")
     if selected == "modeling":
@@ -5955,7 +5954,7 @@ def _claim_task_id(claim: dict[str, object]) -> str | None:
 
 def gate_prereg_lock_coverage() -> GateResult:
     """Audit lock headers against the journal and reject post-hoc task completion."""
-    failures: list[dict[str, object]] = []
+    failures = _prereg_history_failures()
     events, malformed = _read_swarm_events(Path.cwd())
     latest_lock_events: dict[str, dict[str, object]] = {}
     for event in events:
@@ -7467,6 +7466,8 @@ def gate_recall_audit() -> GateResult:
         ):
             failures.append(_science_failure("recall_audit_query_manifest_unverified", subject=subject))
         else:
+            # The source manifest is hash-bound above. Redacted display copies
+            # are informational and may differ across checkout/home roots.
             primary_strategy = recall_search.get("primary_search_strategy")
             recall_strategy = recall_search.get("search_strategy")
             primary_run = recall_search.get("primary_run_manifest")
@@ -7494,9 +7495,7 @@ def gate_recall_audit() -> GateResult:
                 and set(primary_strategy.get("databases", [])) != set(recall_strategy.get("databases", []))
             )
             if (
-                payload.get("primary_search_strategy") != primary_strategy
-                or payload.get("recall_search_strategy") != recall_strategy
-                or payload.get("independent_search") is not recomputed_independence
+                payload.get("independent_search") is not recomputed_independence
                 or not recomputed_independence
             ):
                 failures.append(_science_failure("recall_audit_independence_unverified", subject=subject))

@@ -92,6 +92,9 @@ the suite continues and release is refused.
 The compliance journal is `reports/status/events/events.jsonl`. It is machine-local
 runtime state (`swarm_events.is_kernel_runtime_path`) and is never a stage trigger.
 Its lock and amendment records supply disclosure provenance and amendment counts.
+`gate_prereg_lock_coverage` still requires the active lock's matching journal
+event. A clean clone or linked worktree of a locked program remains red until
+that lock event is present; tree-only stage decisions do not waive this check.
 Escalation delivery
 uses `reports/status/events/escalations.jsonl`. Drill events use the ignored
 `reports/status/drills/drill_events.jsonl`; they are never compliance evidence.
@@ -113,6 +116,9 @@ matching gate staging changelog entry without editing either version file.
 
 ## Integration hand-offs and limits
 
+- The gate job needs full git history (`fetch-depth: 0`). With an active lock,
+  a shallow repository reports `prereg_history_shallow`; no claims are
+  grandfathered from incomplete history.
 - The runtime owner must call the shared lock validator and regenerate the
   disclosure after journaled changes to disclosed facts, and commit the activated
   lock. It must separate
