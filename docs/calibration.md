@@ -97,6 +97,14 @@ authority requires real held-out outcomes under an owner-prepared corpus.
 
 **The journal is the authority on what has been read; the case file is only a statement of intent.** Whether a case is spent, and by whom, is decided from journal events and content hashes, never from fields in `case.json` that a person or the tool can rewrite. And nothing irreversible is journaled until every check that can be made without reading panel output has passed.
 
+**The counted score is the minimum over other vendors.** Self-judgments stay in the record and never count in v2 consensus.
+
+**A missing seat counts against the panel.** It supplies no vote or concern, can only lower recall, and too few voting vendors makes applicable verdicts fail.
+
+**A grade never confers decision-forecast authority.** Graded outcomes measure fault-finding and focus only.
+
+**Prospective test evidence requires `anchored`.** Journal-only ordering remains development evidence, regardless of timestamps.
+
 ## Freeze, amendments and spent cases
 
 The frozen protocol hash is SHA-256 of sorted, compact JSON excluding only
@@ -122,17 +130,22 @@ snapshot (`duplicate_case_content`, with that id). Freeze also refuses duplicate
 within a protocol when either listing is test, regardless of listing order.
 These hashes remain in the journal even if a case directory is removed.
 
+For prospective attachments, a later case sharing an attached decision-document
+hash with an earlier case is scored as development with reason
+`content_read_earlier`; it is not refused and never counts toward test authority.
+The earlier case keeps its evidence role.
+
 Before binding, metadata-only checks require an existing run directory and a
 regular `plan.json`, refuse symlinks and non-regular entries throughout the tree,
 and require every entry to resolve inside the corpus. The actor is resolved
 before binding, falling back to the numeric user id if its name is unavailable.
 An output equal to or inside the run is refused (`output_inside_run`). These
 preflight failures journal nothing, so correcting a path permits a fresh attempt.
-Exact seat-directory names are only available by parsing the run's `plan.json`;
-under the no-run-file-read preflight constraint, that validation still occurs
-after binding. This constraint conflict remains for the owner to resolve.
+The pre-seat `plan.json` and `inputs.json` and invocation lifecycle metadata are
+checked before binding. This closes the original preflight constraint conflict;
+no report is read until the attempt is bound and sealed.
 
-Before the first run-byte read, `run_bound` binds the resolved run directory's
+Before the first panel-output byte read, `run_bound` binds the resolved run directory's
 identity (SHA-256 of its absolute UTF-8 path) to the protocol and case. `spent`
 records that protocol, run hash, actor and document hashes; a manual spend records
 null protocol and run hashes. The first spend is irreversible. Immediately after
@@ -334,3 +347,309 @@ only the frozen held-out raw-forecast bar confers forecast authority here.
 Generated scores, calibration, authority and Markdown reports are byte-stable for
 unchanged evidence. The audit journal and invocation timing intentionally record
 actual events and are not byte-stable.
+
+## What version 2 adds, and what it does not claim
+
+Version 2 adds graded outcomes, pending prospective outcomes, consensus judgments
+that exclude the report writer's vendor, and incomplete panels. It also binds an
+owner-set size and interfaces with sources, keys, analysis, prospective and pilot.
+The six new schemas are `calibration_case_v2`, `calibration_key_v2`,
+`calibration_protocol_v2`, `calibration_scores_v2`, `panel_authority_v2` and
+`calibration_outcome_v1`. No version 1 schema changed. Documents select their own
+schema; protocol, case and key versions must agree (`mixed_schema_versions`).
+`MEASURE_SETS[1]` preserves the original definitions; `MEASURES` remains its
+compatibility alias. Version 2 requires `MEASURE_SETS[2]` verbatim. Changing code
+cannot reinterpret a frozen protocol's measures.
+
+The journal remains an audit trail against ordinary mistakes and against choosing
+among attempts through this tool. It is not protection against a corpus owner who
+rewrites private files or appends events by hand; version 2 adds consumers of events
+that other modules write, and inherits that limit for each of them. The consensus
+rule removes self-judgment from every counted score; it does not make a scorer's
+semantic judgment correct. The missing-seat rule makes an incomplete panel count
+against the panel; it does not detect a seat removed before the tool saw the run,
+beyond what the panel's own validation detects. The core records the order of
+sealing and outcome as other modules journal it; what that order proves to a third
+party is stated by lane m7b-prospective, not here.
+
+### Cases, keys and frozen choices (rules 1–3)
+
+A v2 case keeps the mode, venue, round, split, spending state, separate manuscript
+and decision provider allowlists, and manuscript path/hash. Each decision document
+adds a role matching `^[a-z][a-z_]*$`. Optional `source` holds `source_id`, `item_id`,
+`version`, `record_sha256`, nullable integer `draw_position`, and nullable date
+`manuscript_public_since`. The core stores that object without interpreting it.
+
+`timing: retrospective` requires a known outcome, decision documents and a key.
+An outcome of kind `decision` has one of the five `realised_outcome` values and a
+`decision_date`. An outcome of kind `graded` has `grades` and `decision_date`, and
+has no realised decision. Each grade dimension has nonempty `terms` and a `level`.
+The protocol's `graded.scales` orders levels lowest first; `reduce` is `lowest`.
+Every declared dimension must occur in each known case. Unknown terms refuse with
+`unknown_grade_term`; a level other than the lowest term refuses with
+`grade_level_mismatch`. A grade is never converted to a decision category.
+
+`timing: prospective` keeps `outcome.status: pending` and an empty decision-document
+list in case.json permanently. No key may exist at freeze. Its snapshot has
+`key_sha256: null` and an empty decision-document map. Later attachments leave
+case.json's scientific fields unchanged.
+
+Keys add `preparation.method` (`manual` or `model`) and `preparation.fixture`.
+Model preparation additionally requires vendor, backend, family alias, nullable
+effort, instruction/prompt/output hashes, attempt (1–3), and registry hash. Its
+vendor must agree with the panel backend. Grounds may be empty. `check_key` checks
+unique ground ids, document references, exact UTF-8 quote hashes and substrings,
+no line breaks, the frozen character bounds, and `max_grounds`. When
+`decisive_roles` exists, every ground's flag must equal membership of its document
+role (`decisive_flag_mismatch`). `require_decisive` requires a decisive ground
+(`no_decisive_grounds`). Without that requirement, no decisive ground makes
+fault-finding inapplicable; no grounds makes focus inapplicable too. The core
+stores `preparer_rotation`, `max_attempts` and the nullable key-instruction hash
+for m7b-keys, without enforcing a preparation process.
+
+Every v2 protocol states one `outcome_kind` and one `timing`, matched by all cases
+(`case_kind_mismatch`). `harness_binding.instructions_version` explicitly selects
+`v1` or `v2`; `current_binding(profiles, version)` hashes the selected text and
+includes the version in its result. Omitting the second argument preserves the
+v1 binding's shape and selects the first instruction text. `referee_modeling`
+requires v2 instructions. Recorded plan/input versions and instruction, profile
+and models hashes must match (`run_binding_mismatch`). Report schema bytes remain
+pinned separately. Reviewer instructions, report schema and venue files are unchanged.
+
+The roster adds backend, family alias, nullable effort and a fixture path exactly
+when backend is `mock`. Every completed counted seat must match backend, alias,
+effort and, for mock seats, its resolved fixture path (`roster_setting_mismatch`).
+One valid seat is allowed per roster `(role, vendor)` pair. `roster_rule` sets
+`min_vendors_voting`, at least two. Decision protocols require `outcome_groups`,
+`base_rates`, `calibration` and all forecast bars; graded protocols refuse them.
+`graded` exists exactly for graded protocols; `prospective` exists exactly for
+prospective protocols. `prospective` records a nonnegative `order_margin_hours`
+and a nonempty anchor list with name, kind, URL, CA path/hash and optional chain
+path/hash. The core validates their shape, not external anchors.
+
+`spend` records positive `max_cases`, `max_seat_runs`, `set_by`, UTC `set_at` and
+`approval_sha256`. Freeze refuses more cases or case-count times roster-size than
+those bounds (`size_exceeds_spend`). The approval hash is stored for m7b-pilot;
+the core does not interpret it or enforce launch spending.
+
+Optional `population` records source id and definition, sampling-plan, listing,
+draw and selection hashes plus `selection_path`. Freeze requires a
+`selection_complete` event with the selection hash, matching bytes at a path
+inside the corpus, and equality between selected case ids and protocol test ids
+(`selection_mismatch`). `controls.required` may be empty. `analysis` is an opaque
+object included in the protocol hash.
+
+### Incomplete panels and consensus (rules 4–5)
+
+Version 1 still requires strict panel validation. Version 2 uses the panel's
+non-strict `summarize`: excluded seats contribute no vote or concern. Rows list
+missing roster seats with id, role, vendor and recorded status. Run-level errors
+and invalid evidence recorded as completed still refuse. Known pre-output
+run-level faults refuse before journaling. A completed seat's invalid output is
+sealed before refusal, preserving the spent attempt.
+
+Fewer voting vendors than the frozen minimum makes the case unscorable. `judge`
+writes `case_unscorable` once and returns status `unscorable`, exit 0, without any
+scorer call. Its applicable verdicts fail; applicable recall and focus are zero.
+Any unscorable applicable test case prevents forecast authority across cases.
+Otherwise probabilities average within completed roster vendors, then equally
+across those vendors. Recall uses maxima over completed seats as in v1. Removing
+a seat cannot improve recall. Missing seats are never retried by this core.
+
+Freeze pins scorer registry bytes and `SCORER_INSTRUCTION_SHA256`. Every scoring
+pass has a label and scorer; providers are derived from `venue_panel.BACKENDS`
+when a backend is specified, never from pass labels. Legacy fixture scorers keep
+their declared simulated provider. All non-fixture v2 scorers must be
+`panel_backend`; an unrestricted non-fixture argv scorer is refused. Providers
+must differ across passes and each roster vendor needs the frozen minimum number
+of other-vendor judges (`insufficient_cross_vendor_judges`). `judge` requires the
+listed label/scorer pair (`pass_not_in_protocol`) and unchanged registry bytes
+(`scorers_changed`). `score` requires every listed pass (`missing_pass`).
+
+For each completed seat and ground, the counted score is the minimum verified
+score from passes of other vendors. The own-vendor judgment remains evidence and
+is never counted. Recall is the best counted score per ground, averaged over
+decisive/all grounds, pooled and separately by vendor. A focus concern matches
+only when its seat/ground counted score is positive and an other-vendor verified
+positive judgment names that concern. Different judges can name different
+concerns; their distinct matching top-three ids count, divided by three.
+
+Agreement is the fraction of completed seat/ground pairs for which all
+other-vendor scores agree. Any unequal pair makes its ground contested. The
+self-judgment diagnostic is the own-vendor verified score minus counted score,
+averaged over that vendor's own seat/ground pairs; it is null without own pairs.
+Only `consensus` carries verdicts. Per-pass recall, focus, scorer identity, fixture
+flag and discarded-judgment reasons remain descriptive evidence.
+
+The exact v2 measure definitions are the five strings in `MEASURE_SETS[2]`:
+
+```json
+{
+  "decision": "For decision outcomes only: mean within each vendor with a valid roster seat, then equal mean across those vendors; missing seats do not vote.",
+  "proper_scores": "For known decision outcomes only: grouped Brier=sum((p_g-1[g=observed])^2); logarithmic=-ln(max(1e-15,p_observed)); skill=base score minus panel score.",
+  "ground_recall": "Count each seat-ground score as the minimum verified score from other-vendor passes; best counted score per ground over completed seats, averaged over decisive or all grounds, pooled and per vendor; unscorable recall is zero.",
+  "focus": "A top-three concern matches only if its seat-ground counted score is positive and another-vendor pass names that concern positively; per-seat fractions pooled by equal vendor means over completed seats; unscorable focus is zero.",
+  "agreement": "Fraction of completed seat-ground pairs whose other-vendor scores are all equal; list contested grounds; self-judgment diagnostic is own-vendor score minus counted score averaged over own seat-ground pairs; verdicts use consensus only."
+}
+```
+
+### Blind calls and binding (rules 6–7)
+
+These public functions live in `scripts/calibration.py`:
+
+| Signature | Return |
+|---|---|
+| `blind_call(backend, model_alias, effort, prompt, timeout_seconds, record_dir)` | `(text, metadata)`; failure writes evidence and raises a fixed-code `Refusal` |
+| `bind_run(corpus, protocol, case_id, run)` | `(resolved_run_path, run_sha256)`; preflights, binds, spends and seals without needing a key or reading a report |
+| `run_content_sha256(run)` | SHA-256 string over canonical sorted relative-file/hash mapping, excluding derived root `summary.json` |
+| `scorer_payload(key, reports)` | Exact `{instruction, grounds, reports}` object sent by `judge` |
+| `verify_judgments(raw, key, reports)` | `(verified, discarded)` with the unchanged quote verification rules |
+| `counted_scores(pass_records, seats, key, min_cross_vendor_judges=1)` | List of `{ground_id, seat_id, score}` using other-vendor minima; pass records are label-to-record mappings |
+| `check_key(key, documents, key_rules)` | Validated key, or refusal; documents are `{id: {role, text}}`; `Corpus.case` uses this checker |
+
+`blind_call` is shared with m7b-keys, m7b-analysis and m7b-pilot. It accepts
+`claude`, `codex` and `grok`, uses the panel's exact backend argv builders and
+invoke functions, and runs in a fresh neutral temporary working directory.
+It checks the panel model/effort allowlist, routing overrides and ancestor context
+markers. Prompts travel on stdin for Claude/Codex and in the panel's transient
+prompt file for Grok; no prompt text is inserted into argv. Grok discovery uses
+`prepare_grok`; its init must declare no tools or active MCP connection. Codex
+reuses `audit_codex`; any command or other disallowed event fails the call.
+No host isolation beyond the panel's labels is claimed.
+
+The private record directory must be inside an owner-only corpus, located by its
+`cases/` ancestor. It contains `raw.txt`, `stderr.txt`, extracted `output.txt`,
+`meta.json`, and backend-created files such as Codex's last message. Metadata
+records backend, vendor, alias, effort, resolved models when supplied (otherwise
+an empty list), cost when supplied (otherwise null), argv as journaled (Grok's
+prompt-file path elided), applied settings, working-directory path, isolation,
+host-configuration label, prompt/output hashes, status, exit status and elapsed
+seconds. Failures retain partial raw output and metadata. These files may contain
+private text. `judge_start.argv` is empty for a `panel_backend` call because the
+neutral directory does not yet exist; `judge_end.argv` is its actual normalized
+launch argv. The judgment pins the metadata hash; scoring rechecks raw, extracted
+text, metadata and prompt hashes as well as replaying quote verification.
+The registry adds `anthropic_blind` (Claude/fable/high), `openai_blind`
+(Codex/default/null), and `xai_blind` (Grok/default/xhigh). Legacy entries without
+`kind` retain v1 behavior; v2 permits them only as fixtures.
+
+Before reading any run byte, binding requires a `panel_launched` for the protocol
+and case (`run_not_launched_by_runner`) and that run must be the first launched
+(`run_not_first_launched`). A run bound to another case refuses. Every directory
+must be listable/searchable, every file readable, and the case directory writable;
+the walker raises on errors. Symlinks and nonregular entries refuse. All inputs
+and outputs remain inside the private corpus, and output inside a run refuses.
+`score` rejects repeated run directories before processing any case.
+
+The panel's `plan.json` and `inputs.json`, which exist before seats run, are read
+before binding to check venue, harness hashes, selected instruction version,
+planned manuscript content and vendor permissions. Invocation lifecycle records must
+show one start and one end per planned seat and every seat must have metadata;
+a run still in progress refuses without spending. Unplanned report paths refuse
+without reading their contents. After those checks, `run_bound`, `spent` and
+`run_sealed` preserve the existing irreversible attempt rule. Sealing reads output
+bytes before parsing or summarizing them. A later byte-identical development copy
+cannot de-verify an already-bound test case: duplicate checks ignore other-id
+events after that case's first binding; earlier duplicates still refuse. Attached
+decision-document duplicates are checked in attachment sequence too.
+
+### Prospective attachment and eligibility (rule 8)
+
+Outcome bytes live at `cases/<id>/outcome.json`, validated by
+`calibration_outcome_v1`. Known outcomes require kind, matching decision or grade
+fields, decision date, UTC source-publication date/time and decision documents
+with roles. Outcomes also record `provenance` (`adapter` or `manual`) and a list of
+fetch-record hashes, possibly empty. A `no_decision` outcome requires a reason
+and no realised outcome, grade, date or decision document. It needs no key or
+judgment. Its development row keeps the completed panel's probabilities.
+
+Only `outcome_attached` and `key_attached` pins make outcome/key files count.
+Edited bytes refuse with `attached_outcome_changed` or `attached_key_changed`.
+Attached decision documents retain exact hashes and duplicate-content checks.
+`judge` requires both attachments before binding/invoking (`outcome_pending`).
+Scoring requires every case to have known outcome/key and every listed pass (or
+an unscorable record), to have a `no_decision` attachment, or to be listed in the
+seal's `not_run`. A not-run case has no bound run, attachment or run mapping and
+produces a development row with reason `not_run`. Any pending case refuses the
+whole score. Rows keep attachment provenance and `order_evidence`.
+
+A prospective test row must first satisfy the existing bound-test-attempt rule.
+It additionally requires exactly one protocol seal listing its manuscript, run
+and sealed content hashes; exactly one later outcome attachment with
+`order_evidence: anchored`; a following key attachment; and every `judge_start`
+after that key. All comparisons use journal sequence, never timestamps. Otherwise
+it is development with `seal_missing`, `outcome_not_after_seal` (including
+`violated`), `order_not_anchored` for `journal_only`, or
+`judged_before_key_attached`. `no_decision` and `not_run` are always development.
+The core does not seal, anchor, fetch, attach or assess the external order proof;
+m7b-prospective owns those operations and claims.
+
+### Verdicts and authority (rule 9)
+
+Each case's fault-finding, focus and forecast verdict is `pass`, `fail` or
+`not_applicable`. Overall passes when at least one component applies and all
+applicable ones pass; none applicable yields `not_applicable`. Graded rows have
+no decision measure, proper loss or skill, and forecast is inapplicable.
+`calibrate` refuses them with `outcome_kind_not_decision`. Cases without a
+known realised decision are excluded from recalibration.
+
+Across cases, each capability uses only applicable rows and the frozen
+`min_cases`; too few gives `fail` with reason `insufficient_cases`. Graded forecast
+remains `not_applicable` across cases. Fault bars keep decisive recall and passing
+case fraction; focus uses passing case fraction; forecast additionally requires
+positive mean skill above both frozen minima and no unscorable applicable case.
+Authority recomputes those bars on test rows within each mode/venue scope, using
+consensus only. Development rows remain descriptive evidence.
+
+V2 authority records use `panel_authority_v2`; v1 still writes v1. Graded forecast
+entries always say advisory with reason `no_decision_outcome`. Fault-finding bars
+may pass independently. If controls are required, fault-finding authority also
+requires an `analysis_complete` after the latest `score_complete`, matching the
+protocol and canonical score hash. Every matching `analysis_complete` event for
+that score must mark every required control `pass`; any failure means
+`control_not_passed` for that score, regardless of later passes. A new attempt
+requires a score with a different hash; re-issuing an identical score does not
+clear a failure. `authority show` rechecks this condition and reads
+both schema versions. Mock seats, fixture scorers and fixture keys force advisory
+`mock_evidence`, regardless of bars. Required-control and graded-forecast reasons
+take precedence when those conditions also hold. Unchanged scores, authority and
+Markdown reports are byte-stable; journal events retain actual sequence/timing.
+
+### Journal interfaces
+
+All original event fields in the table above remain. V2 adds the following event
+and consumes these six events from other lanes. Their hash fields use file bytes
+unless explicitly noted; the core never treats timestamp ordering as sealing proof.
+
+| Event | Direction and additional fields |
+|---|---|
+| `case_unscorable` | Core writes once: `protocol_sha256`, `case_id`, `run_sha256`, `reason: insufficient_vendors` |
+| `panel_launched` | Consumes from pilot: `protocol_sha256`, `case_id`, `run_sha256`, `run_path`, `seat_count`, `plan_sha256`, `harness_code_sha256`; first matching event binds the allowed run identity |
+| `selection_complete` | Consumes from sources: `selection_sha256`; sources may include further source/selection provenance, which the core does not interpret |
+| `prospective_seal` | Consumes: `protocol_sha256`, `digest`, `cases` (each `case_id`, `manuscript_sha256`, `run_sha256`, `content_sha256`), `not_run` (case ids; `{case_id}` records are also accepted) |
+| `outcome_attached` | Consumes: `protocol_sha256`, `case_id`, `outcome_sha256`, `decision_document_sha256` (id-to-hash map), nullable `source_published_at`, `order_evidence` (`anchored`, `journal_only`, `violated`), `seal_sequence`, nullable `anchor_sequence` |
+| `key_attached` | Consumes: `protocol_sha256`, `case_id`, `key_sha256` |
+| `analysis_complete` | Consumes: `protocol_sha256`, `score_sha256` (canonical JSON hash), `sha256`, `path`, `controls` (name-to-`pass`/`fail` map) |
+
+Pilot also writes `panel_finished`; this core does not consume it or define its
+fields. Completion is checked against the panel's own paired lifecycle evidence.
+No external event is written by the core on another lane's behalf.
+
+### Rule-to-test index
+
+All tests use invented documents, mock seats, fixture judgments or stubbed child
+processes. No test invokes a live model or uses the network. The 48 pre-existing
+test methods remain unchanged.
+
+| Rule | Implementation | Added test coverage in `CalibrationV2Test` |
+|---|---|---|
+| 0 | `validate`, `load_protocol`, `load_protocol_v2`, `MEASURE_SETS` | `test_v2_measures_and_v1_meaning`, mixed-version tests; unchanged `CalibrationTest` |
+| 1 | `Corpus.case`, `check_outcome` | case shape/kind tests, pending freeze, all-mode graded/prospective tests |
+| 2 | `check_key`, `decision_documents` | `test_key_rules_each_refusal`, empty/no-decisive applicability tests |
+| 3 | `load_protocol_v2`, `freeze_v2_checks`, `freeze`, `prepare_run` | protocol cross-field, grade-term, population-selection, spend, roster/version tests |
+| 4 | `prepare_run`, `judge`, `measures_v2`, `aggregate_v2` | missing-seat hand calculation, unscorable no-invocation, run-level/completed-evidence refusals |
+| 5 | `counted_scores`, `score_v2`, `verdict_v2` | counted minimum/self-bias/distinct focus, contested diagnostics hand calculation, registry/pass/missing-pass tests |
+| 6 | `blind_call`, `scorer_payload`, `verify_judgments` | backend builders, actual invokers with child stubs, Codex-command/Grok-tools/routing/context refusals, scorer replay |
+| 7 | `launch_check`, `preflight_run`, `run_inputs`, `bind_run`, `run_content_sha256` | launch-order, access, unfinished run, duplicate run mapping, wrong case, raising walker tests |
+| 8 | `attached_case`, `prospective_split`, `score_v2` | all six development reasons, all-mode test path, sequence order, pending second case, edited attachments |
+| 9 | `verdict_v2`, `aggregate_v2`, `authority`, `authority_show`, `report_v2` | graded authority, controls absent/failed/old, fixture key, byte stability, graded calibrate refusal |

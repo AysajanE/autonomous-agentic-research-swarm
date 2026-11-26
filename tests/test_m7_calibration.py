@@ -173,6 +173,13 @@ class CalibrationTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(cal.Refusal, "corpus_required"):
             cal.Corpus()
 
+    def test_non_object_key_refuses_freeze(self):
+        for key in ([], None):
+            cal.write(self.home / "cases/invented_empirical/key.json", key)
+            self.assertEqual(self.cli("protocol", "freeze", "--protocol", self.protocol_path),
+                             (1, "", "calibration: invalid_calibration_key\n"))
+            self.assertEqual(self.corpus.events(), [])
+
     def test_key_quotes_declaration_and_cross_field_checks(self):
         path = self.home / "cases/invented_empirical/key.json"
         key = cal.read(path)
@@ -971,6 +978,857 @@ class CalibrationTest(unittest.TestCase):
     def test_routing_environment_is_cleared_for_judging(self):
         self.assertFalse(any(k in os.environ for names in cal.panel.ROUTING_OVERRIDES.values() for k in names))
         self.assertTrue(cal.read(cal.SCORERS)["mock"].get("fixture"))
+
+
+    def test_later_development_duplicate_does_not_revoke_v1_authority(self):
+        self.protocol["cases"] = self.protocol["cases"][:1]
+        self.scored()
+        cid = self.protocol["cases"][0]["case_id"]
+        path = self.base / "authority.json"
+        cal.authority(self.corpus, self.protocol_path, self.base / "scores", path)
+        duplicate = self.home / "cases/later_copy"
+        shutil.copytree(self.home / "cases" / cid, duplicate)
+        case, key = cal.read(duplicate / "case.json"), cal.read(duplicate / "key.json")
+        case.update(id="later_copy", split="development", spent_at=None)
+        key["case_id"] = "later_copy"
+        cal.write(duplicate / "case.json", case)
+        cal.write(duplicate / "key.json", key)
+        protocol = {**self.protocol, "id": "later", "cases": [{"case_id": "later_copy", "split": "development"}]}
+        other = self.home / "later.json"
+        cal.write(other, protocol)
+        cal.freeze(self.corpus, other)
+        self.corpus.spent("later_copy", "synthetic copy observed later")
+        self.assertTrue(cal.authority_show(path, self.protocol["harness_binding"], self.corpus)["verified"])
+        row = cal.score(self.corpus, self.protocol_path, self.runs, self.base / "scores")["cases"][0]
+        self.assertEqual((row["split"], row["split_reason"]), ("test", "bound_test_attempt"))
+
+
+    def test_non_object_case_is_reported_invalid_without_traceback(self):
+        cid = self.protocol["cases"][0]["case_id"]
+        cal.write(self.home / "cases" / cid / "case.json", [])
+        status, output, error = self.cli("corpus", "check")
+        self.assertEqual(status, 1)
+        self.assertEqual(json.loads(output)["errors"], [{
+            "case_id_sha256": cal.digest(cid.encode()), "error": "invalid_calibration_case"}])
+        self.assertEqual(error, "")
+
+    def test_v1_external_planned_document_still_binds(self):
+        self.protocol["cases"] = self.protocol["cases"][:1]
+        cid = self.protocol["cases"][0]["case_id"]
+        external = self.base / "external_manuscript.txt"
+        shutil.copyfile(self.home / "cases" / cid / "manuscript.txt", external)
+        self.freeze()
+        run_plan = cal.panel.run_plan
+
+        def external_plan(path):
+            plan = cal.read(path)
+            for seat in plan["seats"]:
+                seat["document"] = str(external)
+            cal.write(path, plan)
+            return run_plan(path)
+
+        with mock.patch.object(cal.panel, "run_plan", side_effect=external_plan):
+            run = self.run_case(cid)
+        case = cal.read(self.home / "cases" / cid / "case.json")
+        self.assertTrue(all(cal.read(run / sid / "meta.json")["document_sha256"] == case["manuscript"]["sha256"]
+                            for sid in ("a", "b", "c")))
+        self.assertEqual(cal.bind_run(self.corpus, self.protocol, cid, run)[0], run)
+        self.assertEqual(len([e for e in self.corpus.events() if e["event"] == "run_bound"]), 1)
+
+
+class CalibrationV2Test(unittest.TestCase):
+    # Reuse the unchanged v1 fixture builder, never its test methods.
+    make_case = CalibrationTest.make_case
+    make_protocol = CalibrationTest.make_protocol
+    cli = CalibrationTest.cli
+    freeze = CalibrationTest.freeze
+
+    def setUp(self):
+        CalibrationTest.setUp(self)
+        self.original_keys = {}
+        for row in self.fixture["cases"]:
+            cid = row["id"]
+            home = self.home / "cases" / cid
+            case, key = cal.read(home / "case.json"), cal.read(home / "key.json")
+            self.original_keys[cid] = key
+            case.update(schema_version=2, timing="retrospective", outcome={"kind": "graded", "status": "known",
+                "grades": {"quality": {"terms": ["high", "low"], "level": "low"}}, "decision_date": case.pop("decision_date")})
+            case.pop("realised_outcome")
+            case["decision_documents"][0]["role"] = "editor"
+            case["providers_allowed"] = {k: ["anthropic", "openai", "xai"] for k in ("manuscript", "decision")}
+            key.update(schema_version=2, preparation={"method": "manual", "fixture": False})
+            cal.write(home / "case.json", case)
+            cal.write(home / "key.json", key)
+        for sid, backend in (("judge_a", "claude"), ("judge_o", "codex"), ("judge_x", "grok")):
+            self.config[sid] = {**self.config["mock"], "backend": backend, "provider": "ignored_label"}
+        cal.write(self.config_path, self.config)
+        self.protocol.update(schema_version=2, measures=cal.MEASURE_SETS[2],
+            harness_binding=cal.current_binding(["invented_venue"], "v2"), outcome_kind="graded", timing="retrospective",
+            roster_rule={"min_vendors_voting": 2},
+            scoring={"rule": "cross_vendor_min", "passes": [{"label": s, "scorer": s} for s in ("judge_a", "judge_o", "judge_x")],
+                     "min_cross_vendor_judges": 2, "scorers_sha256": cal.digest(self.config_path.read_bytes()),
+                     "instruction_sha256": cal.SCORER_INSTRUCTION_SHA256},
+            key_rules={"require_decisive": True, "max_grounds": 10, "quote_min_chars": 20, "quote_max_chars": 500,
+                       "preparer_rotation": [], "max_attempts": 1, "instruction_sha256": None},
+            graded={"scales": {"quality": ["low", "high"]}, "reduce": "lowest"},
+            spend={"max_cases": 3, "max_seat_runs": 9, "set_by": "synthetic_owner", "set_at": "2026-01-01T00:00:00Z", "approval_sha256": "0" * 64},
+            controls={"required": []}, analysis={})
+        self.decision_fields = {k: self.protocol.pop(k) for k in ("outcome_groups", "base_rates", "calibration")}
+        self.forecast_bars = {}
+        for section, fields in (("per_case", ("group_probability_min", "brier_skill_min", "log_skill_min")),
+                                ("across_cases", ("brier_skill_min", "log_skill_min"))):
+            self.forecast_bars[section] = {k: self.protocol["pass_bar"][section].pop(k) for k in fields}
+        for i, seat in enumerate(self.protocol["seat_roster"]):
+            seat.update(backend="mock", model_alias="default", effort=None, fixture=f"fixture_report_{i}.json")
+        self.failed = set()
+
+    def one_case(self):
+        self.protocol["cases"] = self.protocol["cases"][:1]
+        return self.protocol["cases"][0]["case_id"]
+
+    def prospective(self):
+        self.protocol.update(outcome_kind="decision", timing="prospective", **self.decision_fields)
+        self.protocol.pop("graded")
+        self.protocol["prospective"] = {"order_margin_hours": 0, "anchors": [{"name": "fixture", "kind": "fixture", "url": "https://example.invalid", "ca_path": "fixture.pem", "ca_sha256": "0" * 64}]}
+        for section, bars in self.forecast_bars.items():
+            self.protocol["pass_bar"][section].update(bars)
+        for row in self.fixture["cases"]:
+            home = self.home / "cases" / row["id"]
+            case = cal.read(home / "case.json")
+            case.update(timing="prospective", outcome={"kind": "decision", "status": "pending"}, decision_documents=[])
+            cal.write(home / "case.json", case)
+            (home / "key.json").unlink()
+
+    def run_case(self, cid, launch=True, suffix=""):
+        case_home = self.home / "cases" / cid
+        seats = []
+        for i, (sid, vendor, report) in enumerate(zip(("a", "b", "c"), ("anthropic", "anthropic", "openai"), self.fixture["reports"])):
+            path = self.home / f"fixture_report_{i}.json"
+            cal.write(path, {} if sid in self.failed else report)
+            seats.append({"id": sid, "role": report["role"], "backend": "mock", "vendor": vendor, "model_alias": "default",
+                          "fixture": str(path), "document": str(case_home / "manuscript.txt"), "document_providers_allowed": [vendor]})
+        run = self.home / "runs" / (cid + suffix)
+        plan = {"venue": "invented_venue", "instructions_version": "v2", "seats": seats, "out_dir": str(run)}
+        path = self.home / (cid + suffix + "_plan.json")
+        cal.write(path, plan)
+        if launch:
+            self.corpus.journal("panel_launched", protocol_sha256=cal.protocol_hash(self.protocol), case_id=cid,
+                run_sha256=cal.digest(str(run.resolve()).encode()), run_path=str(run), seat_count=3,
+                plan_sha256=cal.digest(path.read_bytes()), harness_code_sha256=cal.digest(Path(cal.panel.__file__).read_bytes()))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cal.panel.run_plan(path), int(bool(self.failed)))
+        self.runs[cid] = run
+        return run
+
+    def judged(self, cid, run):
+        for p in self.protocol["scoring"]["passes"]:
+            cal.judge(self.corpus, self.protocol_path, cid, run, p["scorer"], self.home / "judgments" / (cid + p["label"]), p["label"])
+
+    def scored(self):
+        self.freeze()
+        for c in self.protocol["cases"]:
+            cid = c["case_id"]
+            self.judged(cid, self.run_case(cid))
+        return cal.score(self.corpus, self.protocol_path, self.runs, self.base / "scores")
+
+    def seal(self, not_run=()):
+        h = cal.protocol_hash(self.protocol)
+        runs = [e for e in self.corpus.events() if e["event"] == "run_sealed" and e["protocol_sha256"] == h]
+        return self.corpus.journal("prospective_seal", protocol_sha256=h, digest="0" * 64,
+            cases=[{"case_id": e["case_id"], "manuscript_sha256": cal.read(self.home / "cases" / e["case_id"] / "case.json")["manuscript"]["sha256"],
+                    "run_sha256": e["run_sha256"], "content_sha256": e["content_sha256"]} for e in runs], not_run=list(not_run))
+
+    def attach(self, cid, order="anchored", no_decision=False):
+        h = cal.protocol_hash(self.protocol)
+        home = self.home / "cases" / cid
+        outcome = {"schema_version": 1, "case_id": cid, "status": "known", "kind": "decision", "realised_outcome": "accept",
+                   "decision_date": "2026-01-01", "source_published_at": "2026-01-01T00:00:00Z",
+                   "decision_documents": [{"id": "D1", "path": "decision.txt", "sha256": cal.digest((home / "decision.txt").read_bytes()), "role": "editor"}],
+                   "provenance": "manual", "fetch_record_sha256": []}
+        if no_decision:
+            for name in ("realised_outcome", "decision_date", "source_published_at"):
+                outcome.pop(name)
+            outcome.update(status="no_decision", no_decision_reason="No synthetic decision.", decision_documents=[])
+        cal.write(home / "outcome.json", outcome)
+        seals = [e for e in self.corpus.events() if e["event"] == "prospective_seal"]
+        self.corpus.journal("outcome_attached", protocol_sha256=h, case_id=cid, outcome_sha256=cal.digest((home / "outcome.json").read_bytes()),
+            decision_document_sha256={d["id"]: d["sha256"] for d in outcome["decision_documents"]}, source_published_at=outcome.get("source_published_at"),
+            order_evidence=order, seal_sequence=seals[-1]["sequence"] if seals else None, anchor_sequence=None)
+        if not no_decision:
+            key = {**self.original_keys[cid], "schema_version": 2, "preparation": {"method": "manual", "fixture": False}}
+            cal.write(home / "key.json", key)
+            self.corpus.journal("key_attached", protocol_sha256=h, case_id=cid, key_sha256=cal.digest((home / "key.json").read_bytes()))
+
+    def assert_refused_unchanged(self, code, function):
+        before = self.corpus.events()
+        with self.assertRaisesRegex(cal.Refusal, code):
+            function()
+        self.assertEqual(before, self.corpus.events())
+
+    def test_v2_measures_and_v1_meaning(self):
+        self.protocol["measures"] = cal.MEASURE_SETS[1]
+        self.assert_refused_unchanged("unsupported_measure_definition", self.freeze)
+        v1 = CalibrationTest.make_protocol(self)
+        v1["measures"] = cal.MEASURE_SETS[2]
+        cal.write(self.protocol_path, v1)
+        with self.assertRaisesRegex(cal.Refusal, "unsupported_measure_definition"):
+            cal.load_protocol(self.corpus, self.protocol_path, frozen=False)
+
+    def test_synthetic_graded_all_modes_and_hand_figures(self):
+        result = self.scored()
+        self.assertEqual({r["research_mode"] for r in result["cases"]}, {"empirical", "modeling", "hybrid"})
+        for row in result["cases"]:
+            m = row["consensus"]
+            self.assertIsNone(row["decision"])
+            self.assertIsNone(row["skill"])
+            self.assertEqual(m["verdict"]["decision_forecast"], "not_applicable")
+            self.assertEqual(m["ground_recall"]["pooled"]["decisive"], 1)
+            self.assertAlmostEqual(m["ground_recall"]["pooled"]["all"], 5/6)
+            self.assertAlmostEqual(m["focus"]["pooled"], 5/12)
+            self.assertEqual(m["agreement"]["fraction"], 1)
+            self.assertEqual(m["self_judgment_diagnostic"], {"anthropic": 0, "openai": 0, "xai": None})
+            self.assertTrue(all("verdict" not in p for p in row["passes"].values()))
+        with self.assertRaisesRegex(cal.Refusal, "outcome_kind_not_decision"):
+            cal.calibrate(self.corpus, [self.base / "scores"], self.base / "calibration.json")
+
+    def test_protocol_cross_field_refusals(self):
+        original = copy.deepcopy(self.protocol)
+        mutations = [
+            (lambda p: p.update(graded=None), "invalid_calibration_protocol"),
+            (lambda p: p.update(outcome_groups=self.decision_fields["outcome_groups"]), "invalid_outcome_configuration"),
+            (lambda p: p["pass_bar"]["per_case"].update(group_probability_min=.5), "invalid_outcome_configuration"),
+            (lambda p: p.update(prospective={"order_margin_hours": 0, "anchors": []}), "invalid_calibration_protocol"),
+            (lambda p: p["seat_roster"][0].update(role="referee_modeling") or p["harness_binding"].update(instructions_version="v1"), "modeling_role_requires_v2"),
+            (lambda p: p["spend"].update(max_cases=2), "size_exceeds_spend"),
+            (lambda p: p["spend"].update(max_seat_runs=8), "size_exceeds_spend"),
+            (lambda p: p["scoring"].update(min_cross_vendor_judges=3), "insufficient_cross_vendor_judges"),
+            (lambda p: p["scoring"].update(instruction_sha256="0"*64), "scorer_instruction_changed"),
+            (lambda p: p["key_rules"].update(quote_min_chars=501), "invalid_key_rules")]
+        for mutate, code in mutations:
+            with self.subTest(code=code):
+                self.protocol = copy.deepcopy(original)
+                mutate(self.protocol)
+                self.assert_refused_unchanged(code, self.freeze)
+
+    def test_case_kind_mixed_versions_grade_terms_and_shape(self):
+        cid = self.one_case()
+        path = self.home / "cases" / cid / "case.json"
+        original = cal.read(path)
+        for field, value, code in [("schema_version",1,"invalid_calibration_case"), ("outcome",{"kind":"decision","status":"known","realised_outcome":"accept","decision_date":"2026-01-01"},"case_kind_mismatch")]:
+            case = {**original, field:value}; cal.write(path,case)
+            self.assert_refused_unchanged(code,self.freeze)
+        for level, terms, code in [("high",["low","high"],"grade_level_mismatch"),("low",["unknown"],"unknown_grade_term")]:
+            case=copy.deepcopy(original); case["outcome"]["grades"]["quality"]={"level":level,"terms":terms}; cal.write(path,case)
+            self.assert_refused_unchanged(code,self.freeze)
+        cal.write(path,original)
+        keypath=path.with_name("key.json"); key=cal.read(keypath); key["schema_version"]=1; key.pop("preparation"); cal.write(keypath,key)
+        self.assert_refused_unchanged("mixed_schema_versions",self.freeze)
+
+    def test_key_rules_each_refusal(self):
+        cid=self.one_case(); home=self.home/"cases"/cid
+        key=cal.read(home/"key.json"); case=cal.read(home/"case.json")
+        docs=cal.decision_documents(self.corpus,case,case["decision_documents"])
+        for mutate, rules, code in [
+            (lambda k:None,{"max_grounds":2},"too_many_grounds"),
+            (lambda k:None,{"decisive_roles":["editor"]},"decisive_flag_mismatch"),
+            (lambda k:[g.update(decisive=False) for g in k["grounds"]],{},"no_decisive_grounds"),
+            (lambda k:k["grounds"][0].update(quote="bad\nquote"),{},"invalid_key_quote_length"),
+            (lambda k:None,{"quote_max_chars":21},"invalid_key_quote_length"),
+            (lambda k:k["grounds"][0].update(quote_sha256="0"*64),{},"key_quote_hash_mismatch"),
+            (lambda k:k["grounds"][0].update(document_id="absent"),{},"unknown_ground_document"),
+            (lambda k:k.update(preparation={"method":"model","fixture":False}),{},"invalid_key_preparation")]:
+            with self.subTest(code=code):
+                changed=copy.deepcopy(key); mutate(changed)
+                with self.assertRaisesRegex(cal.Refusal,code): cal.check_key(changed,docs,{**self.protocol["key_rules"],**rules})
+
+    def test_empty_key_and_no_decisive_applicability(self):
+        cid=self.one_case(); self.protocol["key_rules"]["require_decisive"]=False
+        path=self.home/"cases"/cid/"key.json"; key=cal.read(path); key["grounds"]=[]; cal.write(path,key)
+        row=self.scored()["cases"][0]
+        self.assertTrue(all(v=="not_applicable" for v in row["consensus"]["verdict"].values()))
+        self.assertEqual(cal.read(self.base/"scores/scores.json")["aggregate"]["consensus"]["capabilities"]["fault_finding"]["reason"],"insufficient_cases")
+
+    def test_missing_seat_lowers_recall_and_is_listed(self):
+        self.one_case(); self.failed={"a"}; row=self.scored()["cases"][0]
+        self.assertEqual(row["missing_roster_seats"],[{"id":"a","role":"department_editor","vendor":"anthropic","status":"failed"}])
+        self.assertAlmostEqual(row["consensus"]["ground_recall"]["pooled"]["all"],1.5/3)
+        self.assertEqual(row["consensus"]["ground_recall"]["pooled"]["decisive"],.75)
+
+    def test_unscorable_invokes_no_scorer_and_forecast_fails(self):
+        cid=self.one_case(); self.prospective(); self.freeze(); self.failed={"c"}; run=self.run_case(cid)
+        cal.bind_run(self.corpus,self.protocol,cid,run); self.seal(); self.attach(cid)
+        with mock.patch.object(cal.subprocess,"run",side_effect=AssertionError("no scorer")):
+            for _ in range(2):
+                result=cal.judge(self.corpus,self.protocol_path,cid,run,"judge_a",self.home/"unscorable","judge_a")
+                self.assertEqual(result["status"],"unscorable")
+        self.assertEqual(len([e for e in self.corpus.events() if e["event"]=="case_unscorable"]),1)
+        row=cal.score(self.corpus,self.protocol_path,self.runs,self.base/"scores")["cases"][0]
+        self.assertEqual(row["consensus"]["ground_recall"]["pooled"]["all"],0)
+        self.assertEqual(row["consensus"]["focus"]["pooled"],0)
+        self.assertTrue(all(v=="fail" for v in row["consensus"]["verdict"].values()))
+        self.assertEqual(cal.read(self.base/"scores/scores.json")["aggregate"]["consensus"]["decision_forecast"],"fail")
+
+    def test_all_seats_failed_input_are_unscorable_and_score_completes(self):
+        cid = self.one_case()
+        home = self.home / "cases" / cid
+        (home / "manuscript.txt").write_bytes(b"\xffsynthetic invalid UTF-8")
+        case = cal.read(home / "case.json")
+        case["manuscript"]["sha256"] = cal.digest((home / "manuscript.txt").read_bytes())
+        cal.write(home / "case.json", case)
+        self.freeze()
+        self.failed = {"a", "b", "c"}
+        run = self.run_case(cid)
+        self.assertTrue(all(cal.read(run / sid / "meta.json")["status"] == "failed_input"
+                            and "document_sha256" not in cal.read(run / sid / "meta.json")
+                            for sid in self.failed))
+        with mock.patch.object(cal.subprocess, "run", side_effect=AssertionError("no scorer")) as scorer:
+            status, output, error = self.cli("judge", "--protocol", self.protocol_path, "--case", cid,
+                "--run", run, "--scorer", "judge_a", "--pass", "judge_a", "--out", self.home / "unscorable")
+            self.assertEqual((status, error), (0, ""))
+            self.assertEqual(json.loads(output)["status"], "unscorable")
+            scores = cal.score(self.corpus, self.protocol_path, self.runs, self.base / "scores")
+            scorer.assert_not_called()
+        events = [e for e in self.corpus.events() if e["event"] == "case_unscorable"]
+        self.assertEqual([(e["case_id"], e["reason"]) for e in events], [(cid, "insufficient_vendors")])
+        row = scores["cases"][0]
+        self.assertTrue(row["unscorable"])
+        self.assertEqual(row["counted_seats"], [])
+        self.assertEqual(row["missing_roster_seats"], [
+            {"id": sid, "vendor": vendor, "role": role, "status": "failed_input"}
+            for sid, vendor, role in (("a", "anthropic", "department_editor"),
+                                     ("b", "anthropic", "referee_methods"), ("c", "openai", "department_editor"))])
+        self.assertEqual(row["consensus"]["ground_recall"]["pooled"]["all"], 0)
+        self.assertEqual(row["consensus"]["focus"]["pooled"], 0)
+        self.assertEqual(row["consensus"]["verdict"]["fault_finding"], "fail")
+
+    def check_same_role_sibling_settings(self, sibling_first):
+        self.freeze()
+        self.failed = {"failed_sibling"}
+        run_plan = cal.panel.run_plan
+        invoke = cal.panel.BACKENDS["mock"]["invoke"]
+
+        def failed_sibling(seat, prompt, cwd, seat_dir, env, timeout, meta, argv):
+            if seat["id"] == "failed_sibling":
+                meta["exit_status"] = 0
+                return b"{}", b"", "{}"
+            return invoke(seat, prompt, cwd, seat_dir, env, timeout, meta, argv)
+
+        for wrong_alias, entry in zip((True, False), self.protocol["cases"]):
+            with self.subTest(wrong_alias=wrong_alias):
+                cid = entry["case_id"]
+
+                def sibling_plan(path):
+                    plan = cal.read(path)
+                    counted = plan["seats"][0]
+                    counted["model_alias"] = "sonnet" if wrong_alias else "default"
+                    sibling = {**counted, "id": "failed_sibling",
+                               "model_alias": "default" if wrong_alias else "sonnet"}
+                    plan["seats"].insert(0 if sibling_first else len(plan["seats"]), sibling)
+                    cal.write(path, plan)
+                    return run_plan(path)
+
+                with mock.patch.object(cal.panel, "run_plan", side_effect=sibling_plan), \
+                        mock.patch.dict(cal.panel.BACKENDS["mock"], {"invoke": failed_sibling}):
+                    run = self.run_case(cid)
+                if wrong_alias:
+                    with self.assertRaisesRegex(cal.Refusal, "roster_setting_mismatch"):
+                        cal.prepare_run(self.corpus, self.protocol, cid, run)
+                else:
+                    seats = cal.prepare_run(self.corpus, self.protocol, cid, run)[2]
+                    self.assertEqual({s["seat"] for s in seats}, {"a", "b", "c"})
+
+    def test_roster_settings_use_seat_id_with_failed_sibling_last(self):
+        self.check_same_role_sibling_settings(sibling_first=False)
+
+    def test_roster_settings_use_seat_id_with_failed_sibling_first(self):
+        self.check_same_role_sibling_settings(sibling_first=True)
+
+    def test_counted_record_without_planned_seat_is_refused(self):
+        cid = self.one_case()
+        self.freeze()
+        run = self.run_case(cid)
+        summary = cal.panel.summarize(run)
+        summary["seats"][0]["seat"] = "unplanned"
+        with mock.patch.object(cal.panel, "summarize", return_value=summary):
+            with self.assertRaisesRegex(cal.Refusal, "roster_setting_mismatch"):
+                cal.prepare_run(self.corpus, self.protocol, cid, run)
+
+    def test_changed_scorer_instruction_refuses_judge_and_score_before_call(self):
+        cid = self.one_case()
+        self.freeze()
+        run = self.run_case(cid)
+        with mock.patch.object(cal, "SCORER_INSTRUCTION_SHA256", "0" * 64), \
+                mock.patch.object(cal.subprocess, "run", side_effect=AssertionError("no scorer")) as scorer:
+            for command in (lambda: cal.judge(self.corpus, self.protocol_path, cid, run, "judge_a",
+                                             self.home / "changed_instruction", "judge_a"),
+                            lambda: cal.score(self.corpus, self.protocol_path, self.runs, self.base / "scores")):
+                self.assert_refused_unchanged("scorer_instruction_changed", command)
+            scorer.assert_not_called()
+
+    def test_v2_external_planned_document_refused_before_spending(self):
+        cid = self.one_case()
+        external = self.base / "external_manuscript.txt"
+        shutil.copyfile(self.home / "cases" / cid / "manuscript.txt", external)
+        self.freeze()
+        run_plan = cal.panel.run_plan
+
+        def external_plan(path):
+            plan = cal.read(path)
+            for seat in plan["seats"]:
+                seat["document"] = str(external)
+            cal.write(path, plan)
+            return run_plan(path)
+
+        with mock.patch.object(cal.panel, "run_plan", side_effect=external_plan):
+            run = self.run_case(cid)
+        self.assert_refused_unchanged("outside_corpus", lambda: cal.bind_run(self.corpus, self.protocol, cid, run))
+
+    def test_launch_order_and_prebinding_inputs_do_not_spend(self):
+        cid=self.one_case(); self.freeze(); run=self.run_case(cid,launch=False)
+        self.assert_refused_unchanged("run_not_launched_by_runner",lambda:cal.bind_run(self.corpus,self.protocol,cid,run))
+        first=self.run_case(cid,suffix="_second")
+        self.assert_refused_unchanged("run_not_first_launched",lambda:cal.bind_run(self.corpus,self.protocol,cid,run))
+        path=first/"inputs.json"; inputs=cal.read(path); inputs["models_sha256"]="0"*64; cal.write(path,inputs)
+        self.assert_refused_unchanged("run_binding_mismatch",lambda:cal.bind_run(self.corpus,self.protocol,cid,first))
+
+    def test_prebinding_access_incomplete_wrong_run_and_run_errors(self):
+        cid=self.one_case(); self.freeze(); run=self.run_case(cid)
+        for path,mode in [(run/"a/raw.json",0),(run/"a",0),(self.home/"cases"/cid,0o500)]:
+            prior=path.stat().st_mode; path.chmod(mode)
+            try:self.assert_refused_unchanged("run_access_refused",lambda:cal.bind_run(self.corpus,self.protocol,cid,run))
+            finally:path.chmod(prior)
+        path=run/"invocations.jsonl"; original=path.read_text(); entries=[json.loads(s) for s in original.splitlines()]
+        path.write_text('\n'.join(json.dumps(e) for e in entries if e.get("seat")!="c")+'\n')
+        self.assert_refused_unchanged("run_in_progress",lambda:cal.bind_run(self.corpus,self.protocol,cid,run))
+        path.write_text(original+json.dumps({"seat":"unknown","event":"start"})+'\n')
+        self.assert_refused_unchanged("panel_validation_failed",lambda:cal.bind_run(self.corpus,self.protocol,cid,run))
+        path.write_text(original)
+        def broken_walk(*args,**kw): kw["onerror"](PermissionError()); return iter(())
+        with mock.patch.object(cal.os,"walk",side_effect=broken_walk):
+            self.assert_refused_unchanged("run_access_refused",lambda:cal.bind_run(self.corpus,self.protocol,cid,run))
+        self.corpus.journal("run_bound",protocol_sha256="0"*64,case_id="other",run_sha256=cal.digest(str(run).encode()))
+        self.assert_refused_unchanged("run_bound_to_other_case",lambda:cal.bind_run(self.corpus,self.protocol,cid,run))
+
+    def test_registry_argv_scorer_and_pass_refusals(self):
+        cid=self.one_case(); self.config["judge_a"]["fixture"]=False; cal.write(self.config_path,self.config)
+        self.protocol["scoring"]["scorers_sha256"]=cal.digest(self.config_path.read_bytes())
+        self.assert_refused_unchanged("scorer_no_tools_required",self.freeze)
+        self.config["judge_a"]["fixture"]=True; cal.write(self.config_path,self.config)
+        self.protocol["scoring"]["scorers_sha256"]=cal.digest(self.config_path.read_bytes()); self.freeze(); run=self.run_case(cid)
+        self.assert_refused_unchanged("pass_not_in_protocol",lambda:cal.judge(self.corpus,self.protocol_path,cid,run,"judge_a",self.home/"bad","bad"))
+        self.assert_refused_unchanged("pass_not_in_protocol",lambda:cal.judge(self.corpus,self.protocol_path,cid,run,"judge_o",self.home/"bad","judge_a"))
+        self.config["judge_x"]["timeout_seconds"]=11; cal.write(self.config_path,self.config)
+        self.assert_refused_unchanged("scorers_changed",lambda:cal.judge(self.corpus,self.protocol_path,cid,run,"judge_a",self.home/"bad","judge_a"))
+
+    def test_counted_minimum_self_bias_agreement_and_distinct_focus(self):
+        key={"grounds":[{"id":"G1","decisive":True}]}
+        seats=[{"seat":"a","vendor":"anthropic"},{"seat":"c","vendor":"openai"}]
+        reports={s["seat"]:{"top_three_concern_ids":["C1","C2","C3"]} for s in seats}
+        records={p:{"provider":p,"judgments":[{"ground_id":"G1","seat_id":s["seat"],"score":int(s["vendor"]==p),"concern_id":"C1"} for s in seats]} for p in ("anthropic","openai","xai")}
+        counted=cal.counted_scores(records,seats,key,2)
+        self.assertEqual([j["score"] for j in counted],[0,0])
+        self.assertEqual(cal.measures_v2(counted,key,seats,reports,records)["ground_recall"]["pooled"]["decisive"],0)
+        for p,r in records.items():
+            for j in r["judgments"]: j.update(score=1,concern_id="C1" if p=="openai" else "C2")
+        counted=cal.counted_scores(records,seats,key,2)
+        m=cal.measures_v2(counted,key,seats,reports,records)
+        self.assertAlmostEqual(m["focus"]["per_seat"]["a"],2/3)
+        self.assertAlmostEqual(m["focus"]["per_seat"]["c"],1/3)
+        records["xai"]["judgments"][0]["score"]=0
+        m=cal.measures_v2(cal.counted_scores(records,seats,key,2),key,seats,reports,records)
+        self.assertEqual(m["focus"]["per_seat"]["a"],0)
+
+    def test_population_selection_pin(self):
+        cid=self.one_case(); path=self.home/"selection.json"; cal.write(path,{"selected":[{"case_id":cid}]}); h=cal.digest(path.read_bytes())
+        self.protocol["population"]={"source_id":"synthetic",**{k:"0"*64 for k in ("source_definition_sha256","sampling_plan_sha256","listing_sha256","draw_sha256")},"selection_sha256":h,"selection_path":"selection.json"}
+        self.assert_refused_unchanged("selection_mismatch",self.freeze)
+        self.corpus.journal("selection_complete",selection_sha256=h)
+        path.write_text('{}')
+        self.assert_refused_unchanged("selection_mismatch",self.freeze)
+        cal.write(path,{"selected":[{"case_id":cid}]}); self.freeze()
+
+    def prospective_result(self, reason=None):
+        cid=self.one_case(); self.prospective(); self.freeze(); run=self.run_case(cid)
+        cal.bind_run(self.corpus,self.protocol,cid,run)
+        if reason!="seal_missing":self.seal()
+        if reason=="judged_before_key_attached":self.corpus.journal("judge_start",protocol_sha256=cal.protocol_hash(self.protocol),case_id=cid)
+        self.attach(cid,order={"outcome_not_after_seal":"violated","order_not_anchored":"journal_only"}.get(reason,"anchored"),no_decision=reason=="no_decision")
+        if reason!="no_decision":self.judged(cid,run)
+        return cal.score(self.corpus,self.protocol_path,self.runs,self.base/"scores")["cases"][0]
+
+    def test_prospective_positive_all_modes(self):
+        self.prospective(); self.freeze()
+        freeze=self.corpus.events()[0]
+        self.assertTrue(all(c["key_sha256"] is None and c["decision_document_sha256"]=={} for c in freeze["cases"]))
+        for c in self.protocol["cases"]:
+            cid=c["case_id"]; cal.bind_run(self.corpus,self.protocol,cid,self.run_case(cid))
+        self.seal()
+        for cid,run in self.runs.items():self.attach(cid); self.judged(cid,run)
+        scores=cal.score(self.corpus,self.protocol_path,self.runs,self.base/"scores")
+        self.assertTrue(all(r["split"]=="test" and r["provenance"]=="manual" for r in scores["cases"]))
+        for r in scores["cases"]:
+            self.assertAlmostEqual(r["decision"]["realised_outcome_probability"],.0875)
+            self.assertAlmostEqual(r["decision"]["realised_group_probability"],.575)
+            self.assertAlmostEqual(r["skill"]["brier"],2*.6**2-2*.425**2)
+
+    def test_prospective_later_duplicate_document_is_development(self):
+        earlier, later, development = [c["case_id"] for c in self.protocol["cases"]]
+        self.prospective()
+        self.protocol["cases"][2]["split"] = "development"
+        path = self.home / "cases" / development / "case.json"
+        case = cal.read(path)
+        case["split"] = "development"
+        cal.write(path, case)
+        for cid in (later, development):
+            shutil.copyfile(self.home / "cases" / earlier / "decision.txt", self.home / "cases" / cid / "decision.txt")
+        self.freeze()
+        for cid in (earlier, later, development):
+            cal.bind_run(self.corpus, self.protocol, cid, self.run_case(cid))
+        self.seal()
+        for cid in (earlier, later, development):
+            self.attach(cid)
+        for cid in (earlier, later, development):
+            self.judged(cid, self.runs[cid])
+        scores = cal.score(self.corpus, self.protocol_path, self.runs, self.base / "scores")
+        rows = {r["case_id"]: r for r in scores["cases"]}
+        self.assertEqual((rows[earlier]["split"], rows[earlier]["split_reason"]), ("test", "bound_test_attempt"))
+        self.assertEqual((rows[later]["split"], rows[later]["split_reason"]), ("development", "content_read_earlier"))
+        self.assertEqual((rows[development]["split"], rows[development]["split_reason"]), ("development", "content_read_earlier"))
+        authority = cal.authority(self.corpus, self.protocol_path, self.base / "scores", self.base / "authority.json")
+        self.assertEqual({cid for e in authority["fault_finding"] for cid in e["evidence"]["cases"]}, {earlier})
+
+    def test_prospective_seal_missing(self):self.assertEqual(self.prospective_result("seal_missing")["split_reason"],"seal_missing")
+    def test_prospective_violated(self):self.assertEqual(self.prospective_result("outcome_not_after_seal")["split_reason"],"outcome_not_after_seal")
+    def test_prospective_journal_only(self):self.assertEqual(self.prospective_result("order_not_anchored")["split_reason"],"order_not_anchored")
+    def test_prospective_early_judge(self):self.assertEqual(self.prospective_result("judged_before_key_attached")["split_reason"],"judged_before_key_attached")
+    def test_prospective_no_decision(self):
+        r=self.prospective_result("no_decision"); self.assertEqual((r["split"],r["split_reason"]),("development","no_decision")); self.assertIsNotNone(r["decision"]["outcome_probabilities"]); self.assertIsNone(r["realised_outcome"])
+
+    def test_not_run(self):
+        cid=self.one_case(); self.prospective(); self.freeze(); self.seal(not_run=[cid])
+        row=cal.score(self.corpus,self.protocol_path,{},self.base/"scores")["cases"][0]
+        self.assertEqual((row["split"],row["split_reason"]),("development","not_run"))
+
+    def test_pending_judge_and_score_refused_before_bind(self):
+        cid=self.one_case(); self.prospective(); self.freeze(); run=self.run_case(cid)
+        self.assert_refused_unchanged("outcome_pending",lambda:cal.judge(self.corpus,self.protocol_path,cid,run,"judge_a",self.home/"early","judge_a"))
+        self.assert_refused_unchanged("outcome_pending",lambda:cal.score(self.corpus,self.protocol_path,self.runs,self.base/"scores"))
+
+    def test_changed_attached_files(self):
+        row=self.prospective_result(); home=self.home/"cases"/row["case_id"]
+        path=home/"outcome.json"; original=path.read_bytes(); path.write_bytes(original+b' ')
+        self.assert_refused_unchanged("attached_outcome_changed",lambda:cal.score(self.corpus,self.protocol_path,self.runs,self.base/"scores"))
+        path.write_bytes(original); path=home/"key.json"; path.write_bytes(path.read_bytes()+b' ')
+        self.assert_refused_unchanged("attached_key_changed",lambda:cal.score(self.corpus,self.protocol_path,self.runs,self.base/"scores"))
+
+    def test_missing_pass(self):
+        cid=self.one_case(); self.freeze(); run=self.run_case(cid)
+        cal.judge(self.corpus,self.protocol_path,cid,run,"judge_a",self.home/"first","judge_a")
+        with self.assertRaisesRegex(cal.Refusal,"missing_pass"):cal.score(self.corpus,self.protocol_path,self.runs,self.base/"scores")
+
+    def test_roster_and_recorded_instruction_mismatch(self):
+        cid=self.one_case(); self.freeze(); run=self.run_case(cid)
+        inputs=cal.read(run/"inputs.json"); inputs["instructions_version"]="v1"; cal.write(run/"inputs.json",inputs)
+        self.assert_refused_unchanged("run_binding_mismatch",lambda:cal.prepare_run(self.corpus,self.protocol,cid,run))
+        inputs["instructions_version"]="v2"; cal.write(run/"inputs.json",inputs)
+        expected=copy.deepcopy(self.protocol); expected["seat_roster"][0]["model_alias"]="sonnet"
+        # Settings are checked for counted seats after panel validation.
+        self.corpus.journal("panel_launched",protocol_sha256=cal.protocol_hash(expected),case_id=cid,run_sha256=cal.digest(str(run).encode()))
+        with self.assertRaisesRegex(cal.Refusal,"roster_setting_mismatch"):cal.prepare_run(self.corpus,expected,cid,run)
+
+    def test_graded_authority_controls_fixture_key_and_byte_stability(self):
+        cid=self.one_case(); self.protocol["controls"]["required"]=["decoy"]
+        path=self.home/"cases"/cid/"key.json"; key=cal.read(path); key["preparation"]["fixture"]=True; cal.write(path,key)
+        self.scored(); h=cal.protocol_hash(self.protocol)
+        def auth():return cal.authority(self.corpus,self.protocol_path,self.base/"scores",self.base/"authority.json")
+        a=auth(); self.assertEqual(a["fault_finding"][0]["decision_on_bars"],"gating")
+        self.assertEqual(a["fault_finding"][0]["reason"],"control_not_passed")
+        self.assertEqual(a["decision_forecast"][0]["reason"],"no_decision_outcome")
+        sh=cal.digest(cal.canonical(cal.read(self.base/"scores/scores.json")))
+        for status,expected in [("fail","control_not_passed"),("pass","control_not_passed")]:
+            self.corpus.journal("analysis_complete",protocol_sha256=h,score_sha256=sh,sha256="0"*64,path="fixture",controls={"decoy":status})
+            self.assertEqual(auth()["fault_finding"][0]["reason"],expected)
+        cal.authority(self.corpus, self.protocol_path, self.base / "scores", self.base / "prior_authority.json")
+        before=(self.base/"scores/scores.json").read_bytes()
+        cal.score(self.corpus,self.protocol_path,self.runs,self.base/"scores")
+        shown = cal.authority_show(self.base / "prior_authority.json", self.protocol["harness_binding"], self.corpus)
+        self.assertEqual(shown["fault_finding"][0]["reason"], "control_not_passed")
+        self.assertEqual((self.base/"scores/scores.json").read_bytes(),before)
+        self.assertEqual(auth()["fault_finding"][0]["reason"],"control_not_passed")
+        for n in (1,2):
+            cal.authority(self.corpus,self.protocol_path,self.base/"scores",self.base/f"authority{n}.json")
+            cal.report(self.corpus,self.base/"scores",self.base/f"report{n}.md")
+        for stem,suffix in [("authority","json"),("report","md")]:self.assertEqual((self.base/f"{stem}1.{suffix}").read_bytes(),(self.base/f"{stem}2.{suffix}").read_bytes())
+        self.assertTrue(cal.authority_show(self.base/"authority1.json",self.protocol["harness_binding"],self.corpus)["verified"])
+
+    def test_control_pass_then_fail_requires_new_score(self):
+        self.one_case()
+        self.protocol["controls"]["required"] = ["decoy"]
+        self.scored()
+        h = cal.protocol_hash(self.protocol)
+        sh = cal.digest(cal.canonical(cal.read(self.base / "scores/scores.json")))
+        path = self.base / "authority.json"
+
+        def analysis(status):
+            self.corpus.journal("analysis_complete", protocol_sha256=h, score_sha256=sh,
+                               sha256="0" * 64, path="fixture", controls={"decoy": status})
+
+        analysis("pass")
+        self.assertEqual(cal.authority(self.corpus, self.protocol_path, self.base / "scores", path)
+                         ["fault_finding"][0]["reason"], "mock_evidence")
+        for status in ("fail", "pass"):
+            analysis(status)
+            self.assertEqual(cal.authority_show(path, self.protocol["harness_binding"], self.corpus)
+                             ["fault_finding"][0]["reason"], "control_not_passed")
+            self.assertEqual(cal.authority(self.corpus, self.protocol_path, self.base / "scores", path)
+                             ["fault_finding"][0]["reason"], "control_not_passed")
+        cal.score(self.corpus, self.protocol_path, self.runs, self.base / "scores")
+        analysis("pass")
+        self.assertEqual(cal.authority(self.corpus, self.protocol_path, self.base / "scores", path)
+                         ["fault_finding"][0]["reason"], "control_not_passed")
+
+    def test_later_duplicate_preserves_legitimate_authority(self):
+        cid=self.one_case(); self.scored(); path=self.base/"authority.json"
+        cal.authority(self.corpus,self.protocol_path,self.base/"scores",path)
+        home=self.home/"cases"/"later_copy"; shutil.copytree(self.home/"cases"/cid,home)
+        case,key=cal.read(home/"case.json"),cal.read(home/"key.json"); case.update(id="later_copy",split="development",spent_at=None); key["case_id"]="later_copy"
+        cal.write(home/"case.json",case);cal.write(home/"key.json",key)
+        p=copy.deepcopy(self.protocol);p.update(id="later",cases=[{"case_id":"later_copy","split":"development"}]); pp=self.home/"later.json";cal.write(pp,p)
+        cal.freeze(self.corpus,pp);self.corpus.spent("later_copy","synthetic duplicate")
+        self.assertTrue(cal.authority_show(path,self.protocol["harness_binding"],self.corpus)["verified"])
+
+    def test_blind_builders_stdin_and_audits(self):
+        for backend,alias,effort in [("claude","fable","high"),("codex","default",None),("grok","default","xhigh")]:
+            with self.subTest(backend=backend):
+                directory=self.home/("blind_"+backend)
+                def invoke(seat,prompt,cwd,record,env,timeout,meta,argv):
+                    expected=cal.panel.BACKENDS[backend]["argv"](seat,cwd,record,cal.read(self.venues/"models.json"),meta)
+                    self.assertEqual(argv,expected);self.assertNotIn("synthetic private prompt",argv)
+                    self.assertFalse(cal.panel.context_markers(cwd));meta["exit_status"]=0
+                    raw=b'{"type":"thread.started"}\n' if backend=="codex" else b'{"type":"system","subtype":"init","tools":[]}\n' if backend=="grok" else b'{}'
+                    return raw,b'',"synthetic text"
+                with mock.patch.dict(cal.panel.BACKENDS[backend],{"invoke":invoke}),mock.patch.object(cal.panel,"prepare_grok"):
+                    text,meta=cal.blind_call(backend,alias,effort,"synthetic private prompt",10,directory)
+                self.assertEqual(text,"synthetic text");self.assertEqual(meta["status"],"completed");self.assertTrue((directory/"raw.txt").is_file())
+
+    def test_blind_refuses_commands_tools_routing_and_context(self):
+        for backend,raw,code in [("codex",b'{"type":"item.completed","item":{"id":"x","type":"command_execution","command":"ls"}}\n',"failed_audit"),
+                                 ("grok",b'{"type":"system","subtype":"init","tools":["shell"]}\n',"refused_tools_present")]:
+            def invoke(seat,prompt,cwd,record,env,timeout,meta,argv):meta["exit_status"]=0;return raw,b'',"text"
+            with mock.patch.dict(cal.panel.BACKENDS[backend],{"invoke":invoke}),mock.patch.object(cal.panel,"prepare_grok"):
+                with self.assertRaisesRegex(cal.Refusal,code):cal.blind_call(backend,"default",None if backend=="codex" else "xhigh","prompt",10,self.home/backend)
+        for variable in ("OPENAI_BASE_URL","OPENAI_API_BASE"):
+            with mock.patch.dict(os.environ,{variable:""}),mock.patch.object(cal.panel.subprocess,"run",side_effect=AssertionError("no invocation")):
+                with self.assertRaisesRegex(cal.Refusal,"refused_provider_routing_override"):cal.blind_call("codex","default",None,"prompt",10,self.home/variable)
+        with mock.patch.object(cal.panel,"context_markers",return_value=["AGENTS.md"]):
+            with self.assertRaisesRegex(cal.Refusal,"refused_context_contamination"):cal.blind_call("claude","fable","high","prompt",10,self.home/"context")
+
+
+    def test_contested_consensus_diagnostics_hand_computation(self):
+        self.one_case()
+        self.config["judge_x"]["argv"] = [*self.config["judge_x"]["argv"], "--variant", "different"]
+        cal.write(self.config_path, self.config)
+        self.protocol["scoring"]["scorers_sha256"] = cal.digest(self.config_path.read_bytes())
+        row = self.scored()["cases"][0]
+        m = row["consensus"]
+        self.assertAlmostEqual(m["ground_recall"]["pooled"]["decisive"], .5)
+        self.assertAlmostEqual(m["ground_recall"]["pooled"]["all"], .5)
+        self.assertAlmostEqual(m["focus"]["pooled"], 1/6)
+        self.assertEqual(m["agreement"]["contested_grounds"], ["G1"])
+        self.assertAlmostEqual(m["agreement"]["fraction"], 7/9)
+        for vendor in ("anthropic", "openai"):
+            self.assertAlmostEqual(m["self_judgment_diagnostic"][vendor], 1/6)
+        self.assertEqual(m["verdict"]["fault_finding"], "fail")
+
+    def test_no_decisive_grounds_only_disables_fault(self):
+        cid = self.one_case()
+        self.protocol["key_rules"].update(require_decisive=False, decisive_roles=[])
+        path = self.home / "cases" / cid / "key.json"
+        key = cal.read(path)
+        for ground in key["grounds"]:
+            ground["decisive"] = False
+        cal.write(path, key)
+        row = self.scored()["cases"][0]
+        self.assertEqual(row["consensus"]["verdict"]["fault_finding"], "not_applicable")
+        self.assertEqual(row["consensus"]["verdict"]["focus"], "pass")
+
+    def test_mixed_case_versions_and_pending_freeze_key(self):
+        cid = self.one_case()
+        shutil.rmtree(self.home / "cases" / cid)
+        CalibrationTest.make_case(self, self.fixture["cases"][0])
+        self.assert_refused_unchanged("mixed_schema_versions", self.freeze)
+        # Restore valid v2 pending metadata, then demonstrate that any key at
+        # freeze is refused, without changing the frozen case later.
+        path = self.home / "cases" / cid / "case.json"
+        case = cal.read(path)
+        case.update(schema_version=2, timing="prospective", outcome={"kind":"decision", "status":"pending"}, decision_documents=[])
+        case.pop("decision_date"); case.pop("realised_outcome")
+        cal.write(path, case)
+        self.prospective()
+        cal.write(path.with_name("key.json"), self.original_keys[cid])
+        self.assert_refused_unchanged("prospective_key_at_freeze", self.freeze)
+
+    def test_duplicate_run_mapping_refused_without_spend(self):
+        self.freeze()
+        first, second = [c["case_id"] for c in self.protocol["cases"][:2]]
+        run = self.run_case(first)
+        self.assert_refused_unchanged("duplicate_run_directory", lambda: cal.score(
+            self.corpus, self.protocol_path, {first: run, second: run}, self.base / "scores"))
+
+    def test_completed_evidence_remains_fatal(self):
+        cid = self.one_case(); self.freeze(); run = self.run_case(cid)
+        (run / "a/report.json").write_text("{}")
+        with self.assertRaisesRegex(cal.Refusal, "panel_validation_failed"):
+            cal.prepare_run(self.corpus, self.protocol, cid, run)
+        self.assertFalse(any(e["event"] == "judge_start" for e in self.corpus.events()))
+
+    def test_forecast_and_timing_blocks_are_required_exactly(self):
+        self.one_case(); self.prospective()
+        original = copy.deepcopy(self.protocol)
+        for field, code in (("prospective", "invalid_timing_configuration"), ("outcome_groups", "invalid_outcome_configuration"),
+                            ("base_rates", "invalid_outcome_configuration"), ("calibration", "invalid_outcome_configuration")):
+            self.protocol = copy.deepcopy(original); self.protocol.pop(field)
+            self.assert_refused_unchanged(code, self.freeze)
+        self.protocol = original
+
+    def test_prospective_sequence_not_clock_and_unmatched_seal(self):
+        cid = self.one_case(); self.prospective(); self.freeze(); run = self.run_case(cid)
+        cal.bind_run(self.corpus, self.protocol, cid, run)
+        self.attach(cid)
+        self.seal()
+        self.judged(cid, run)
+        row = cal.score(self.corpus, self.protocol_path, self.runs, self.base / "scores")["cases"][0]
+        self.assertEqual((row["split"], row["split_reason"]), ("development", "outcome_not_after_seal"))
+
+    def test_prospective_still_pending_second_case(self):
+        self.prospective(); self.freeze()
+        for c in self.protocol["cases"]:
+            cid = c["case_id"]
+            cal.bind_run(self.corpus, self.protocol, cid, self.run_case(cid))
+        self.seal()
+        cid = self.protocol["cases"][0]["case_id"]
+        self.attach(cid); self.judged(cid, self.runs[cid])
+        self.assert_refused_unchanged("outcome_pending", lambda: cal.score(self.corpus, self.protocol_path, self.runs, self.base / "scores"))
+
+    def test_panel_backend_scorer_end_to_end_stubbed_child(self):
+        cid = self.one_case()
+        self.config["judge_x"] = {"kind":"panel_backend", "backend":"grok", "model_alias":"default", "effort":"xhigh", "timeout_seconds":10, "fixture":False}
+        cal.write(self.config_path, self.config)
+        self.protocol["scoring"]["scorers_sha256"] = cal.digest(self.config_path.read_bytes())
+        self.freeze(); run = self.run_case(cid)
+        # The panel invoker returns model text; the core verifies and journals it.
+        def invoke(seat, prompt, cwd, record, env, timeout, meta, argv):
+            payload = json.loads(prompt)
+            judgments = [{"ground_id":g["id"], "seat_id":sid, "score":0, "concern_id":"", "seat_quote":"", "ground_quote":g["quote"]}
+                         for g in payload["grounds"] for sid in payload["reports"]]
+            meta["exit_status"] = 0
+            return b'{"type":"system","subtype":"init","tools":[]}\n', b'', json.dumps({"judgments":judgments})
+        with mock.patch.dict(cal.panel.BACKENDS["grok"], {"invoke":invoke}), mock.patch.object(cal.panel, "prepare_grok"):
+            self.judged(cid, run)
+        row = cal.score(self.corpus, self.protocol_path, self.runs, self.base / "scores")["cases"][0]
+        self.assertEqual(row["consensus"]["ground_recall"]["pooled"]["all"], 0)
+
+    def test_blind_real_invokers_child_arguments_and_stdin(self):
+        for backend, alias, effort in (("claude","fable","high"), ("codex","default",None)):
+            def child(argv, **kwargs):
+                self.assertEqual(kwargs["input"], b"synthetic prompt")
+                self.assertNotIn("synthetic prompt", argv)
+                cwd = kwargs["cwd"]
+                expected = cal.panel.claude_argv(alias, effort) if backend == "claude" else cal.panel.codex_argv(cwd, self.home / backend / "last_message.txt")
+                self.assertEqual(argv, expected)
+                if backend == "codex":
+                    Path(argv[argv.index("-o")+1]).write_text("model text")
+                    raw = b'{"type":"turn.completed"}\n'
+                else:
+                    raw = b'{"result":"model text","cost_usd":0.25,"model":"fixture-family"}'
+                return subprocess.CompletedProcess(argv, 0, raw, b'')
+            with mock.patch.object(cal.panel.subprocess, "run", side_effect=child):
+                text, meta = cal.blind_call(backend, alias, effort, "synthetic prompt", 10, self.home / backend)
+            self.assertEqual(text, "model text")
+            self.assertEqual(meta["vendor"], cal.panel.BACKENDS[backend]["vendor"])
+            if backend == "claude":
+                self.assertEqual(meta["cost_usd"], .25)
+                self.assertEqual(meta["resolved_models"], ["fixture-family"])
+
+    def test_grok_real_invoker_child_arguments_and_prompt_file(self):
+        owner = self
+        class Process:
+            def __init__(self, argv, **kwargs):
+                prompt_path = Path(argv[argv.index("--prompt-file") + 1])
+                owner.assertEqual(prompt_path.read_text(), "synthetic prompt")
+                owner.assertFalse(prompt_path.is_relative_to(kwargs["cwd"]))
+                normalized = list(argv)
+                normalized[normalized.index("--prompt-file") + 1] = "<prompt-file>"
+                owner.assertEqual(normalized, cal.panel.grok_argv("grok", "<prompt-file>", kwargs["cwd"], "xhigh", []))
+                owner.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+                owner.assertNotIn("synthetic prompt", argv)
+                self.stdout = io.BytesIO(b'{"type":"system","subtype":"init","tools":[]}\n{"type":"result","subtype":"success","result":"model text","total_cost_usd":0.1}\n')
+                self.returncode = 0
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def wait(self, **kwargs): return self.returncode
+            def terminate(self): self.returncode = -15
+            def kill(self): self.returncode = -9
+        def prepare(meta, cwd, env, timeout): env["GROK_MEMORY"] = "0"
+        with mock.patch.object(cal.panel, "prepare_grok", side_effect=prepare), mock.patch.object(cal.panel.subprocess, "Popen", side_effect=Process):
+            text, meta = cal.blind_call("grok", "default", "xhigh", "synthetic prompt", 10, self.home / "grok")
+        self.assertEqual(text, "model text")
+        self.assertEqual(meta["cost_usd"], .1)
+
+
+    def test_self_vendor_optimism_never_counts_end_to_end(self):
+        self.one_case()
+        for name in ("judge_a", "judge_o", "judge_x"):
+            self.config[name]["argv"] = [*self.config[name]["argv"], "--marker", str(self.home / name)]
+        cal.write(self.config_path, self.config)
+        self.protocol["scoring"]["scorers_sha256"] = cal.digest(self.config_path.read_bytes())
+        self.freeze()
+        cid = self.protocol["cases"][0]["case_id"]
+        run = self.run_case(cid)
+        def child(argv, **kwargs):
+            provider = {"judge_a":"anthropic", "judge_o":"openai", "judge_x":"xai"}[Path(argv[-1]).name]
+            payload = json.loads(kwargs["input"])
+            judgments = []
+            for ground in payload["grounds"]:
+                for sid, report in payload["reports"].items():
+                    own = provider == ("openai" if sid == "c" else "anthropic")
+                    concern = next(c for c in report["concerns"] if c["severity"] != "minor")
+                    judgments.append({"ground_id":ground["id"], "seat_id":sid, "score":int(own), "concern_id":concern["id"],
+                        "seat_quote":concern["claim"], "ground_quote":ground["quote"]})
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"judgments":judgments}).encode(), b'')
+        with mock.patch.object(cal.subprocess, "run", side_effect=child):
+            self.judged(cid, run)
+        row = cal.score(self.corpus, self.protocol_path, self.runs, self.base / "scores")["cases"][0]
+        self.assertEqual(row["consensus"]["ground_recall"]["pooled"]["all"], 0)
+        self.assertEqual(row["consensus"]["agreement"]["fraction"], 1)
+        self.assertEqual(row["consensus"]["self_judgment_diagnostic"], {"anthropic":1, "openai":1, "xai":None})
+        self.assertTrue(all(not p["discarded"] for p in row["passes"].values()))
+
+    def test_calibrate_excludes_no_decision(self):
+        self.prospective_result("no_decision")
+        result = cal.calibrate(self.corpus, [self.base / "scores"], self.base / "calibration.json")
+        self.assertEqual(result["groups"], {})
+
+
+    def test_fixture_key_alone_is_mock_evidence(self):
+        self.one_case()
+        scores = self.scored()
+        # Isolate the key policy from the independent mock-seat/scorer rules.
+        # These are simulated load results, never a claim of live evidence.
+        simulated = copy.deepcopy(scores)
+        for row in simulated["cases"]:
+            row["contains_mock"] = False
+            row["key_preparation"]["fixture"] = True
+            for evidence in row["passes"].values():
+                evidence["scorer_fixture"] = False
+        registry = {k:{**v, "fixture":False} for k,v in self.config.items()}
+        original_read = cal.read
+        def read(path):
+            return registry if Path(path) == self.config_path else original_read(path)
+        with mock.patch.object(cal, "load_scores", return_value=(simulated, self.protocol)), mock.patch.object(cal, "read", side_effect=read):
+            result = cal.authority(self.corpus, self.protocol_path, self.base / "scores", self.base / "authority.json")
+        entry = result["fault_finding"][0]
+        self.assertEqual((entry["decision_on_bars"], entry["authority"], entry["reason"]), ("gating", "advisory", "mock_evidence"))
 
 
 if __name__ == "__main__":

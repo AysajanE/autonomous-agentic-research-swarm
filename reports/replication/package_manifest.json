@@ -84,9 +84,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 546,
+      "bytes": 1083,
       "path": "contracts/calibration/scorers.json",
-      "sha256": "92fd419e6486dd55323aff387e13e7115f44c23910190588d5b4e5c3334f5ba3",
+      "sha256": "69a8f0cb5d590ebd5b7c0d47a0d4a4d43a057de9cc0e336e18c765b3c8e3ed5f",
       "verification_bar": "byte_identity"
     },
     {
@@ -510,9 +510,27 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 5720,
+      "path": "contracts/schemas/calibration_case_v2.json",
+      "sha256": "7dece7370128e4deb0e52074f33d89e88b54da153aa9f65df19417f0b66ff213",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 1550,
       "path": "contracts/schemas/calibration_key_v1.json",
       "sha256": "bd5dc5bc106db84973193a2362d7ab0a11d4e47c1c6c29597ccdafc437e8b2b7",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 3134,
+      "path": "contracts/schemas/calibration_key_v2.json",
+      "sha256": "f762a42c6a86a8bb70eca373d1efc7117e04dc5c2dc697cf0735eb6974d91f17",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 2785,
+      "path": "contracts/schemas/calibration_outcome_v1.json",
+      "sha256": "33ca2ca6d1e39ee725579c83d510919427c3fe529feec11574de2328b3e19b00",
       "verification_bar": "byte_identity"
     },
     {
@@ -522,9 +540,21 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 15608,
+      "path": "contracts/schemas/calibration_protocol_v2.json",
+      "sha256": "4a355dc816a285909f9e9436a61b0ace8eb196c4f99037fa25a8b80a55216067",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 19943,
       "path": "contracts/schemas/calibration_scores_v1.json",
       "sha256": "427b6dad3185b6c46784d666166bf529273673dc82b7664ac6e6454d1de85853",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 30206,
+      "path": "contracts/schemas/calibration_scores_v2.json",
+      "sha256": "d93b2754f0b2ce844c3ec4d93737535a0ccdd356143bb6ee97cb33c91c89503c",
       "verification_bar": "byte_identity"
     },
     {
@@ -729,6 +759,12 @@
       "bytes": 19198,
       "path": "contracts/schemas/panel_authority_v1.json",
       "sha256": "5c2512f9ba649bf9a1e2cf54d3c13665bf3de7941f96f9b7319ef1b323d947ce",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 26257,
+      "path": "contracts/schemas/panel_authority_v2.json",
+      "sha256": "7a0d6876175acd33536fd13ee5f25307ca95c0d42af121c50fc52280c74055e8",
       "verification_bar": "byte_identity"
     },
     {
@@ -1308,9 +1344,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 23165,
+      "bytes": 46077,
       "path": "docs/calibration.md",
-      "sha256": "bf2ed099540c22594a260e2283a53d7a18e3c6c2bb949326eb38813fb1206e7a",
+      "sha256": "f945902d1bce23c41a0203073ef1bbc74de083ee22d8e138cd93871886942ae1",
       "verification_bar": "byte_identity"
     },
     {
@@ -2372,9 +2408,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 63703,
+      "bytes": 117367,
       "path": "scripts/calibration.py",
-      "sha256": "c4eab50debc53e2f6cc6169dc98612bb963e8c44399c7980e1c3640c763d8eb2",
+      "sha256": "c6e9658fc9ffe46bf4e8f8ce873e85cebaad7ff53112599d339186a1e83de246",
       "verification_bar": "byte_identity"
     },
     {

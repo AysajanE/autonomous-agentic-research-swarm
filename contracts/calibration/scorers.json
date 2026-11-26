@@ -1,4 +1,12 @@
 {
+  "anthropic_blind": {
+    "backend": "claude",
+    "effort": "high",
+    "fixture": false,
+    "kind": "panel_backend",
+    "model_alias": "fable",
+    "timeout_seconds": 3600
+  },
   "claude": {
     "argv": [
       "claude",
@@ -26,5 +34,21 @@
     "fixture": true,
     "provider": "openai",
     "timeout_seconds": 10
+  },
+  "openai_blind": {
+    "backend": "codex",
+    "effort": null,
+    "fixture": false,
+    "kind": "panel_backend",
+    "model_alias": "default",
+    "timeout_seconds": 3600
+  },
+  "xai_blind": {
+    "backend": "grok",
+    "effort": "xhigh",
+    "fixture": false,
+    "kind": "panel_backend",
+    "model_alias": "default",
+    "timeout_seconds": 3600
   }
 }
