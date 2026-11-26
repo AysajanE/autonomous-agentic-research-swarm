@@ -936,15 +936,21 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 8134,
+      "path": "contracts/venues/AUTHORING_NOTE_m7b.md",
+      "sha256": "4afea7fc2c7ef0f3d1eb180c44604da74c495be78f1cc2d8c893d4296bbc7d4e",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 1607,
       "path": "contracts/venues/AUTHORING_NOTE_v2.md",
       "sha256": "2eab707c80df940119c5f6d0294ea6d17f1dacad399ab2b4f35a367b7bc587a6",
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 1219,
+      "bytes": 1404,
       "path": "contracts/venues/manifest.json",
-      "sha256": "e846fe94e7560d0f67c6aa452e9b2f003d9fc0a3594422798e51d52558ad84d1",
+      "sha256": "43b8d313bc1e951e4d7011b234e8b9d9428bec17e35bd63db80d10441bca8a62",
       "verification_bar": "byte_identity"
     },
     {
@@ -954,9 +960,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 11534,
+      "bytes": 29981,
       "path": "contracts/venues/profiles/SOURCES.md",
-      "sha256": "96dd5ca18dc5d7ad0318f570374a9e7c47a8f1a63471b1ca1a2bb419efca019f",
+      "sha256": "c58e3ad642996cbeeb39c907df23180bb8501b7385339bf16c529c94fd242ff8",
       "verification_bar": "byte_identity"
     },
     {
@@ -966,9 +972,21 @@
       "verification_bar": "byte_identity"
     },
     {
+      "bytes": 3030,
+      "path": "contracts/venues/profiles/elife.md",
+      "sha256": "ff5542c54491ae484814f0fe53188a6e8d2bbdf92d72bdc88b390405b8804632",
+      "verification_bar": "byte_identity"
+    },
+    {
       "bytes": 3090,
       "path": "contracts/venues/profiles/european_journal_of_operational_research.md",
       "sha256": "733d46747c195cb9bc46693f5cf47f25cd5d97dec6a841a5594cd0ef2d6a573f",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 3195,
+      "path": "contracts/venues/profiles/iclr.md",
+      "sha256": "61559a2b066727f0b73d3f7b1241daac7e535c734250d1bde6e41e5af82740b6",
       "verification_bar": "byte_identity"
     },
     {
