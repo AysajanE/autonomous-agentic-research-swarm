@@ -74,7 +74,13 @@ def run_record_host_paths(text: str) -> list[re.Match[str]]:
 
 def _redact_host_paths(value: object, repo: Path) -> object:
     if isinstance(value, str):
-        roots = {str(repo.resolve()), str(repo), str(repo.resolve()).removeprefix("/private")}
+        # Redaction must never lose the record it guards: an unresolvable root falls back to
+        # its literal text, and the detector still placeholders any absolute path left.
+        try:
+            resolved = str(repo.resolve())
+        except (OSError, RuntimeError):
+            resolved = str(repo)
+        roots = {resolved, str(repo), resolved.removeprefix("/private")}
         for checkout in sorted(roots, key=len, reverse=True):
             if len(checkout) > 1:
                 value = re.sub(re.escape(checkout) + r"(?![\w.-])", "<CHECKOUT>", value)
