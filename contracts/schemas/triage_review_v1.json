@@ -1,0 +1,161 @@
+{
+  "$id": "research_swarm.triage_review.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "input_sha256": {
+      "pattern": "^[a-f0-9]{64}$",
+      "type": "string"
+    },
+    "projects": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "decision_rule": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  "statement": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path",
+                  "sha256",
+                  "statement"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "expected_value": {
+            "additionalProperties": false,
+            "properties": {
+              "basis": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "summary": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "summary",
+              "basis"
+            ],
+            "type": "object"
+          },
+          "project_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "rank": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "reasons": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "evidence": {
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "text": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text",
+                "evidence"
+              ],
+              "type": "object"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "recommendation": {
+            "enum": [
+              "commit",
+              "park",
+              "stop"
+            ]
+          },
+          "what_would_change_it": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "rank",
+          "expected_value",
+          "recommendation",
+          "reasons",
+          "decision_rule",
+          "what_would_change_it"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "review_id": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "reviewer": {
+      "additionalProperties": false,
+      "properties": {
+        "family": {
+          "const": "fable"
+        },
+        "role": {
+          "const": "principal"
+        }
+      },
+      "required": [
+        "role",
+        "family"
+      ],
+      "type": "object"
+    },
+    "schema_version": {
+      "const": "research_swarm.triage_review.v1"
+    },
+    "unrecorded_considerations": {
+      "items": {},
+      "type": "array"
+    }
+  },
+  "required": [
+    "review_id",
+    "input_sha256",
+    "reviewer",
+    "projects",
+    "unrecorded_considerations"
+  ],
+  "type": "object"
+}

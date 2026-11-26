@@ -1,0 +1,52 @@
+{
+  "blocking": "The requested action",
+  "class": "locked_design_change",
+  "class_fields": {
+    "change": "Revise a synthetic lock",
+    "consequence_for_results": "Prior results require rechecking",
+    "lock": {
+      "path": "@source@",
+      "sha256": "2b1f220f0ed723ac9b646de33ae77b88881562ade8d610bf772a07031cb6646c"
+    }
+  },
+  "decision_needed": "Approve the synthetic locked design change request?",
+  "default": {
+    "applies_on": "2026-02-04",
+    "option_id": "wait",
+    "what_happens": "No action is taken"
+  },
+  "evidence": [
+    {
+      "path": "@source@",
+      "sha256": "2b1f220f0ed723ac9b646de33ae77b88881562ade8d610bf772a07031cb6646c",
+      "statement": "A synthetic source records the request"
+    }
+  ],
+  "options": [
+    {
+      "consequence": "No action is taken",
+      "id": "wait",
+      "label": "Wait",
+      "owner_action_required": false
+    },
+    {
+      "consequence": "The requested action may proceed",
+      "id": "approve",
+      "label": "Approve",
+      "owner_action_required": true
+    }
+  ],
+  "project_id": "toy-emp",
+  "raised_by": {
+    "family": "fable",
+    "role": "principal"
+  },
+  "recommendation": {
+    "by": {
+      "family": "fable",
+      "role": "principal"
+    },
+    "option_id": "approve",
+    "reason": "The cited record supports the request"
+  }
+}

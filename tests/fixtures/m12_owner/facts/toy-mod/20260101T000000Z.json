@@ -1,0 +1,119 @@
+{
+  "as_of": "2026-01-01T00:00:00Z",
+  "facts": [
+    {
+      "id": "fixture:stage",
+      "kind": "stage",
+      "sources": [
+        {
+          "path": "@source@",
+          "sha256": "2b1f220f0ed723ac9b646de33ae77b88881562ade8d610bf772a07031cb6646c"
+        }
+      ],
+      "status": "recorded",
+      "value": "design"
+    },
+    {
+      "id": "fixture:gate_status",
+      "kind": "gate_status",
+      "sources": [
+        {
+          "path": "@source@",
+          "sha256": "2b1f220f0ed723ac9b646de33ae77b88881562ade8d610bf772a07031cb6646c"
+        }
+      ],
+      "status": "recorded",
+      "value": {
+        "all_passed": false
+      }
+    },
+    {
+      "id": "fixture:panel_concerns_outstanding",
+      "kind": "panel_concerns_outstanding",
+      "sources": [
+        {
+          "path": "@source@",
+          "sha256": "2b1f220f0ed723ac9b646de33ae77b88881562ade8d610bf772a07031cb6646c"
+        }
+      ],
+      "status": "recorded",
+      "value": {
+        "major": 1
+      }
+    },
+    {
+      "id": "fixture:verification_status",
+      "kind": "verification_status",
+      "reason": "no_verification_record",
+      "sources": [
+        {
+          "path": "@source@",
+          "sha256": "2b1f220f0ed723ac9b646de33ae77b88881562ade8d610bf772a07031cb6646c"
+        }
+      ],
+      "status": "unknown",
+      "value": null
+    },
+    {
+      "id": "fixture:spend_to_date",
+      "kind": "spend_to_date",
+      "sources": [
+        {
+          "path": "@source@",
+          "sha256": "2b1f220f0ed723ac9b646de33ae77b88881562ade8d610bf772a07031cb6646c"
+        }
+      ],
+      "status": "recorded",
+      "value": {
+        "amount": 10,
+        "currency": "XTS"
+      }
+    },
+    {
+      "id": "fixture:deadlines",
+      "kind": "deadlines",
+      "sources": [
+        {
+          "path": "@source@",
+          "sha256": "2b1f220f0ed723ac9b646de33ae77b88881562ade8d610bf772a07031cb6646c"
+        }
+      ],
+      "status": "recorded",
+      "value": [
+        {
+          "date": "2026-02-15",
+          "label": "Synthetic checkpoint"
+        }
+      ]
+    },
+    {
+      "id": "fixture:category",
+      "kind": "category",
+      "sources": [
+        {
+          "path": "@source@",
+          "sha256": "2b1f220f0ed723ac9b646de33ae77b88881562ade8d610bf772a07031cb6646c"
+        }
+      ],
+      "status": "recorded",
+      "value": "modeling"
+    },
+    {
+      "id": "fixture:design_lock",
+      "kind": "design_lock",
+      "sources": [
+        {
+          "path": "@source@",
+          "sha256": "2b1f220f0ed723ac9b646de33ae77b88881562ade8d610bf772a07031cb6646c"
+        }
+      ],
+      "status": "recorded",
+      "value": {
+        "present": true
+      }
+    }
+  ],
+  "producer": "fixture",
+  "project_id": "toy-mod",
+  "schema_version": "research_swarm.portfolio_facts.v1"
+}
