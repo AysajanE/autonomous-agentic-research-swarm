@@ -30,9 +30,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 14285,
+      "bytes": 14901,
       "path": "contracts/CHANGELOG.md",
-      "sha256": "844288bd0bed3b1a6f8d02fa1fd1d3ef4af60c6a707b51d9a6adcb8f2cf02dff",
+      "sha256": "00349f74d04edd17d0b2cb2019b48267ba3308085a9a8800104eeccae406e07c",
       "verification_bar": "byte_identity"
     },
     {
@@ -1560,9 +1560,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 362,
+      "bytes": 1220,
       "path": "docs/prereg/analysis_plan.lock.md",
-      "sha256": "9231d1e4fc33afba9826c341e8a4345829b48566ceb3299f4d697e4d20728cb7",
+      "sha256": "87f9f661b66974fb9f7117191d8b0031c4553262cf12a88fccd6c258430ee303",
       "verification_bar": "byte_identity"
     },
     {
@@ -1653,6 +1653,12 @@
       "bytes": 11992,
       "path": "docs/reconstruction.md",
       "sha256": "73fbe174c371fff2d6b96f1ae6b07d1b420766cae999f808827d07b434a94808",
+      "verification_bar": "byte_identity"
+    },
+    {
+      "bytes": 13127,
+      "path": "docs/runbook_gate_staging.md",
+      "sha256": "f14bb73b9347be5946124e77ae4e084100304484b8975429674ac4890d1e5660",
       "verification_bar": "byte_identity"
     },
     {
@@ -1778,9 +1784,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 14626,
+      "bytes": 15252,
       "path": "reports/paper/disclosure.md",
-      "sha256": "13634ed2a62420df16a384489c0dbfc8a0a681faa7e48166d7ff6905d223231b",
+      "sha256": "9ace602d3a1812eef6a68bafb390e0e5880e42e0a78fa8e9f873e18510afa969",
       "verification_bar": "byte_identity"
     },
     {
@@ -2468,9 +2474,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 11079,
+      "bytes": 11205,
       "path": "scripts/estimate_regimes.py",
-      "sha256": "370df245598c837487f8d73d24ab4a1dd0f7249ceca90bff36676fe45f90a6aa",
+      "sha256": "a890ab0b5dfea6561b0c8f09f2782fe957d21f31074e1f51cc747d48624d52d9",
       "verification_bar": "byte_identity"
     },
     {
@@ -2480,9 +2486,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 10829,
+      "bytes": 12786,
       "path": "scripts/generate_disclosure.py",
-      "sha256": "afa2fb5025a8f2efddcfdc582249412e497fa778bbca4171b23d11be409009b9",
+      "sha256": "8dbf7cafc2c5706468a3feb8f767314f46b9bcc58ef2b74944e94a72971dad00",
       "verification_bar": "byte_identity"
     },
     {
@@ -2582,9 +2588,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 495073,
+      "bytes": 507564,
       "path": "scripts/quality_gates.py",
-      "sha256": "e2d1a36681660d993e0bbdf3303f720630a0ca21cfe0a5c449b9f56b83d48ae3",
+      "sha256": "e5b4670cc23b2e9b6833bef6c9a90d638e3f7658a14de73011c8f4ddf0017100",
       "verification_bar": "byte_identity"
     },
     {
@@ -2600,9 +2606,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 58015,
+      "bytes": 58644,
       "path": "scripts/release_assembly.py",
-      "sha256": "2d9460e153567dfa6c675514e43ec14b959a05a02ce6263bc3f382a65db44a5d",
+      "sha256": "b160d77d3a8bb21a04b0613c6b6a329504e42754622cb60213170589b92657b4",
       "verification_bar": "byte_identity"
     },
     {
