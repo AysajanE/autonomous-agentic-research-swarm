@@ -2684,9 +2684,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 53998,
+      "bytes": 54286,
       "path": "scripts/swarm_taskfile.py",
-      "sha256": "9f008f5da8d90e59646dd25091b2c0b9c9a9995e01367b9c6b332f8d20d587f1",
+      "sha256": "28b39eac7347f8d44300bb941c8996c5fbbd6463f575649ae23e96729a328b2f",
       "verification_bar": "byte_identity"
     },
     {
