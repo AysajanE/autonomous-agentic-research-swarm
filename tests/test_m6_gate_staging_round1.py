@@ -118,6 +118,27 @@ class GateStagingReviewTests(unittest.TestCase):
                 write_task(root, "done", "T901", schema="v2", task_kind="analysis", state="done")
                 self.assertIn("missing_hypothesis_outcome", reasons(gates.gate_prereg_conformance()))
 
+    def test_outcome_is_due_at_test_completion_but_its_report_anchor_at_reporting(self):
+        # A hypothesis-testing task records the terminal outcome when it completes; where the
+        # outcome is reported is a manuscript fact, due once reporting starts (or at release).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            locked_fixture(root)
+            write_task(root, "done", "T901", schema="v2", task_kind="analysis", state="done",
+                       extra_frontmatter={"hypothesis_ids": ["H1"]})
+            outcomes = root / "docs/prereg/outcomes.yaml"
+            outcomes.write_text(json.dumps({"schema_version": "research_swarm.prereg_outcomes.v1",
+                                            "outcomes": [{"hypothesis_id": "H1", "outcome": "supported"}]}),
+                                encoding="utf-8")
+            with chdir(root):
+                result = gates.gate_prereg_conformance()
+                self.assertNotIn("missing_hypothesis_outcome", reasons(result))
+                self.assertNotIn("outcome_missing_reported_in", reasons(result))
+                self.assertTrue(result.ok, result.details)
+            write_task(root, "active", "T902", schema="v2", task_kind="writing", state="active")
+            with chdir(root):
+                self.assertIn("outcome_missing_reported_in", reasons(gates.gate_prereg_conformance()))
+
     def test_scalar_hypothesis_and_untagged_reporting_are_due(self):
         for kind, state, metadata in (("analysis", "done", {"hypothesis_id": "H1"}),
                                       ("writing", "active", {}), ("analysis", "done", {})):

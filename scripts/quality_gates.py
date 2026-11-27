@@ -5945,8 +5945,14 @@ def gate_prereg_conformance(*, form: str | None = None) -> GateResult:
                     anchor_failure = _outcome_reported_anchor_failure(
                         outcome, hypothesis_id, hypothesis_id
                     )
-                    if anchor_failure is not None:
+                    # The terminal outcome is due when its test completes; where it is
+                    # reported is manuscript text, due once reporting starts or at release.
+                    if anchor_failure is not None and _reporting_started():
                         failures.append(anchor_failure)
+                    elif anchor_failure is not None:
+                        deferred.append({"subject": hypothesis_id, "condition": "outcome_reported_in",
+                                         "any_of": [{"condition": "program_reporting_stage"},
+                                                    {"condition": "release"}]})
         for hypothesis_id in sorted(set(hypothesis_ids)):
             if hypothesis_id not in outcomes_by_id:
                 due, condition = _outcome_due(hypothesis_id)
