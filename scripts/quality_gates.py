@@ -11276,8 +11276,11 @@ def check_venue_compliance(
     except (OSError, ValueError) as exc:
         failures.append(_m4c_failure("journal_malformed", subject="reports/status/events/events.jsonl", actual=str(exc)))
         expected_disclosure = None
+    # The done commit regenerates the disclosure; a task branch's own run manifest makes it
+    # stale until then, so byte staleness is a release check. Ordinary runs require the file.
     if expected_disclosure is not None and (
-        not disclosure_path.is_file() or disclosure_path.read_text(encoding="utf-8") != expected_disclosure
+        not disclosure_path.is_file()
+        or (release and disclosure_path.read_text(encoding="utf-8") != expected_disclosure)
     ):
         failures.append(_m4c_failure(
             "venue_compliance_disclosure_not_regenerable", subject="reports/paper/disclosure.md",

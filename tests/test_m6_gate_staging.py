@@ -285,5 +285,22 @@ class GateStagingTests(unittest.TestCase):
             self.assertNotEqual(run(root, "make", "gate").returncode, 0)
 
 
+    def test_task_branch_run_manifest_does_not_stale_ordinary_disclosure(self):
+        # A task branch commits its own run manifest before the Judge reruns its pinned gates;
+        # the disclosure is regenerated only in the done commit, so staleness is a release check.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_reference(Path(tmp) / "repo")
+            generate_disclosure.generate_disclosure(root, Path("reports/paper/disclosure.md"), release=False)
+            write_json(root, "reports/status/swarm_runs/T999_fixture.json", {"classification": "fixture"})
+            self.assertEqual(run(root, "git", "add", "-A").returncode, 0)
+            self.assertEqual(run(root, "git", "commit", "-q", "-m", "Task branch run manifest").returncode, 0)
+            self.assertNotIn("venue_compliance_disclosure_not_regenerable",
+                             reasons(gates.check_venue_compliance(root, release=False)))
+            self.assertIn("venue_compliance_disclosure_not_regenerable",
+                          reasons(gates.check_venue_compliance(root, release=True)))
+            (root / "reports/paper/disclosure.md").unlink()
+            self.assertIn("venue_compliance_disclosure_not_regenerable",
+                          reasons(gates.check_venue_compliance(root, release=False)))
+
 if __name__ == "__main__":
     unittest.main()
