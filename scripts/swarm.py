@@ -108,6 +108,7 @@ DEFAULT_REPAIR_MAX_ATTEMPTS = 2
 DEFAULT_MAX_READY_FOR_REVIEW = 4
 REFEREE_SAMPLE_SIZE = 3
 REFEREE_REPORT_DIR = Path("reports/status/referee_reports")
+REFEREE_PENDING_DIR = Path(".swarm/referee_pending")
 REFEREE_CALIBRATION_PATH = Path("reports/status/referee_calibration.json")
 REFEREE_VERDICTS = {"supported", "not_supported", "cannot_verify"}
 REFEREE_WAIVER_EMITTER = "swarm.py referee-waiver"
@@ -4744,6 +4745,9 @@ def cmd_status(args: argparse.Namespace) -> int:
     usage_summary = _costs_payload(contract.run_manifest_dir, repo=repo)
     payload: dict[str, object] = {
         "states": states,
+        "awaiting_owner_approval": [task_id for task_id, context in sorted((_task_branch_contexts(repo) if (repo / ".git").exists() else {}).items())
+            if _latest_approving_review(context) and not _merge_owner_approval(repo, context)
+            and task_id in tasks and tasks[task_id].state not in {"done", "blocked"}],
         "quarantined": quarantined,
         "quarantine_count": len(quarantined),
         "non_done_tasks": non_done_tasks,
@@ -4765,6 +4769,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
         print(_render_status_text(payload))
+        print("awaiting_owner_approval=" + ",".join(payload["awaiting_owner_approval"]))
         for role, pending in payload["pending_bindings"].items():
             print(f"pending_binding role={role} digest={pending['digest']}")
         for role, missing in payload["missing_bindings"].items():
@@ -5161,7 +5166,8 @@ def cmd_referee_task(args: argparse.Namespace) -> int:
         sample_required=bool(scoped_claims),
     )
     timestamp = _utc_timestamp_compact()
-    report_path = _next_json_artifact_path(output_repo / REFEREE_REPORT_DIR, task.task_id, timestamp)
+    report_root = output_repo / REFEREE_PENDING_DIR if os.environ.get("SWARM_REFEREE_OUTPUT_ROOT") else output_repo
+    report_path = _next_json_artifact_path(report_root / REFEREE_REPORT_DIR, task.task_id, timestamp)
     report_relpath = report_path.relative_to(output_repo).as_posix()
     report: dict[str, object] = {
         "schema_version": REFEREE_REPORT_SCHEMA_VERSION,
@@ -5196,6 +5202,11 @@ def cmd_referee_task(args: argparse.Namespace) -> int:
     report["transcript"] = outcome.transcript
     report["worker_transcript"] = worker_transcript_source
     _write_json(report_path, _redact_host_paths(report, repo))
+    if report_root != output_repo:
+        (report_root / ".gitignore").write_text("*\n", encoding="utf-8")
+        swarm_events.append_event(output_repo, {"event": "referee_outputs_persisted", "task_id": task.task_id,
+            "sha256s": {(REFEREE_REPORT_DIR / report_path.name).as_posix(): hashlib.sha256(report_path.read_bytes()).hexdigest()}},
+            actor_session=_ACTOR_SESSION_ID)
 
     if validation_failures:
         for failure in validation_failures:
@@ -5304,8 +5315,104 @@ def cmd_referee_task(args: argparse.Namespace) -> int:
     return 1 if blocking else 0
 
 
+def _referee_report_paths(repo: Path, task_id: str) -> list[Path]:
+    return sorted(_matching_task_jsons(repo / REFEREE_REPORT_DIR, task_id)
+                  + _matching_task_jsons(repo / REFEREE_PENDING_DIR / REFEREE_REPORT_DIR, task_id),
+                  key=lambda path: path.name)
+
+
+def _owner_record_digest(record: dict) -> str:
+    facts = {key: value for key, value in record.items()
+             if key not in {"ts_utc", "schema_version", "actor_session", "contains_mock_science", "owner_record_sha256"}}
+    return hashlib.sha256(json.dumps(facts, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _owner_records(repo: Path, name: str) -> list[dict]:
+    events, malformed = swarm_events.read_events(repo)
+    trusted = _trusted_integration_branch(repo)
+    return [] if malformed else [event for event in events
+        if event.get("event") == name and event.get("actor") == "HumanOwner"
+        and event.get("emitted_by") == "swarm.py " + name.replace("_", "-")
+        and event.get("control_plane_branch") == trusted and event.get("human_id")
+        and event.get("owner_record_sha256") == _owner_record_digest(event)]
+
+
+def _advisory_setting(repo: Path) -> dict | None:
+    records = _owner_records(repo, "referee_advisory")
+    return records[-1] if records and records[-1].get("enabled") is True else None
+
+
+def _merge_approval_binding(repo: Path, context: dict) -> dict:
+    path, _ = _latest_approving_review(context) or (None, None)
+    if path is None:
+        raise SystemExit("approve_merge_requires_judge_approval")
+    branch = context["branch"]
+    review = subprocess.run(["git", "show", f"{branch}:{path.relative_to(context['worktree']).as_posix()}"],
+                            cwd=repo, capture_output=True, check=True).stdout
+    return {"task_id": context["task_id"],
+            "branch_tip_sha": _run(["git", "rev-parse", branch], cwd=repo, capture=True, check=True).stdout.strip(),
+            "review_sha256": hashlib.sha256(review).hexdigest()}
+
+
+def _merge_owner_approval(repo: Path, context: dict) -> dict | None:
+    binding = _merge_approval_binding(repo, context)
+    path, _ = _latest_approving_review(context)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != binding["review_sha256"]:
+        return None
+    return next((event for event in reversed(_owner_records(repo, "approve_merge"))
+                 if all(event.get(key) == value for key, value in binding.items())), None)
+
+
+def cmd_owner_record(args: argparse.Namespace) -> int:
+    repo = _repo_root()
+    branch = _git_current_branch(repo)
+    if _is_linked_worktree(repo) or branch != _trusted_integration_branch(repo):
+        raise SystemExit(f"{args.cmd.replace('-', '_')}_requires_main_integration_checkout")
+    if not args.human_id.strip() or (args.cmd != "approve-merge" and not args.reason.strip()):
+        raise SystemExit("owner_identity_and_reason_required")
+    record = {"event": args.cmd.replace("-", "_"), "emitted_by": "swarm.py " + args.cmd,
+              "actor": "HumanOwner", "control_plane_branch": branch,
+              "human_id": args.human_id.strip(), "reason": args.reason.strip()}
+    if args.cmd == "approve-merge":
+        context = _task_branch_contexts(repo).get(args.task_id)
+        if context is None:
+            raise SystemExit("approve_merge_task_branch_missing")
+        record.update(_merge_approval_binding(repo, context))
+        path, _ = _latest_approving_review(context)
+        if hashlib.sha256(path.read_bytes()).hexdigest() != record["review_sha256"]:
+            raise SystemExit("approve_merge_review_worktree_differs")
+        if args.expect_tip and args.expect_tip != record["branch_tip_sha"]:
+            raise SystemExit("approve_merge_tip_changed")
+    elif args.cmd == "referee-advisory":
+        record["enabled"] = not args.off
+    else:
+        contract = load_framework_contract(repo)
+        advisory = {}
+        for path in sorted(contract.judge_review_dir.glob("*.json")):
+            committed = _run(["git", "show", f"HEAD:{path.relative_to(repo).as_posix()}"],
+                             cwd=repo, capture=True, check=False)
+            if committed.returncode != 0:
+                continue
+            review = json.loads(committed.stdout)
+            if review.get("referee_authority") == "advisory":
+                advisory[review["task"]["task_id"]] = review["manifest_sha256"]
+        selected = set(advisory) if args.all_advisory else set(args.tasks)
+        if not selected or selected - advisory.keys():
+            raise SystemExit("attest_release_requires_advisory_tasks")
+        for task_id in selected:
+            path, _ = _latest_referee_run_manifest(contract, task_id)
+            if hashlib.sha256(path.read_bytes()).hexdigest() != advisory[task_id]:
+                raise SystemExit(f"attest_release_stale_review:{task_id}")
+        record["run_manifest_sha256s"] = {task_id: advisory[task_id] for task_id in sorted(selected)}
+    record = _redact_host_paths(record, repo)
+    record["owner_record_sha256"] = _owner_record_digest(record)
+    swarm_events.append_event(repo, record, actor_session=_ACTOR_SESSION_ID)
+    print(json.dumps(record, indent=2, sort_keys=True))
+    return 0
+
+
 def _latest_referee_report(repo: Path, task_id: str) -> tuple[Path, dict[str, object]] | None:
-    paths = _matching_task_jsons(repo / REFEREE_REPORT_DIR, task_id)
+    paths = _referee_report_paths(repo, task_id)
     for path in reversed(paths):
         try:
             payload = json.loads(_read_text(path))
@@ -5325,7 +5432,7 @@ def _referee_family_votes(
 ) -> dict[str, tuple[Path, dict[str, object]]]:
     """Return at most one (the latest) vote per family for one artifact run."""
     votes: dict[str, tuple[Path, dict[str, object]]] = {}
-    for path in reversed(_matching_task_jsons(repo / REFEREE_REPORT_DIR, task_id)):
+    for path in reversed(_referee_report_paths(repo, task_id)):
         try:
             payload = json.loads(_read_text(path))
         except (OSError, json.JSONDecodeError):
@@ -5519,6 +5626,7 @@ def _referee_review_failures(
     repo: Path,
     task: Task,
     run_manifest_path: Path | None,
+    evidence: dict | None = None,
 ) -> list[str]:
     # Optional reports on S-tier / otherwise out-of-scope tasks never become
     # latent review requirements after a rerun. Scope is the first predicate.
@@ -5566,13 +5674,30 @@ def _referee_review_failures(
     live_run = executor.get("tool") != "mock" and manifest.get("contains_mock_science") is not True
     if _executor_authoring_family(executor) is None:
         failures.append("referee_authoring_family_unknown")
-    for family, (_, report) in sorted(votes.items()):
+    setting = _advisory_setting(evidence_repo)
+    if evidence is not None:
+        evidence.update(referee_authority="gating", referee_reports={})
+    events, _ = swarm_events.read_events(evidence_repo)
+    for family, (path, report) in sorted(votes.items()):
+        report_rel = (REFEREE_REPORT_DIR / path.name).as_posix()
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if evidence is not None:
+            evidence["referee_reports"][report_rel] = digest
+        if REFEREE_PENDING_DIR in path.relative_to(evidence_repo).parents and not any(
+            event.get("event") == "referee_outputs_persisted"
+            and event.get("task_id") == task.task_id and event.get("sha256s", {}).get(report_rel) == digest
+            for event in events
+        ):
+            failures.append(f"referee_report_hash_unjournaled:{family}")
         if report.get("backend") not in {"live", "mock"}:
             failures.append(f"referee_backend_kind_invalid:{family}")
         if live_run and (report.get("backend") == "mock" or report.get("contains_mock_science") is True):
             failures.append(f"referee_mock_report_for_live_run:{family}")
         if not _referee_family_calibrated(evidence_repo, family):
-            failures.append(f"referee_panel_uncalibrated:{family}")
+            if setting is None:
+                failures.append(f"referee_panel_uncalibrated:{family}")
+            elif evidence is not None:
+                evidence.update(referee_authority="advisory", referee_advisory_setting=setting["owner_record_sha256"])
         if report.get("valid") is not True:
             failures.append(f"referee_report_invalid:{family}")
         report_run_sha = report.get("run_manifest_sha256")
@@ -6628,6 +6753,7 @@ def _persist_projection_changes(
     message: str,
     strict: bool,
     push: bool = True,
+    extra_paths: Iterable[str] = (),
 ) -> bool:
     owned_paths = sorted(
         {
@@ -6636,6 +6762,7 @@ def _persist_projection_changes(
             for path in _projection_paths_for_filename(filename)
         }
     )
+    owned_paths = sorted(set(owned_paths) | set(extra_paths))
     owned_paths = [
         path
         for path in owned_paths
@@ -7523,6 +7650,14 @@ def _step_judge(
                 )
 
     for task_id, context in sorted(contexts.items()):
+        # An approving review already covering the tip parent remains current
+        # while the owner considers approval.
+        approval = _latest_approving_review(context)
+        if approval:
+            parent = _run(["git", "rev-parse", f"{context['branch']}^"],
+                          cwd=repo, capture=True, check=False).stdout.strip()
+            if approval[1].get("reviewed_branch_sha") == parent:
+                continue
         contract = context["contract"]
         manifest = context["manifest"]
         assert isinstance(contract, FrameworkContract)
@@ -7606,7 +7741,7 @@ def _referee_output_paths_from_stdout(stdout: str, task_id: str) -> list[str]:
     paths: list[str] = []
     report = payload.get("report")
     if isinstance(report, str):
-        normalized = _normalize_repo_relative_path(report)
+        normalized = _normalize_repo_relative_path(report).removeprefix(REFEREE_PENDING_DIR.as_posix() + "/")
         if (
             Path(normalized).parent.as_posix() == REFEREE_REPORT_DIR.as_posix()
             and Path(normalized).name.startswith(f"{task_id}_")
@@ -7645,12 +7780,15 @@ def _persist_referee_outputs(
         raise SystemExit(
             f"referee_output_root_wrong_branch:{_git_current_branch(repo)}!={base_branch}"
         )
-    missing = [path for path in paths if not (repo / path).is_file()]
+    missing = [path for path in paths if not (repo / path).is_file()
+               and not (repo / REFEREE_PENDING_DIR / path).is_file()]
     if missing:
         raise SystemExit("referee_output_missing:" + ",".join(missing))
     for raw_path in paths:
         path = repo / raw_path
-        if path.parent != repo / REFEREE_REPORT_DIR:
+        if not path.is_file():
+            path = repo / REFEREE_PENDING_DIR / raw_path
+        if Path(raw_path).parent != REFEREE_REPORT_DIR:
             continue
         try:
             report = json.loads(_read_text(path))
@@ -7670,6 +7808,22 @@ def _persist_referee_outputs(
             )
         ):
             raise SystemExit(f"referee_output_unjournaled:{raw_path}")
+    sha256s = {}
+    for raw_path in paths:
+        if Path(raw_path).parent != REFEREE_REPORT_DIR:
+            continue
+        source = repo / raw_path
+        pending = repo / REFEREE_PENDING_DIR / raw_path
+        if source.is_file():
+            pending.parent.mkdir(parents=True, exist_ok=True)
+            (repo / REFEREE_PENDING_DIR / ".gitignore").write_text("*\n", encoding="utf-8")
+            source.replace(pending)
+        sha256s[raw_path] = hashlib.sha256(pending.read_bytes()).hexdigest()
+    swarm_events.append_event(repo, {"event": "referee_outputs_persisted", "task_id": task_id,
+                                    "paths": sorted(sha256s), "sha256s": sha256s}, actor_session=_ACTOR_SESSION_ID)
+    paths = [path for path in paths if path not in sha256s and path != PLAN_APPROVAL_PENDING_PATH.as_posix()]
+    if not paths:
+        return True
     staged_before_cp = _run(
         ["git", "diff", "--cached", "--name-only"],
         cwd=repo,
@@ -7877,10 +8031,12 @@ def _latest_approving_review(
         if not _is_valid_review_log(path, task_id, contract.scientific_review_role):
             continue
         try:
-            payload = json.loads(_read_text(path))
+            cp = _run(["git", "show", f"{context['branch']}:{path.relative_to(context['worktree']).as_posix()}"],
+                      cwd=context["worktree"], capture=True, check=False)
+            payload = json.loads(cp.stdout)
         except (OSError, json.JSONDecodeError):
             continue
-        if isinstance(payload, dict):
+        if isinstance(payload, dict) and payload.get("decision", {}).get("outcome") in {"approve", "approved_pending_merge"}:
             return path, payload
     return None
 
@@ -7973,7 +8129,8 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                 )
                 _record_swarm_event(
                     repo,
-                    {"event": "task_done", "task_id": task_id, "recovered": True},
+                    {"event": "task_done", "task_id": task_id, "recovered": True,
+                     **{key: started_event[key] for key in ("attended", "human_id") if key in started_event}},
                 )
                 _release_current_claim(
                     repo=repo,
@@ -7984,83 +8141,23 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                 merged.append(task_id)
             continue
 
-        # Claude adversary #1: a crash BETWEEN ff-merge and verification
-        # leaves the branch already merged while the task is still
-        # ready_for_review. Detect it (branch tip is an ancestor of base
-        # HEAD but differs from it or the journal shows an unverified
-        # merge_started) and verify-or-revert from the RECORDED pre-merge
-        # sha — never recompute it from the already-moved HEAD.
-        branch_name = context.get("branch")
-        if isinstance(branch_name, str):
-            branch_tip_cp = _run(
-                ["git", "rev-parse", "--verify", "--quiet", branch_name],
-                cwd=repo,
-                capture=True,
-                check=False,
-            )
-            branch_tip = branch_tip_cp.stdout.strip() if branch_tip_cp.returncode == 0 else None
-            head_sha = _git_head_sha(repo)
-            if (
-                branch_tip
-                and head_sha
-                and task_id in inflight
-                and _run(
-                    ["git", "merge-base", "--is-ancestor", branch_tip, head_sha],
-                    cwd=repo,
-                    capture=True,
-                    check=False,
-                ).returncode
-                == 0
-            ):
-                started_event, verified_event = _merge_journal_records(repo, task_id)
-                recorded_pre = (started_event or {}).get("pre_merge_sha")
-                if verified_event is None and isinstance(recorded_pre, str) and recorded_pre:
-                    quality_command = [sys.executable, "scripts/quality_gates.py"]
-                    if base_task.task_kind is not None:
-                        quality_command.extend(["--task-kind", base_task.task_kind])
-                    quality_cp = _run(
-                        quality_command,
-                        cwd=repo,
-                        capture=True,
-                        check=False,
-                        timeout_seconds=max(30, contract.gate_timeout_seconds * 2),
-                    )
-                    if quality_cp.returncode != 0:
-                        _run(["git", "reset", "--hard", recorded_pre], cwd=repo, check=True)
-                        _record_swarm_event(
-                            repo,
-                            {
-                                "event": "merge_reverted",
-                                "task_id": task_id,
-                                "cause": "crash_recovery_verification_failed",
-                                "pre_merge_sha": recorded_pre,
-                            },
-                            escalation=True,
-                        )
-                        _block_base_task(
-                            repo=repo,
-                            contract=contract,
-                            args=args,
-                            task_id=task_id,
-                            note="@human Merge recovery: post-merge verification failed after a crash; base reverted to the recorded pre-merge sha.",
-                            message=f"{task_id}: block reverted crash merge",
-                        )
-                        reverted.append(task_id)
-                        base_tasks, _ = load_tasks_quarantined(contract)
-                        continue
-                    swarm_events.append_event(
-                        repo,
-                        {
-                            "event": "merge_verified",
-                            "task_id": task_id,
-                            "pre_merge_sha": recorded_pre,
-                            "post_merge_sha": head_sha,
-                            "recovered": True,
-                        },
-                        actor_session=_ACTOR_SESSION_ID,
-                    )
-                    # fall through: the normal path's ff-merge is now a no-op
-                    # and promotion proceeds under the verified record
+        started, _ = _merge_journal_records(repo, task_id)
+        recovering = task_id in inflight and _run(
+            ["git", "merge-base", "--is-ancestor", context["branch"], "HEAD"],
+            cwd=repo, capture=True, check=False).returncode == 0
+
+        if recovering:
+            recorded_pre = (started or {}).get("pre_merge_sha")
+            if not isinstance(recorded_pre, str) or not recorded_pre:
+                raise SystemExit("merge_precondition_missing_base_sha")
+            for raw_path in approval[1].get("referee_reports", {}):
+                if (Path(raw_path).parent == REFEREE_REPORT_DIR
+                        and Path(raw_path).name.startswith(task_id + "_") and (repo / raw_path).is_file()):
+                    _run(["git", "add", "--", raw_path], cwd=repo, check=True)
+            _run(["git", "reset", "--hard", recorded_pre], cwd=repo, check=True)
+            _record_swarm_event(repo, {"event": "merge_reverted", "task_id": task_id,
+                "pre_merge_sha": recorded_pre, "cause": "interrupted_merge_recheck"})
+            recovering = False
 
         manifest_path = context.get("manifest_path")
         manifest = context.get("manifest")
@@ -8088,6 +8185,17 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
         ).returncode == 0
         if not review_in_tip:
             continue
+
+        owner_approval = _merge_owner_approval(repo, context) if not args.unattended else None
+        if args.unattended and review.get("referee_authority") == "advisory":
+            _record_swarm_event(repo, {"event": "merge_refused_advisory", "task_id": task_id,
+                "escalation_class": "advisory_requires_owner"}, escalation=True)
+            refused.append({"task_id": task_id, "reason": "advisory_requires_owner"})
+            continue
+        if not args.unattended and owner_approval is None:
+            refused.append({"task_id": task_id, "reason": "awaiting_owner_approval"})
+            continue
+        owner = {"attended": True, "human_id": owner_approval["human_id"]} if owner_approval else {}
 
         # Lease fencing binds to the claim COMMIT CHAIN, not the recyclable
         # lease number: the manifest's claim sha must be ancestor-or-equal of
@@ -8169,7 +8277,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             continue
 
         diff_cp = _run(
-            ["git", "diff", "--name-only", f"{args.base_branch}..{branch}"],
+            ["git", "diff", "--name-only", f"{args.base_branch}...{branch}"],
             cwd=repo,
             capture=True,
             check=True,
@@ -8288,6 +8396,17 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             # without a matching journal record was not written by any judge
             # this control plane ran
             binding_failure = "review_not_journal_backed"
+        report_paths = list(review.get("referee_reports", {}))
+        for raw_path, digest in review.get("referee_reports", {}).items():
+            source = repo / REFEREE_PENDING_DIR / raw_path
+            if not source.is_file():
+                source = repo / raw_path
+            if (Path(raw_path).parent != REFEREE_REPORT_DIR
+                    or not Path(raw_path).name.startswith(task_id + "_")
+                    or not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest() != digest):
+                binding_failure = "referee_report_binding_invalid"
+                break
+
         if binding_failure is not None:
             _record_swarm_event(
                 repo,
@@ -8401,7 +8520,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
 
         # F5: cross-supervisor safety — the local base must equal the remote
         # tip before we move it (the CAS push below enforces it again).
-        if _git_remote_exists(repo, args.remote):
+        if not recovering and _git_remote_exists(repo, args.remote):
             _run(["git", "fetch", args.remote, args.base_branch], cwd=repo, check=False)
             remote_tip = _run(
                 ["git", "rev-parse", f"{args.remote}/{args.base_branch}"],
@@ -8424,14 +8543,15 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                 refused.append({"task_id": task_id, "reason": "base_divergence"})
                 continue
 
-        pre_merge_sha = _git_head_sha(repo)
-        if pre_merge_sha is None:
+        pre_merge_sha = started.get("pre_merge_sha") if recovering and started else _git_head_sha(repo)
+        if not isinstance(pre_merge_sha, str) or not pre_merge_sha:
             raise SystemExit("merge_precondition_missing_base_sha")
         # F9: the durable intent record FAILS CLOSED — no record, no merge.
         swarm_events.append_event(
             repo,
             {
                 "event": "merge_started",
+                **owner,
                 "task_id": task_id,
                 "branch": branch,
                 "pre_merge_sha": pre_merge_sha,
@@ -8473,6 +8593,48 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
         merged_task = _resolve_runtime_task(merged_tasks, merged_quarantined, task_id)
         filename = merged_task.path.name
         _move_task_to_state_projection(repo, merged_task)
+
+        merged_tasks, merged_quarantined = load_tasks_quarantined(merged_contract)
+        merged_task = _resolve_runtime_task(merged_tasks, merged_quarantined, task_id)
+        _update_task_status_and_notes(
+            task_path=merged_task.path,
+            new_state="done",
+            note_line=(
+                "Judge approved; supervisor merge candidate includes referee reports and disclosure."
+            ),
+        )
+        done_task = load_task(merged_task.path, merged_contract)
+        _move_task_to_state_projection(repo, done_task)
+        for raw_path in report_paths:
+            source = repo / REFEREE_PENDING_DIR / raw_path
+            destination = repo / raw_path
+            if source.is_file():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(source.read_bytes())
+        import generate_disclosure
+        generate_disclosure.generate_disclosure(repo, Path("reports/paper/disclosure.md"), release=False)
+        _persist_projection_changes(
+            repo=repo,
+            remote=args.remote,
+            base_branch=args.base_branch,
+            filenames=[filename],
+            extra_paths=report_paths + ["reports/paper/disclosure.md"],
+            message=f"{task_id}: done",
+            strict=True,
+            push=False,
+        )
+        post_merge_sha = _git_head_sha(repo)
+
+        # Keep the remote lease held until publication; the offline drift gate
+        # must not see a local claim on the done candidate being verified.
+        claim_ref = f"refs/swarm/claims/{task_id}"
+        local_claim = _run(["git", "rev-parse", "--verify", "--quiet", claim_ref],
+                           cwd=repo, capture=True, check=False)
+        if local_claim.returncode == 0:
+            claim_sha = local_claim.stdout.strip()
+            _run(["git", "update-ref", "-d", claim_ref, claim_sha], cwd=repo, check=True)
+            swarm_events.append_event(repo, {"event": "merge_local_claim_removed", "task_id": task_id,
+                "ref": claim_ref, "sha": claim_sha}, actor_session=_ACTOR_SESSION_ID)
 
         quality_command = [sys.executable, "scripts/quality_gates.py"]
         if merged_task.task_kind is not None:
@@ -8552,27 +8714,6 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             actor_session=_ACTOR_SESSION_ID,
         )
 
-        merged_tasks, merged_quarantined = load_tasks_quarantined(merged_contract)
-        merged_task = _resolve_runtime_task(merged_tasks, merged_quarantined, task_id)
-        _update_task_status_and_notes(
-            task_path=merged_task.path,
-            new_state="done",
-            note_line=(
-                "Supervisor merge queue passed quality_gates.py and the pinned "
-                "task gates; claim released."
-            ),
-        )
-        done_task = load_task(merged_task.path, merged_contract)
-        _move_task_to_state_projection(repo, done_task)
-        _persist_projection_changes(
-            repo=repo,
-            remote=args.remote,
-            base_branch=args.base_branch,
-            filenames=[filename],
-            message=f"{task_id}: done",
-            strict=True,
-            push=False,
-        )
         # F5: base advance is a CAS against the sha we verified from — a
         # concurrent supervisor's push loses the race loudly, never silently.
         if _git_remote_exists(repo, args.remote):
@@ -8619,6 +8760,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             repo,
             {
                 "event": "task_done",
+                **owner,
                 "task_id": task_id,
                 "branch": branch,
                 "pre_merge_sha": pre_merge_sha,
@@ -9363,10 +9505,6 @@ def cmd_supervise(args: argparse.Namespace) -> int:
         raise SystemExit("supervise_runner_must_be_local")
     if args.unattended:
         _require_unattended_ack()
-    else:
-        # inherently unattended-class entrypoint (§9.4): containment is not
-        # optional even without the flag
-        _require_containment(_repo_root())
     _preflight_strict_sync_requirements(
         cwd=repo,
         remote=args.remote,
@@ -10476,10 +10614,12 @@ def cmd_judge_task(args: argparse.Namespace) -> int:
             selected_manifest_data = data
             break
 
+    referee_evidence = {}
     referee_failures = _referee_review_failures(
         repo=repo,
         task=task,
         run_manifest_path=selected_run_manifest,
+        evidence=referee_evidence,
     )
     review_bundle_failures.extend(referee_failures)
     for failure in referee_failures:
@@ -10572,6 +10712,7 @@ def cmd_judge_task(args: argparse.Namespace) -> int:
         else None
     )
     review_log = {
+        **referee_evidence,
         "schema_version": JUDGE_REVIEW_LOG_SCHEMA_VERSION,
         "backend": "mock" if (swarm_events.contains_mock_science()
                                or selected_manifest_data.get("contains_mock_science") is True
@@ -10744,6 +10885,21 @@ def build_parser() -> argparse.ArgumentParser:
     referee_waiver.add_argument("--reason", required=True)
     referee_waiver.add_argument("--base-branch", default="main")
     referee_waiver.set_defaults(func=cmd_referee_waiver)
+
+    for name in ("approve-merge", "referee-advisory", "attest-release"):
+        owner = subparsers.add_parser(name, help="Record owner authorization on the integration checkout")
+        owner.add_argument("--human-id", required=True)
+        owner.add_argument("--reason", default="", required=name != "approve-merge")
+        owner.set_defaults(func=cmd_owner_record)
+        if name == "approve-merge":
+            owner.add_argument("--expect-tip", help="Refuse unless the task branch still has this exact tip")
+            owner.add_argument("task_id")
+        elif name == "referee-advisory":
+            owner.add_argument("--off", action="store_true")
+        else:
+            coverage = owner.add_mutually_exclusive_group(required=True)
+            coverage.add_argument("--tasks", nargs="+")
+            coverage.add_argument("--all-advisory", action="store_true")
 
     plan = subparsers.add_parser("plan", help="Print done/claimed/ready task status as JSON")
     plan.add_argument("--remote", default="origin")

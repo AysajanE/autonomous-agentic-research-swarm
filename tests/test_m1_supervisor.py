@@ -263,6 +263,9 @@ class M1SupervisorTests(unittest.TestCase):
                 [],
             )
 
+            with _fixture_root(root):
+                swarm._step_judge(args)
+                swarm.cmd_owner_record(swarm.build_parser().parse_args(["approve-merge", task_id, "--human-id", "Fixture Owner"]))
             second = self._run_cycle(root, args)
 
             self.assertEqual(second["merge"]["merged"], [task_id])
@@ -426,6 +429,7 @@ class M1SupervisorTests(unittest.TestCase):
             pre_merge_sha = _git(root, "rev-parse", "HEAD").stdout.strip()
 
             with _fixture_root(root):
+                swarm.cmd_owner_record(swarm.build_parser().parse_args(["approve-merge", task_id, "--human-id", "Fixture Owner"]))
                 summary = swarm._step_merge(_supervise_args(worktrees))
 
             self.assertEqual(summary["reverted"], [task_id])
@@ -456,6 +460,7 @@ class M1SupervisorTests(unittest.TestCase):
             )
 
             with _fixture_root(root):
+                swarm.cmd_owner_record(swarm.build_parser().parse_args(["approve-merge", task_id, "--human-id", "Fixture Owner"]))
                 summary = swarm._step_merge(_supervise_args(worktrees))
 
             self.assertEqual(summary["refused"], [{"task_id": task_id, "reason": "operator_surface"}])
@@ -519,6 +524,7 @@ class M1SupervisorTests(unittest.TestCase):
             self.assertEqual(reclaimed.lease_id, 1)  # recycled number, new root
 
             with _fixture_root(root):
+                swarm.cmd_owner_record(swarm.build_parser().parse_args(["approve-merge", task_id, "--human-id", "Fixture Owner"]))
                 summary = swarm._step_merge(_supervise_args(worktrees))
 
             self.assertEqual(
@@ -573,6 +579,9 @@ class M1SupervisorTests(unittest.TestCase):
                 args,
                 executor=_fake_executor(returncode=0, write_output=True),
             )
+            with _fixture_root(root):
+                swarm._step_judge(args)
+                swarm.cmd_owner_record(swarm.build_parser().parse_args(["approve-merge", task_id, "--human-id", "Fixture Owner"]))
             self._run_cycle(root, args)
             before = _event_names(root, task_id)
 

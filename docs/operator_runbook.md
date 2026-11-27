@@ -9,7 +9,7 @@ change scientific contracts or mark scientific work `done`.
 
 ## Supervise lifecycle
 
-1. Preflight from a clean, sandboxed checkout. Confirm the containment marker,
+1. Preflight from a clean, sandboxed checkout. For unattended runs confirm the containment marker,
    credential scan, vendor-policy acknowledgement, pack compatibility, active
    preregistration locks, task lint, and offline gate policy. Stop on a failed
    preflight; never downgrade a gate or claim a sandbox capability that the
@@ -32,6 +32,52 @@ change scientific contracts or mark scientific work `done`.
    integrity audit, and durable swarm-run manifest. Only the Judge may approve
    scientific completion; only a named human may perform L3 attestation.
 
+## Attended live run
+
+Run these commands from the main checkout on its trusted integration branch,
+with the owner present. Substitute the task id and the owner's identity/reason.
+
+1. If the referee family is uncalibrated, record the owner's advisory setting:
+   `python3.11 scripts/swarm.py referee-advisory --human-id <id> --reason <text>`.
+   This permits advisory evidence; validity, independence, objections and the
+   manuscript quorum (or its separate `referee-waiver`) still gate the Judge.
+2. Run `python3.11 scripts/swarm.py supervise --once --runner local --executor-backend codex --planner-backend claude --referee-backend claude`
+   for planning/dispatch and again for referee and Judge review. Attended
+   `supervise` needs no containment attestation. Inspect
+   `python3.11 scripts/swarm.py status --json` for `awaiting_owner_approval`.
+3. Inspect the task branch and Judge log, then record each merge approval:
+   `python3.11 scripts/swarm.py approve-merge <task_id> --human-id <id> --reason <text> --expect-tip <sha>`.
+   Approval binds the branch tip and committed Judge-log bytes. It refuses a
+   different worktree copy; `--expect-tip` refuses a tip changed since inspection.
+   A changed tip or committed log needs a new approval. Waiting does not re-run
+   a Judge whose approving review still covers the tip parent. Run the same attended `supervise --once` command again.
+   Reports remain in ignored `.swarm/referee_pending/` until the fast-forward;
+   the reports, done projection and disclosure from tracked inputs share one commit.
+   Ordinary gates use the committed advisory review and its setting reference;
+   they do not need the main checkout's untracked journal.
+   Before verification, the local claim ref is removed and journaled; the
+   remote claim stays held until the verified candidate is pushed.
+   The suite and pinned gates verify that commit; failure resets to the
+   journaled pre-merge sha and blocks the task. Crash recovery first restores
+   that sha and removes copied reports before rechecking the task; a missing or
+   changed staged report blocks that task while supervision continues.
+4. Before releasing advisory work, record
+   `python3.11 scripts/swarm.py attest-release --human-id <id> --reason <text> --tasks <task_ids>`
+   (or `--all-advisory`). This attests to the covered run-manifest hashes,
+   independently of merge approval. Regenerate the disclosure with
+   `python3.11 scripts/generate_disclosure.py`, then run
+   `python3.11 scripts/quality_gates.py --release` and the normal release checks.
+   The release disclosure adds the journaled advisory setting and release
+   attestation to the tracked advisory authority. Merge approvals are not
+   disclosed. Release calibration checks require attestations through both
+   `quality_gates.py --release` and `release_assembly.py --write`.
+
+Disable the setting for future reviews with
+`python3.11 scripts/swarm.py referee-advisory --human-id <id> --reason <text> --off`.
+The three owner commands refuse linked worktrees and other branches.
+Unattended `supervise`, `loop` and `tmux-start` retain containment requirements
+and cannot merge advisory work, even with an attended merge approval.
+
 ## Escalation playbooks
 
 Escalations form two tiers. A plain `escalation=True` event is an *operational*
@@ -46,7 +92,7 @@ unregistered class at runtime, and the golden test
 runtime emitter tags an unregistered class (real CI teeth, independent of the
 best-effort journal path).
 
-Of the five classes, three are **auto-emitted** by the runtime with their class
+Among the registered classes, these are **auto-emitted** by the runtime with their class
 tag — `blocked_with_human` (`plan_awaiting_human_approval` / `human_question` /
 `referee_owner_waiver`), `hypothesis_task_retirement`
 (`hypothesis_retirement_escalated`), and `budget_breach` (`budget_exceeded`).
@@ -56,6 +102,16 @@ reviews or an infeasible constraint set and emit the class (that automation is
 scheduled M1+ supervisor work); the operator invokes these playbooks when they
 observe the condition. Both remain registered + documented so a future automated
 emitter can adopt them without re-opening this contract.
+
+### Advisory review requires owner
+
+- escalation_class: advisory_requires_owner
+
+Unattended supervision emits this class when a Judge-approved task has advisory
+referee authority. Preserve the review and task branch. The owner inspects the
+evidence, records `approve-merge`, and uses attended `supervise` to merge.
+Release still requires a separate manifest-bound `attest-release`. Never change
+the authority label or treat an approval as permission for an unattended merge.
 
 ### Judge disagreement
 

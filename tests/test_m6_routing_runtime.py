@@ -121,6 +121,7 @@ class RoutingRuntimeTests(unittest.TestCase):
                     self.assertTrue((root / "reports/status/binding/referee.json").is_file())
                     if extra_file:
                         write_text(root, "reports/status/unrelated.json", "untracked\n")
+                    swarm.cmd_owner_record(swarm.build_parser().parse_args(["approve-merge", "T990", "--human-id", "Fixture Owner"]))
                     result = swarm._step_merge(supervisor._supervise_args(worktrees))
                 events, _ = swarm_events.read_events(root)
                 if extra_file:
@@ -155,11 +156,10 @@ class RoutingRuntimeTests(unittest.TestCase):
             self.assertEqual(second["referee"]["reported"][0]["returncode"], 0, second)
             self.assertTrue(second["judge"]["judged"], second)
             self.assertEqual(second["judge"]["judged"][0]["returncode"], 0, second)
-            # Exercise every real step. The pre-existing queue also refuses a
-            # base-only referee-report commit as operator_surface (two-dot
-            # diff). Report that separately; this test checks runtime dirt.
-            self.assertTrue(second["merge"]["merged"] or second["merge"]["refused"], second)
-            print("live cycle merge outcome:", second["merge"])
+            with supervisor._fixture_root(root):
+                swarm.cmd_owner_record(swarm.build_parser().parse_args(["approve-merge", "T990", "--human-id", "Fixture Owner"]))
+                merged = swarm._step_merge(args)
+            self.assertEqual(merged["merged"], ["T990"], merged)
             self.assertTrue((root / "reports/status/binding/referee.json").is_file())
             status = supervisor._git(root, "status", "--porcelain", "-uall").stdout.splitlines()
             unexpected = [line for line in status if not swarm_events.is_kernel_runtime_path(root, line[3:])]
@@ -189,6 +189,7 @@ class RoutingRuntimeTests(unittest.TestCase):
                 self.assertFalse(allowed)
                 self.assertEqual(reason, "binding_kernel_only")
                 with supervisor._fixture_root(root):
+                    swarm.cmd_owner_record(swarm.build_parser().parse_args(["approve-merge", "T991", "--human-id", "Fixture Owner"]))
                     merged = swarm._step_merge(supervisor._supervise_args(worktrees))
                 self.assertEqual(merged["refused"], [{"task_id": "T991", "reason": "operator_surface"}])
 

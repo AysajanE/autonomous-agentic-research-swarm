@@ -389,7 +389,7 @@ class RoutingFixTests(unittest.TestCase):
             summary = json.loads(output.getvalue())
             self.assertEqual(summary["referee"]["reported"][0]["returncode"], 0, summary)
             self.assertTrue(summary["judge"]["judged"], summary)
-            report = json.loads(sorted((root / "reports/status/referee_reports").glob("*.json"))[-1].read_text())
+            report = json.loads(sorted((root / ".swarm/referee_pending/reports/status/referee_reports").glob("*.json"))[-1].read_text())
             review = json.loads(sorted((root / "reports/status/reviews").glob("*.json"))[-1].read_text())
             for artifact in (report, review):
                 self.assertTrue(artifact.get("contains_mock_science"), artifact)

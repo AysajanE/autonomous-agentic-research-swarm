@@ -4,6 +4,7 @@
   "type": "object",
   "required": ["schema_version", "review_id", "generated_at_utc", "reviewer", "task", "checks", "decision", "backend"],
   "properties": {
+    "referee_authority": {"enum": ["advisory", "gating"]},
     "backend": {"enum": ["live", "mock"]},
     "contains_mock_science": {"type": "boolean"},
     "schema_version": {"const": "research_swarm.judge_review_log.v3"},

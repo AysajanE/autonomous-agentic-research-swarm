@@ -39,6 +39,7 @@ ESCALATION_CLASSES = (
     "unsatisfiable_constraints",
     "hypothesis_task_retirement",
     "binding_change",
+    "advisory_requires_owner",
 )
 
 CONTAINS_MOCK_SCIENCE = ContextVar("contains_mock_science", default=False)

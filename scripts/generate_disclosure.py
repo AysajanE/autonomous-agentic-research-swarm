@@ -14,6 +14,7 @@ import hashlib
 import json
 from pathlib import Path
 import shlex
+import subprocess
 from typing import Any, Iterable
 
 
@@ -49,8 +50,11 @@ def _iter_json_objects(paths: Iterable[Path]) -> Iterable[tuple[Path, dict[str, 
             yield path, payload
 
 
-def collect_disclosure_evidence(repo: Path) -> dict[str, object]:
+def collect_disclosure_evidence(repo: Path, *, release: bool = True) -> dict[str, object]:
     repo = repo.resolve()
+    tracked = None if release else set(subprocess.run(
+        ["git", "ls-files", "-z"], cwd=repo, capture_output=True, check=False,
+    ).stdout.decode().split("\0"))
     sources: list[dict[str, object]] = []
     model_counts: Counter[tuple[str, str, str, str]] = Counter()
     gate_counts: Counter[tuple[str, int]] = Counter()
@@ -58,9 +62,10 @@ def collect_disclosure_evidence(repo: Path) -> dict[str, object]:
     human_edit_counts: Counter[str] = Counter()
     event_counts: Counter[str] = Counter()
     journal_facts: list[dict[str, object]] = []
+    advisory_reviews = []
 
     run_glob = (repo / "reports/status/swarm_runs").glob("*.json")
-    for path, payload in _iter_json_objects(run_glob):
+    for path, payload in _iter_json_objects(path for path in run_glob if tracked is None or path.relative_to(repo).as_posix() in tracked):
         task = payload.get("task") if isinstance(payload.get("task"), dict) else {}
         executor = payload.get("executor") if isinstance(payload.get("executor"), dict) else {}
         gates = payload.get("gates")
@@ -83,21 +88,25 @@ def collect_disclosure_evidence(repo: Path) -> dict[str, object]:
                     gate_counts[(command, returncode)] += 1
 
     review_glob = (repo / "reports/status/reviews").glob("*.json")
-    for path, payload in _iter_json_objects(review_glob):
+    for path, payload in _iter_json_objects(path for path in review_glob if tracked is None or path.relative_to(repo).as_posix() in tracked):
         reviewer = payload.get("reviewer") if isinstance(payload.get("reviewer"), dict) else {}
         decision = payload.get("decision") if isinstance(payload.get("decision"), dict) else {}
         sources.append(_source_record(repo, path))
         review_counts[(str(reviewer.get("role") or "unlogged"), str(decision.get("outcome") or "unlogged"))] += 1
+        if payload.get("referee_authority") == "advisory":
+            advisory_reviews.append({"task_id": payload["task"]["task_id"], "referee_authority": "advisory",
+                "advisory_setting": payload.get("referee_advisory_setting"),
+                "run_manifest_sha256": payload.get("manifest_sha256")})
 
     annotation_glob = (repo / "reports/status/swarm_runs/annotations").glob("*.json")
-    for path, payload in _iter_json_objects(annotation_glob):
+    for path, payload in _iter_json_objects(path for path in annotation_glob if tracked is None or path.relative_to(repo).as_posix() in tracked):
         classification = payload.get("classification") or payload.get("provenance_class") or payload.get("type")
         sources.append(_source_record(repo, path))
         if isinstance(classification, str):
             human_edit_counts[classification] += 1
 
     events_path = repo / "reports/status/events/events.jsonl"
-    if events_path.is_file():
+    if events_path.is_file() and (tracked is None or events_path.relative_to(repo).as_posix() in tracked):
         for line in events_path.read_text(encoding="utf-8").splitlines():
             try:
                 event = json.loads(line)
@@ -118,6 +127,7 @@ def collect_disclosure_evidence(repo: Path) -> dict[str, object]:
                 if event_name in {
                     "prereg_locked", "prereg_amendment", "containment_attested",
                     "vendor_policy_acked", "binding_accepted", "binding_restored",
+                    "referee_advisory", "attest_release",
                 }:
                     # Transport metadata and unrelated invocations are not facts
                     # disclosed here. Preserve every substantive selected field.
@@ -159,6 +169,7 @@ def collect_disclosure_evidence(repo: Path) -> dict[str, object]:
             for key, count in sorted(event_counts.items())
         ],
         "journal_facts": journal_facts,
+        "advisory_reviews": advisory_reviews,
         "event_journal_status": "disclosed_facts_present" if journal_facts else "no_disclosed_facts",
         "facts_sha256": hashlib.sha256(_canonical(sorted(sources, key=lambda item: str(item["path"]))).encode("utf-8")).hexdigest(),
         "sources": sorted(sources, key=lambda item: str(item["path"])),
@@ -220,6 +231,13 @@ def render_disclosure(evidence: dict[str, object]) -> str:
     else:
         lines.append("- No separately classified human-edit annotation was present; none was inferred.")
 
+    for review in evidence.get("advisory_reviews", []):
+        attestations = [fact for fact in evidence.get("journal_facts", [])
+            if fact.get("event") == "attest_release" and fact.get("run_manifest_sha256s", {}).get(review["task_id"])
+            == review["run_manifest_sha256"]]
+        lines.append(f"- Task `{review['task_id']}`: referee authority `advisory`; advisory setting "
+                     f"`{review['advisory_setting']}`; release attestation: `{_canonical(attestations)}`.")
+
     lines.extend(["", "## Lock events, attestations and model bindings", ""])
     facts = list(evidence.get("journal_facts", []))
     for fact in facts:
@@ -246,8 +264,8 @@ def render_disclosure(evidence: dict[str, object]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def generate_disclosure(repo: Path, output: Path | None = None) -> str:
-    evidence = collect_disclosure_evidence(repo)
+def generate_disclosure(repo: Path, output: Path | None = None, *, release: bool = True) -> str:
+    evidence = collect_disclosure_evidence(repo, release=release)
     text = render_disclosure(evidence)
     if output is not None:
         destination = output if output.is_absolute() else repo / output

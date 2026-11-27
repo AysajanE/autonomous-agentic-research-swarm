@@ -1,0 +1,568 @@
+"""Attended owner records, advisory reviews and merge recovery through real CLIs.
+
+All model executables are offline fixtures; git uses a local bare remote.
+The fixture post-merge suite runs the production calibration and venue gates.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from runtime_test_utils import REPO_ROOT, init_git_fixture_repo, scaffold_runtime_repo, write_json, write_task, write_text
+
+
+KERNEL_ROOT = Path(os.environ.get("M6_UNBLOCK_KERNEL_ROOT", REPO_ROOT))
+
+
+class LiveUnblockTests(unittest.TestCase):
+    def fixture(self, tmp, *, mode="empirical", advisory=True, objection=False, fail=False, production=False):
+        root = Path(tmp) / "repo"
+        if production:
+            shutil.copytree(KERNEL_ROOT, root, ignore=shutil.ignore_patterns(
+                ".git", ".xv", ".local", ".swarm", "__pycache__", "*.pyc"))
+        else:
+            scaffold_runtime_repo(root, mode=mode)
+        framework = json.loads((REPO_ROOT / "contracts/framework.json").read_text())
+        framework["review_bundle"]["min_separation_seconds"] = 0
+        write_json(root, "contracts/framework.json", framework)
+        write_text(root, f"contracts/program_templates/{mode}.yaml",
+                   (REPO_ROOT / f"contracts/program_templates/{mode}.yaml").read_text())
+        write_task(root, "backlog", "T990", schema="v2", task_kind="repair" if production else "analysis", workstream="W1",
+                   extra_frontmatter={"repair_source_task": "T060", "repair_source_task_kind": "analysis",
+                                      "repair_source_complexity_tier": "M"} if production else None,
+                   complexity_tier="M", allowed_paths=["reports/tables/cycle.txt"],
+                   outputs=["reports/tables/cycle.txt"], gates=["python scripts/noop_gate.py"],
+                   recon_waiver="The offline fixture writes a fixed declared output.",
+                   success_criteria=[{"id": "SC1", "statement": "Declared output exists",
+                                      "verification": "python scripts/noop_gate.py"}])
+        for rel in (() if production else ("docs/prereg/analysis_plan.lock.md", "docs/prereg/lock_a.md")):
+            path = root / rel
+            front, body = path.read_text().split("\n---\n", 1)
+            front = front.replace("status: draft", "status: locked").replace("locked_at_utc: null", "locked_at_utc: 2026-07-10T12:00:00Z")
+            front = front.replace("locked_sha256: null", "locked_sha256: " + hashlib.sha256(body.encode()).hexdigest())
+            front = front.replace("locked_by: null", "locked_by: Fixture Owner").replace("lock_version: 0", "lock_version: 1")
+            path.write_text(front + "\n---\n" + body)
+        for rel in ("contracts/venue.yaml", "contracts/authorship.yaml", "contracts/manuscript_sections.yaml",
+                    "reports/paper/index.qmd", "reports/paper/registry.json"):
+            write_text(root, rel, (REPO_ROOT / rel).read_text())
+        # Keep the fixture suite narrow while running both production gates.
+        # It also proves the suite sees the committed done candidate.
+        gate = f'''import sys
+from pathlib import Path
+sys.path.insert(0, {str(KERNEL_ROOT / "scripts")!r})
+import quality_gates as q
+import inspect
+release = "--release" in sys.argv
+results = {{"referee_calibration": q.gate_referee_calibration(release=release),
+           "venue_compliance": q.gate_venue_compliance(**({{"release": release}} if "release" in inspect.signature(q.gate_venue_compliance).parameters else {{}}))}}
+for name, result in results.items():
+    print(name, "ok=" + str(result.ok), result.details)
+if not release:
+    assert Path(".orchestrator/done/T990_task.md").is_file()
+raise SystemExit({int(fail)} or int(any(not result.ok for result in results.values())))
+'''
+        if not production:
+            write_text(root, "scripts/quality_gates.py", gate)
+        init_git_fixture_repo(root)
+        bindir = Path(tmp) / "bin"
+        bindir.mkdir()
+        claude = f'''#!{sys.executable}
+import json, sys
+from pathlib import Path
+if "--version" in sys.argv:
+    print("offline fixture")
+    raise SystemExit(0)
+prompt = sys.stdin.read()
+if "Return referee_family exactly as" in prompt:
+    c, _ = json.JSONDecoder().raw_decode(prompt.split("\\nCONTEXT:\\n", 1)[1])
+    verdict = {("not_supported" if objection else "supported")!r}
+    p = {{"referee_family": "claude", "overall": verdict,
+         "verdicts": [{{s["identifier_key"]: k, "verdict": verdict,
+                       "evidence_pointer": c["declared_outputs"][0]["path"] + ":1", "note": "Offline evidence"}}
+                      for k, s in c["required_verdicts"].items()],
+         "opened_artifacts": [{{"path": a["path"], "quoted_span": Path(a["path"]).read_text().splitlines()[a["challenge_line"] - 1]}}
+                              for a in c["kernel_sampled_artifacts"]]}}
+else:
+    p = {{"proposals": [{{"action": "triage_confirm", "task_id": "T990", "note": "Bounded offline task"}}]}}
+print(json.dumps({{"result": "```json\\n" + json.dumps(p) + "\\n```",
+                  "modelUsage": {{"fixture-model": {{"inputTokens": 10, "outputTokens": 10}}}}, "total_cost_usd": 0}}))
+'''
+        write_text(bindir, "claude", claude).chmod(0o755)
+        write_text(bindir, "codex", f'''#!{sys.executable}
+from pathlib import Path
+p = Path("reports/tables/cycle.txt")
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_text("Offline cycle output.\\n")
+print("offline Worker complete")
+''').chmod(0o755)
+        self.env = {**os.environ, "PATH": str(bindir) + os.pathsep + os.environ["PATH"],
+                    "SWARM_UNATTENDED_I_UNDERSTAND": "1"}
+        for name in ("SWARM_EVENT_REPO_ROOT", "SWARM_REFEREE_OUTPUT_ROOT", "SWARM_CONTAINS_MOCK_SCIENCE"):
+            self.env.pop(name, None)
+        self.worktrees = Path(tmp) / "worktrees"
+        if advisory:
+            self.cli(root, "referee-advisory", "--human-id", "Owner", "--reason", "Attended fixture")
+        self.cli(root, "triage", "--task", "T990", "--planner-backend", "claude")
+        return root
+
+    def cli(self, root, *args, ok=True):
+        cp = subprocess.run([sys.executable, str(KERNEL_ROOT / "scripts/swarm.py"), *args],
+                            cwd=root, env={**self.env, "SWARM_REPO_ROOT": str(root)},
+                            text=True, capture_output=True, timeout=60)
+        if ok:
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        return cp
+
+    def cycle(self, root, *extra):
+        return self.cli(root, "supervise", "--once", "--runner", "local", "--executor-backend", "codex",
+                        "--planner-backend", "claude", "--referee-backend", "claude",
+                        "--worktree-parent", str(self.worktrees), *extra)
+
+    def prepare(self, tmp, **kwargs):
+        root = self.fixture(tmp, **kwargs)
+        self.cycle(root)
+        self.cycle(root)
+        return root
+
+    def git(self, root, *args):
+        return subprocess.run(["git", "-C", str(root), *args], check=True, text=True, capture_output=True).stdout.strip()
+
+    def review(self):
+        path = sorted((self.worktrees / "wt-T990/reports/status/reviews").glob("T990_*.json"))[-1]
+        return path, json.loads(path.read_text())
+
+    def events(self, root):
+        return [json.loads(line) for line in (root / "reports/status/events/events.jsonl").read_text().splitlines()]
+
+    def approve(self, root):
+        return self.cli(root, "approve-merge", "T990", "--human-id", "Owner")
+
+    def kernel(self, root, code, *, ok=True):
+        prefix = f"import sys; sys.path.insert(0, {str(KERNEL_ROOT / 'scripts')!r}); "
+        cp = subprocess.run([sys.executable, "-c", prefix + code], cwd=root,
+                            env={**self.env, "SWARM_REPO_ROOT": str(root)},
+                            text=True, capture_output=True, timeout=180)
+        if ok:
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        return cp
+
+    def merge_step(self, root, *, unattended=False):
+        args = ["supervise", "--once", "--worktree-parent", str(self.worktrees)]
+        if unattended:
+            args.append("--unattended")
+        return json.loads(self.kernel(root, f"import swarm, json; print(json.dumps(swarm._step_merge(swarm.build_parser().parse_args({args!r}))))").stdout.splitlines()[-1])
+
+    def test_unattended_uses_committed_advisory_authority(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            path, review = self.review()
+            review["referee_authority"] = "gating"
+            path.write_text(json.dumps(review))
+            result = self.merge_step(root, unattended=True)
+            self.assertEqual(result["refused"], [{"task_id": "T990", "reason": "advisory_requires_owner"}])
+            self.assertFalse((root / ".orchestrator/done/T990_task.md").exists())
+
+    def test_approval_refuses_uncommitted_review_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            path, _ = self.review()
+            path.write_bytes(path.read_bytes() + b"\n")
+            cp = self.cli(root, "approve-merge", "T990", "--human-id", "Owner", ok=False)
+            self.assertNotEqual(cp.returncode, 0)
+            self.assertIn("review_worktree_differs", cp.stdout + cp.stderr)
+
+    def test_approval_expect_tip_refuses_stale_tip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            tip = self.git(root, "rev-parse", "T990_task")
+            cp = self.cli(root, "approve-merge", "T990", "--human-id", "Owner", "--expect-tip", "0" * 40, ok=False)
+            self.assertIn("tip_changed", cp.stdout + cp.stderr)
+            self.cli(root, "approve-merge", "T990", "--human-id", "Owner", "--expect-tip", tip)
+
+    def test_waiting_for_approval_does_not_rejudge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            tip = self.git(root, "rev-parse", "T990_task")
+            reviews = len([e for e in self.events(root) if e["event"] == "review_recorded"])
+            self.cycle(root)
+            self.assertEqual(self.git(root, "rev-parse", "T990_task"), tip)
+            self.assertEqual(len([e for e in self.events(root) if e["event"] == "review_recorded"]), reviews)
+
+    def test_blocked_task_is_not_awaiting_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            # The base projection can be active after dispatch.
+            task = next(p for p in (root / ".orchestrator").glob("*/T990_task.md"))
+            task.write_text(task.read_text().replace("State: active", "State: blocked").replace("State: backlog", "State: blocked"))
+            self.assertNotIn("T990", json.loads(self.cli(root, "status", "--json").stdout)["awaiting_owner_approval"])
+
+    def test_deleted_report_blocks_only_its_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.approve(root)
+            # Keep the next context separate and observe that it is visited.
+            result = self.kernel(root, """import swarm
+from unittest.mock import patch
+contexts = swarm._task_branch_contexts(swarm._repo_root())
+context = contexts['T990']
+contexts['T991'] = dict(context, task_id='T991')
+original = swarm._latest_approving_review
+def latest(candidate):
+    if candidate['task_id'] == 'T991':
+        print('next_task_visited')
+        return None
+    return original(candidate)
+for report in (swarm._repo_root() / swarm.REFEREE_PENDING_DIR).rglob('T990_*.json'):
+    report.unlink()
+with patch.object(swarm, '_task_branch_contexts', return_value=contexts), patch.object(swarm, '_latest_approving_review', side_effect=latest):
+    result = swarm._step_merge(swarm.build_parser().parse_args(['supervise', '--once']))
+assert result['refused'] == [{'task_id': 'T990', 'reason': 'referee_report_binding_invalid'}], result
+assert swarm.load_tasks(swarm.load_framework_contract(swarm._repo_root()))['T990'].state == 'blocked'
+""")
+            self.assertIn("next_task_visited", result.stdout)
+            self.assertTrue(any(e['event'] == 'merge_refused_review_binding' for e in self.events(root)))
+
+    def test_recovery_precheck_refusal_cleans_copied_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.approve(root)
+            pre = self.git(root, "rev-parse", "HEAD")
+            with (root / "reports/status/events/events.jsonl").open("a") as out:
+                out.write(json.dumps({"event": "merge_started", "task_id": "T990", "branch": "T990_task",
+                                      "pre_merge_sha": pre, "attended": True, "human_id": "Owner"}) + "\n")
+            self.git(root, "merge", "--ff-only", "T990_task")
+            for source in (root / ".swarm/referee_pending/reports/status/referee_reports").glob("*.json"):
+                write_text(root, "reports/status/referee_reports/" + source.name, source.read_text())
+            result = self.merge_step(root, unattended=True)
+            self.assertEqual(result["refused"][0]["reason"], "advisory_requires_owner")
+            self.assertEqual(self.git(root, "rev-parse", "HEAD"), pre)
+            self.assertFalse(list((root / "reports/status/referee_reports").glob("*.json")))
+            self.assertTrue(any(e['event'] == 'merge_reverted' and e['pre_merge_sha'] == pre for e in self.events(root)))
+            self.assertNotIn("dirty_base", str(self.merge_step(root)))
+
+    def test_default_and_release_perimeter_require_attestation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.approve(root)
+            self.cycle(root)
+            self.kernel(root, """import quality_gates as q
+from unittest.mock import patch
+assert not q.gate_referee_calibration().ok
+with patch.object(q, 'check_program_conformance', return_value=q.GateResult(True, {})), patch.object(q, '_collect_gate_results', return_value={}):
+    assert not q.gate_program_conformance(release_perimeter=True).ok
+""")
+            self.cli(root, "attest-release", "--human-id", "Owner", "--reason", "Release fixture", "--tasks", "T990")
+            self.kernel(root, "import quality_gates as q; assert q.gate_referee_calibration().ok")
+
+    def test_release_assembly_write_requires_attestation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.approve(root)
+            self.cycle(root)
+            # Inventory-only members used by the release-assembly fixtures.
+            for rel in ("contracts/schemas/release_manifest_v1.yaml", "contracts/schemas/kernel_interface_v1.json",
+                        "contracts/schemas/pack_config_v1.json"):
+                write_text(root, rel, (REPO_ROOT / rel).read_text())
+            for rel in ("reports/paper/references.bib", "reports/paper/_quarto.yml", "reports/paper/paper_values.json",
+                        "data/processed/panels/daily_rollup_panel.csv", "data/processed/l1_rent/daily_l1_rent_decomposition.csv"):
+                write_text(root, rel, "{}\n")
+            write_text(root, "reports/status/releases/README.md", "# Release fixtures\n")
+            code = """import release_assembly as r
+q = r._load_quality_gates_module()
+# Keep production calibration, venue and perimeter calls. The fixture does
+# not supply the unrelated paper, retention and empirical release surfaces.
+from unittest.mock import patch
+from contextlib import ExitStack
+with ExitStack() as stack:
+    for name in r.ALL_STAGE4_GATE_NAMES:
+        if name not in {'referee_calibration', 'program_conformance', 'venue_compliance'}:
+            stack.enter_context(patch.object(q, 'gate_' + name, return_value=q.GateResult(True, {})))
+    stack.enter_context(patch.object(q, 'check_program_conformance', return_value=q.GateResult(True, {})))
+    stack.enter_context(patch.object(q, '_collect_gate_results', return_value={}))
+    r.main(['--write', '--release-date', '2026-11-26'])
+"""
+            cp = self.kernel(root, code, ok=False)
+            self.assertNotEqual(cp.returncode, 0)
+            self.assertIn("referee_calibration", cp.stdout + cp.stderr)
+            self.cli(root, "attest-release", "--human-id", "Owner", "--reason", "Release fixture", "--tasks", "T990")
+            self.kernel(root, "import generate_disclosure as d; from pathlib import Path; d.generate_disclosure(Path.cwd(), Path('reports/paper/disclosure.md'))")
+            self.kernel(root, code)
+            self.assertTrue((root / "reports/status/releases/release_2026-11-26.json").is_file())
+
+    def test_post_merge_gates_portable_and_release_journal_disclosed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.approve(root)
+            self.cycle(root)
+            self.assertTrue((root / ".orchestrator/done/T990_task.md").is_file())
+            disclosure = (root / "reports/paper/disclosure.md").read_text()
+            self.assertNotIn('"event":"approve_merge"', disclosure)
+            self.assertNotIn('"event":"referee_advisory"', disclosure)
+            self.assertNotIn('"event":"attest_release"', disclosure)
+            linked, clone = Path(tmp) / "second-task", Path(tmp) / "clone"
+            self.git(root, "worktree", "add", "-b", "T991_task", str(linked))
+            self.git(root, "clone", "--local", str(root), str(clone))
+            for checkout in (linked, clone):
+                self.assertFalse((checkout / "reports/status/events/events.jsonl").exists())
+                self.kernel(checkout, """import quality_gates as q
+assert q.gate_referee_calibration(release=False).ok
+assert q.gate_venue_compliance().ok
+""")
+            cp = self.kernel(root, "import quality_gates as q; assert q.gate_referee_calibration(release=True).ok", ok=False)
+            self.assertNotEqual(cp.returncode, 0)
+            self.cli(root, "attest-release", "--human-id", "Owner", "--reason", "Release portable evidence", "--tasks", "T990")
+            self.kernel(root, """import generate_disclosure as d, quality_gates as q
+from pathlib import Path
+d.generate_disclosure(Path.cwd(), Path('reports/paper/disclosure.md'))
+assert q.gate_referee_calibration(release=True).ok
+assert q.gate_venue_compliance(release=True).ok
+""")
+            self.assertIn("Release portable evidence", (root / "reports/paper/disclosure.md").read_text())
+
+    def test_full_production_gate_set_after_merge_in_worktree_and_clone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp, production=True)
+            self.assertTrue(self.git(root, "ls-remote", "origin", "refs/swarm/claims/T990"))
+            self.approve(root)
+            merged = self.cycle(root)
+            self.assertTrue((root / ".orchestrator/done/T990_task.md").is_file(), merged.stdout)
+            self.assertFalse(self.git(root, "ls-remote", "origin", "refs/swarm/claims/T990"))
+            linked, clone = Path(tmp) / "second-task", Path(tmp) / "clone"
+            self.git(root, "worktree", "add", "-b", "T991_task", str(linked))
+            self.git(root, "clone", "--local", str(root), str(clone))
+            for checkout in (linked, clone):
+                self.assertFalse((checkout / "reports/status/events/events.jsonl").exists())
+                cp = self.kernel(checkout, "import quality_gates as q; raise SystemExit(q.main(['--json']))", ok=False)
+                results = json.loads(cp.stdout)["results"]
+                self.assertTrue(all(result["ok"] for result in results.values()),
+                                {name: result for name, result in results.items() if not result["ok"]})
+
+    def test_live_claim_held_until_verified_candidate_pushed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            ref = "refs/swarm/claims/T990"
+            claim_sha = self.git(root, "rev-parse", ref)
+            pre = self.git(root, "rev-parse", "HEAD")
+            second = Path(tmp) / "second-session"
+            self.git(root, "clone", str(root) + ".origin.git", str(second))
+            marker = Path(tmp) / "competing-claim.json"
+            real_git = shutil.which("git")
+            # Observe the real CLI immediately before its verified-candidate
+            # push; all git operations and the competing claim remain real.
+            write_text(Path(tmp) / "bin", "git", f'''#!{sys.executable}
+import dataclasses, json, os, subprocess, sys
+from pathlib import Path
+if sys.argv[1:4] == ['push', 'origin', 'main:main']:
+    root = Path({str(root)!r})
+    def git(*args):
+        return subprocess.run([{real_git!r}, '-C', str(root), *args], text=True, capture_output=True, check=True).stdout.strip()
+    events = [json.loads(line) for line in (root / 'reports/status/events/events.jsonl').read_text().splitlines()]
+    assert any(e['event'] == 'merge_verified' and e.get('task_id') == 'T990' for e in events)
+    assert not git('for-each-ref', '--format=%(objectname)', {ref!r})
+    assert git('ls-remote', 'origin', {ref!r}).split()[0] == {claim_sha!r}
+    assert git('ls-remote', 'origin', 'refs/heads/main').split()[0] == {pre!r}
+    sys.path.insert(0, {str(KERNEL_ROOT / 'scripts')!r})
+    import swarm_claims
+    result = swarm_claims.claim_task(Path({str(second)!r}), 'origin', 'T990', session_id='second-session', branch='T990_competing')
+    assert not result.ok and result.reason == 'claim_exists', result
+    Path({str(marker)!r}).write_text(json.dumps(dataclasses.asdict(result)))
+os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
+''').chmod(0o755)
+            self.approve(root)
+            merged = self.cycle(root)
+            self.assertTrue((root / ".orchestrator/done/T990_task.md").is_file(), merged.stdout)
+            self.assertEqual(json.loads(marker.read_text())["reason"], "claim_exists")
+            self.assertEqual(self.git(root, "ls-remote", "origin", "refs/heads/main").split()[0],
+                             self.git(root, "rev-parse", "HEAD"))
+            self.assertFalse(self.git(root, "ls-remote", "origin", ref))
+            events = [e for e in self.events(root) if e.get("task_id") == "T990"]
+            names = [e["event"] for e in events]
+            self.assertLess(names.index("merge_local_claim_removed"), names.index("merge_verified"))
+            self.assertLess(names.index("merge_verified"), names.index("task_done"))
+            self.assertLess(names.index("task_done"), names.index("claim_released"))
+            removed = next(e for e in events if e["event"] == "merge_local_claim_removed")
+            self.assertEqual((removed["ref"], removed["sha"]), (ref, claim_sha))
+
+    def test_calibration_keeps_uncovered_family_evaluation_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.approve(root)
+            self.cycle(root)
+            self.kernel(root, """import quality_gates as q
+from pathlib import Path
+from unittest.mock import patch
+report = next(Path('reports/status/referee_reports').glob('*.json'))
+other = report.with_name('T991_other.json')
+other.write_text('{"referee_family":"codex"}')
+Path('reports/status/referee_calibration.json').write_text('{}')
+def calibration(**kwargs):
+    return [] if kwargs.get('required_family') else ['claude:failing_evaluation']
+with patch.object(q, 'calibration_report_failures', side_effect=calibration):
+    result = q.gate_referee_calibration(release=False)
+assert not result.ok, result
+assert any('failing_evaluation' in failure for failure in result.details['failures']), result
+""")
+
+    def test_attended_without_marker_and_unchanged_containment_refusals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.fixture(tmp, advisory=False)
+            self.assertFalse((root / ".swarm/containment.json").exists())
+            self.cycle(root)
+            for command in (("supervise", "--once", "--unattended"), ("loop",), ("tmux-start",)):
+                cp = self.cli(root, *command, "--executor-backend", "codex", "--planner-backend", "claude",
+                              "--referee-backend", "claude", ok=False)
+                self.assertNotEqual(cp.returncode, 0)
+                self.assertIn("containment", cp.stdout + cp.stderr)
+
+    def test_wait_then_approved_merge_reports_and_gates_in_every_mode(self):
+        for mode in ("empirical", "modeling", "hybrid"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = self.prepare(tmp, mode=mode)
+                _, review = self.review()
+                self.assertEqual(review["decision"]["outcome"], "approve", review)
+                self.assertEqual(review["referee_authority"], "advisory")
+                self.assertFalse(list((root / "reports/status/referee_reports").glob("*.json")))
+                self.assertTrue(list((root / ".swarm/referee_pending").rglob("T990_*.json")))
+                status = json.loads(self.cli(root, "status", "--json").stdout)
+                self.assertEqual(status["awaiting_owner_approval"], ["T990"])
+                self.approve(root)
+                merged = self.cycle(root)
+                self.assertTrue((root / ".orchestrator/done/T990_task.md").is_file(), merged.stdout)
+                changed = self.git(root, "show", "--format=", "--name-only", "HEAD").splitlines()
+                self.assertIn(".orchestrator/done/T990_task.md", changed)
+                self.assertTrue(any(p.startswith("reports/status/referee_reports/") for p in changed))
+                for event in self.events(root):
+                    if event["event"] in {"merge_started", "task_done"}:
+                        self.assertTrue(event["attended"])
+                        self.assertEqual(event["human_id"], "Owner")
+                self.assertTrue(any(e["event"] == "merge_verified" for e in self.events(root)))
+
+    def test_changed_tip_invalidates_merge_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.approve(root)
+            self.git(self.worktrees / "wt-T990", "commit", "--allow-empty", "-m", "New tip")
+            self.cycle(root)
+            self.assertIn("T990", json.loads(self.cli(root, "status", "--json").stdout)["awaiting_owner_approval"])
+            self.assertFalse((root / ".orchestrator/done/T990_task.md").exists())
+
+    def test_changed_review_invalidates_merge_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.approve(root)
+            path, _ = self.review()
+            path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+            self.cycle(root)
+            self.assertIn("T990", json.loads(self.cli(root, "status", "--json").stdout)["awaiting_owner_approval"])
+            self.assertFalse((root / ".orchestrator/done/T990_task.md").exists())
+
+    def test_judge_refuses_without_advisory_setting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.fixture(tmp, advisory=False)
+            self.cli(root, "referee-advisory", "--human-id", "Owner", "--reason", "No advisory authority", "--off")
+            self.cycle(root)
+            self.cycle(root)
+            _, review = self.review()
+            self.assertIn("referee_panel_uncalibrated:claude", str(review))
+            self.assertNotEqual(review["decision"]["outcome"], "approve")
+
+    def test_objecting_advisory_referee_still_blocks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp, objection=True)
+            _, review = self.review()
+            self.assertEqual(review["referee_authority"], "advisory")
+            self.assertNotEqual(review["decision"]["outcome"], "approve")
+            self.assertFalse((root / ".orchestrator/done/T990_task.md").exists())
+
+    def test_unattended_escalates_advisory_even_with_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.approve(root)
+            waivers = [arg for kind in ("aws_credentials", "ssh_private_key", "gcloud_adc", "netrc", "docker_auth")
+                       for arg in ("--waive-credential-class", kind)]
+            self.cli(root, "attest-containment", "--attested-by", "Owner", "--note", "Offline fixture only", *waivers)
+            self.cli(root, "ack-vendor-policy", "--vendor", "fixture", "--acked-by", "Owner", "--note", "Offline fixture only")
+            self.cycle(root, "--unattended")
+            self.assertFalse((root / ".orchestrator/done/T990_task.md").exists())
+            self.assertTrue(any(e.get("escalation_class") == "advisory_requires_owner" for e in self.events(root)))
+
+    def rollback(self, tmp, *, crash):
+        root = self.prepare(tmp, fail=True)
+        self.approve(root)
+        pre = self.git(root, "rev-parse", "HEAD")
+        if crash:
+            journal = root / "reports/status/events/events.jsonl"
+            with journal.open("a") as out:
+                out.write(json.dumps({"event": "merge_started", "task_id": "T990", "branch": "T990_task",
+                                      "pre_merge_sha": pre, "attended": True, "human_id": "Owner"}) + "\n")
+            self.git(root, "merge", "--ff-only", "T990_task")
+        self.cycle(root)
+        self.assertEqual(self.git(root, "rev-parse", "HEAD^"), pre)
+        self.assertTrue((root / ".orchestrator/blocked/T990_task.md").is_file())
+        self.assertFalse((root / "reports/tables/cycle.txt").exists())
+        self.assertFalse(list((root / "reports/status/referee_reports").glob("*.json")))
+        reverted = [e for e in self.events(root) if e["event"] == "merge_reverted"]
+        self.assertEqual(reverted[-1]["pre_merge_sha"], pre)
+        # Both production gates must have passed on the done candidate before
+        # the fixture's deliberate suite failure triggered rollback.
+        self.assertIn("venue_compliance ok=True", reverted[-1]["quality_output_tail"])
+        self.assertIn("referee_calibration ok=True", reverted[-1]["quality_output_tail"])
+
+    def test_failed_suite_rolls_back_done_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.rollback(tmp, crash=False)
+
+    def test_crash_after_fast_forward_reuses_recorded_pre_merge_sha(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.rollback(tmp, crash=True)
+
+    def test_release_attestation_binds_manifest_and_is_disclosed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.approve(root)
+            self.cycle(root)
+            def release():
+                return subprocess.run([sys.executable, "scripts/quality_gates.py", "--release"], cwd=root,
+                                      text=True, capture_output=True, env=self.env, timeout=30)
+            self.assertNotEqual(release().returncode, 0)
+            record = json.loads(self.cli(root, "attest-release", "--human-id", "Owner", "--reason", "Owner accepts advisory review",
+                                         "--tasks", "T990").stdout)
+            self.assertIn("T990", record["run_manifest_sha256s"])
+            self.cli(root, "attest-release", "--human-id", "Owner", "--reason", "All advisory tasks", "--all-advisory")
+            subprocess.run([sys.executable, str(KERNEL_ROOT / "scripts/generate_disclosure.py"), "--repo-root", str(root)],
+                           check=True, capture_output=True, env=self.env)
+            self.assertEqual(release().returncode, 0, release().stdout)
+            disclosure = (root / "reports/paper/disclosure.md").read_text()
+            for fact in ("referee authority `advisory`", "advisory setting", "attest_release", "Owner accepts advisory review"):
+                self.assertIn(fact, disclosure)
+            manifest = next((root / "reports/status/swarm_runs").glob("T990_*.json"))
+            manifest.write_text(manifest.read_text() + "\n")
+            self.assertNotEqual(release().returncode, 0)
+            self.assertNotEqual(self.cli(root, "attest-release", "--human-id", "Owner", "--reason", "Changed run",
+                                         "--all-advisory", ok=False).returncode, 0)
+
+    def test_owner_records_refuse_linked_checkout_and_wrong_branch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            linked = self.worktrees / "wt-T990"
+            commands = [("approve-merge", "T990", "--human-id", "Owner"),
+                        ("referee-advisory", "--human-id", "Owner", "--reason", "Fixture"),
+                        ("attest-release", "--human-id", "Owner", "--reason", "Fixture", "--all-advisory")]
+            for args in commands:
+                cp = self.cli(linked, *args, ok=False)
+                self.assertIn("requires_main_integration_checkout", cp.stdout + cp.stderr)
+            self.git(root, "checkout", "-b", "wrong-owner-branch")
+            for args in commands:
+                cp = self.cli(root, *args, ok=False)
+                self.assertIn("requires_main_integration_checkout", cp.stdout + cp.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

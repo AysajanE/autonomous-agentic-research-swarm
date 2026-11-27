@@ -59,6 +59,7 @@ class ForgedReviewTest(unittest.TestCase):
             journal.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
 
             with m1sup._fixture_root(root):
+                swarm.cmd_owner_record(swarm.build_parser().parse_args(["approve-merge", task_id, "--human-id", "Fixture Owner"]))
                 summary = swarm._step_merge(m1sup._supervise_args(worktrees))
 
             self.assertEqual(summary["merged"], [])
@@ -93,6 +94,7 @@ class ForgedReviewTest(unittest.TestCase):
             manifest_path.write_text(original, encoding="utf-8")
 
             with m1sup._fixture_root(root):
+                swarm.cmd_owner_record(swarm.build_parser().parse_args(["approve-merge", task_id, "--human-id", "Fixture Owner"]))
                 summary = swarm._step_merge(m1sup._supervise_args(worktrees))
 
             self.assertEqual(summary["merged"], [])

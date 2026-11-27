@@ -241,7 +241,7 @@ class GateStagingTests(unittest.TestCase):
             self.assertEqual(locked.returncode, 0, locked.stdout + locked.stderr)
             task = program_task(root, mode="empirical")
             # Lock activation changes a disclosed fact; refresh that projection.
-            generate_disclosure.generate_disclosure(root, Path("reports/paper/disclosure.md"))
+            generate_disclosure.generate_disclosure(root, Path("reports/paper/disclosure.md"), release=False)
             green = run(root, "make", "gate")
             self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
             payload = json.loads(run(root, sys.executable, "scripts/quality_gates.py", "--json").stdout)
@@ -275,7 +275,7 @@ class GateStagingTests(unittest.TestCase):
             self.assertEqual(due.stage_status, "due")
             self.assertTrue(stats.ok, stats.details)
             self.assertEqual(stats.stage_status, "due")
-            generate_disclosure.generate_disclosure(root, Path("reports/paper/disclosure.md"))
+            generate_disclosure.generate_disclosure(root, Path("reports/paper/disclosure.md"), release=False)
             green = run(root, "make", "gate")
             self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
             (root / "docs/prereg/outcomes.yaml").write_text('{"outcomes": []}\n')

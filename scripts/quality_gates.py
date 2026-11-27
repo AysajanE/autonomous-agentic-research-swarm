@@ -3448,7 +3448,7 @@ def gate_referee_report_validity() -> GateResult:
             failures.append(f"{prefix}:unknown_task:{task_id}")
             continue
         task = tasks[task_id]
-        if not _referee_report_journaled(report):
+        if not _referee_report_journaled(report) and not _advisory_report_covered(path, report):
             failures.append(f"{prefix}:referee_report_unjournaled")
         if report.get("valid") is not True:
             failures.append(f"{prefix}:report_marked_invalid")
@@ -3740,6 +3740,8 @@ def gate_referee_release_evidence() -> GateResult:
                 if REFEREE_CALIBRATION_REPORT.is_file()
                 else ["calibration_missing"]
             )
+            if calibration_failures and _advisory_report_covered(path, report, release=True):
+                calibration_failures = []
             if calibration_failures:
                 failures.append(f"{task.task_id}:referee_release_uncalibrated:{family}")
             if report_valid and not calibration_failures:
@@ -3831,7 +3833,37 @@ def gate_referee_release_evidence() -> GateResult:
     )
 
 
-def gate_referee_calibration() -> GateResult:
+def _advisory_report_covered(path: Path, report: dict, *, release: bool = False) -> bool:
+    from swarm import _owner_records
+    repo = Path.cwd()
+    run_sha = report.get("run_manifest_sha256")
+    task_id = report.get("task_id")
+    for review_path in Path("reports/status/reviews").glob(f"{task_id}_*.json"):
+        committed = subprocess.run(["git", "show", f"HEAD:{review_path.as_posix()}"], capture_output=True, text=True)
+        try:
+            review = json.loads(committed.stdout)
+        except json.JSONDecodeError:
+            continue
+        if (not isinstance(review, dict) or review.get("referee_authority") != "advisory"
+                or not review.get("referee_advisory_setting")
+                or review.get("manifest_sha256") != run_sha
+                or review.get("referee_reports", {}).get(path.as_posix()) != hashlib.sha256(path.read_bytes()).hexdigest()
+                or review.get("decision", {}).get("outcome") not in {"approve", "approved_pending_merge"}):
+            continue
+        manifest = repo / review["task"]["run_manifest_path"]
+        if not manifest.is_file() or hashlib.sha256(manifest.read_bytes()).hexdigest() != run_sha:
+            continue
+        if not release:
+            return True
+        settings = {event["owner_record_sha256"] for event in _owner_records(repo, "referee_advisory")
+                    if event.get("enabled") is True}
+        return review["referee_advisory_setting"] in settings and any(
+            event.get("run_manifest_sha256s", {}).get(task_id) == run_sha
+            for event in _owner_records(repo, "attest_release"))
+    return False
+
+
+def gate_referee_calibration(*, release: bool = True) -> GateResult:
     report_paths = sorted(REFEREE_REPORT_DIR.glob("*.json")) if REFEREE_REPORT_DIR.exists() else []
     if not report_paths and not REFEREE_CALIBRATION_REPORT.exists():
         return GateResult(ok=True, details={"skipped": True, "reason": "no_referee_reports"})
@@ -3845,6 +3877,22 @@ def gate_referee_calibration() -> GateResult:
                 report_path=REFEREE_CALIBRATION_REPORT,
             )
         ]
+    if report_paths:
+        uncovered = []
+        all_advisory = True
+        for path in report_paths:
+            report, error = _load_json_file(path)
+            family = report.get("referee_family") if isinstance(report, dict) else None
+            advisory = not error and _advisory_report_covered(path, report)
+            if advisory:
+                failed = release and not _advisory_report_covered(path, report, release=True)
+            else:
+                all_advisory = False
+                failed = error or calibration_report_failures(repo=Path.cwd(), report_path=REFEREE_CALIBRATION_REPORT,
+                                                              required_family=family)
+            if failed:
+                uncovered.append(f"{path}:referee_calibration_or_owner_attestation_missing")
+        failures = ([] if all_advisory else failures) + uncovered
     return GateResult(ok=not failures, details={"reports_present": len(report_paths), "failures": failures})
 
 
@@ -10335,7 +10383,10 @@ def gate_program_conformance(*, release_perimeter: bool = False) -> GateResult:
     if release_perimeter:
         # The release assembler already calls this perimeter gate. Keep its
         # existing entry point closed to outstanding staged obligations.
-        readiness = gate_release_readiness(_collect_gate_results())
+        results = _collect_gate_results()
+        results["referee_calibration"] = gate_referee_calibration(release=True)
+        results["venue_compliance"] = gate_venue_compliance(release=True)
+        readiness = gate_release_readiness(results)
         failures = list(result.details.get("failures", [])) + list(readiness.details["failures"])
         return GateResult(ok=not failures, details={**result.details, "failures": failures})
     return result
@@ -11151,6 +11202,7 @@ def check_venue_compliance(
     repo: Path = Path("."),
     *,
     submission_declared: bool | None = None,
+    release: bool = True,
 ) -> GateResult:
     repo = repo.resolve()
     failures: list[dict[str, object]] = []
@@ -11167,9 +11219,9 @@ def check_venue_compliance(
         failures.append(_m4c_failure("venue_compliance_sections_contract_invalid", subject="contracts/manuscript_sections.yaml", actual=sections_error))
         sections = {}
 
-    release = venue.get("release") if isinstance(venue.get("release"), dict) else {}
-    mode = release.get("mode")
-    supported = release.get("supported_modes")
+    release_profile = venue.get("release") if isinstance(venue.get("release"), dict) else {}
+    mode = release_profile.get("mode")
+    supported = release_profile.get("supported_modes")
     allowed = venue.get("ai_policy", {}).get("allowed_release_modes") if isinstance(venue.get("ai_policy"), dict) else None
     if mode not in {"mainstream", "ai_native"} or not isinstance(supported, list) or mode not in supported:
         failures.append(_m4c_failure("venue_compliance_release_mode_invalid", actual=mode))
@@ -11178,7 +11230,7 @@ def check_venue_compliance(
 
     declared = submission_declared
     if declared is None:
-        declared = release.get("submission_declared") is True or release.get("submission_package_requested") is True
+        declared = release_profile.get("submission_declared") is True or release_profile.get("submission_package_requested") is True
     consent = venue.get("venue_consent") if isinstance(venue.get("venue_consent"), dict) else {}
     author = authorship.get("human_author_of_record")
     author_consent = authorship.get("human_author_consent") if isinstance(authorship.get("human_author_consent"), dict) else {}
@@ -11220,7 +11272,7 @@ def check_venue_compliance(
 
     disclosure_path = repo / "reports/paper/disclosure.md"
     try:
-        expected_disclosure = generate_disclosure.generate_disclosure(repo)
+        expected_disclosure = generate_disclosure.generate_disclosure(repo, release=release)
     except (OSError, ValueError) as exc:
         failures.append(_m4c_failure("journal_malformed", subject="reports/status/events/events.jsonl", actual=str(exc)))
         expected_disclosure = None
@@ -11300,10 +11352,10 @@ def check_venue_compliance(
     )
 
 
-def gate_venue_compliance(*, submission_declared: bool | None = None) -> GateResult:
+def gate_venue_compliance(*, submission_declared: bool | None = None, release: bool = True) -> GateResult:
     if not Path("contracts/venue.yaml").is_file():
         return GateResult(ok=True, details={"status": "inactive_m4c_not_installed", "skipped": True, "failures": []})
-    return check_venue_compliance(Path("."), submission_declared=submission_declared)
+    return check_venue_compliance(Path("."), submission_declared=submission_declared, release=release)
 
 
 def check_replication_package_audit(
@@ -11669,6 +11721,8 @@ def _collect_gate_results(*, task_kind: str | None = None) -> dict[str, GateResu
                     "failures": [],
                 },
             )
+        elif name in {"referee_calibration", "venue_compliance"}:
+            results[name] = functions[name](release=False)
         elif name == "prereg_conformance":
             form = None
             if mode == "hybrid":
@@ -11718,6 +11772,8 @@ def main(argv: list[str] | None = None) -> int:
         os.chdir(args.repo.resolve())
         results = _collect_gate_results(task_kind=args.task_kind)
         if args.release:
+            results["referee_calibration"] = gate_referee_calibration(release=True)
+            results["venue_compliance"] = gate_venue_compliance(release=True)
             results["release_readiness"] = gate_release_readiness(results)
     finally:
         os.chdir(previous_cwd)

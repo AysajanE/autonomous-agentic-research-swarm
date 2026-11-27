@@ -528,7 +528,7 @@ class M3bRefereeTests(unittest.TestCase):
                 code = swarm.cmd_referee_task(_args(fixture.task_id))
             self.assertEqual(code, 0, stdout.getvalue())
             self.assertEqual(
-                len(list((control_root / "reports/status/referee_reports").glob("*.json"))),
+                len(list((control_root / ".swarm/referee_pending/reports/status/referee_reports").glob("*.json"))),
                 1,
             )
             self.assertFalse((fixture.root / "reports/status/referee_reports").exists())
