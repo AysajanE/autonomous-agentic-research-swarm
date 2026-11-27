@@ -1862,9 +1862,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 512043,
+      "bytes": 512251,
       "path": "scripts/quality_gates.py",
-      "sha256": "de9379f59b0efe18d9855aa377b4cca2f575177501ab7102ec82829b2d460438",
+      "sha256": "50fcf2f44cc90d2c68a922ed0cc0918e106514792b1fc84adbf17358c135b470",
       "verification_bar": "byte_identity"
     },
     {

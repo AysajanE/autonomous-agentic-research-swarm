@@ -5947,7 +5947,9 @@ def gate_prereg_conformance(*, form: str | None = None) -> GateResult:
                     )
                     # The terminal outcome is due when its test completes; where it is
                     # reported is manuscript text, due once reporting starts or at release.
-                    if anchor_failure is not None and _reporting_started():
+                    # An anchor that is given but does not resolve is a false record now.
+                    given = isinstance(outcome.get("reported_in"), str) and outcome["reported_in"].strip()
+                    if anchor_failure is not None and (_reporting_started() or given):
                         failures.append(anchor_failure)
                     elif anchor_failure is not None:
                         deferred.append({"subject": hypothesis_id, "condition": "outcome_reported_in",
