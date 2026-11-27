@@ -40,6 +40,7 @@ ESCALATION_CLASSES = (
     "hypothesis_task_retirement",
     "binding_change",
     "advisory_requires_owner",
+    "merge_state_mismatch",
 )
 
 CONTAINS_MOCK_SCIENCE = ContextVar("contains_mock_science", default=False)

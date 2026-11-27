@@ -936,9 +936,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 34812,
+      "bytes": 35273,
       "path": "docs/operator_runbook.md",
-      "sha256": "623472f2ae6949126ca568ce6156822ca6e8770d440ba468043faad7384c9aa0",
+      "sha256": "29523c7c29599b596e68ff2bc6214e1f912e03e4f75eb41913e796a0ab049c7d",
       "verification_bar": "byte_identity"
     },
     {
@@ -1916,9 +1916,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 453641,
+      "bytes": 454746,
       "path": "scripts/swarm.py",
-      "sha256": "ad97eecb85a363bf01861d9783d98e111d0759cd8ea754754f5c7585e54384d4",
+      "sha256": "f0810395f72db15f9c578e4b44d0df9b3a52fe5bdf5277cda976af7cdaa48bfa",
       "verification_bar": "byte_identity"
     },
     {
@@ -1934,9 +1934,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 25124,
+      "bytes": 25152,
       "path": "scripts/swarm_events.py",
-      "sha256": "4a6a79b30c359a73fa10c23118ecc102f7142bd1306e697174550f4b08094608",
+      "sha256": "0db50274dcc64755734cf4e341f4291e077bda6a10a32be6eb8fd1128199e962",
       "verification_bar": "byte_identity"
     },
     {

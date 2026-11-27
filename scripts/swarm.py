@@ -3150,7 +3150,7 @@ def _git_commit(*, cwd: Path, message: str, strict: bool, paths: list[str] | Non
     print(f"[warn] git commit failed: {message}", file=sys.stderr)
 
 
-def _git_push(*, cwd: Path, remote: str, ref: str, set_upstream: bool, strict: bool) -> None:
+def _git_push(*, cwd: Path, remote: str, ref: str, set_upstream: bool, strict: bool, lease: str | None = None) -> None:
     env = dict(os.environ)
     if strict:
         env["GIT_TERMINAL_PROMPT"] = "0"
@@ -3160,6 +3160,8 @@ def _git_push(*, cwd: Path, remote: str, ref: str, set_upstream: bool, strict: b
     if set_upstream:
         cmd.append("-u")
     cmd.extend([remote, ref])
+    if lease is not None:
+        cmd.append(f"--force-with-lease={lease}")
     cp = _run(cmd, cwd=cwd, capture=True, check=False, env=env, timeout_seconds=60)
     if cp.returncode == 0:
         return
@@ -8097,46 +8099,66 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
         branch = context.get("branch")
         if not isinstance(branch, str):
             continue
+        pre_step_sha = _git_head_sha(repo)
         branch_tip_sha = _run(["git", "rev-parse", branch], cwd=repo, capture=True, check=True).stdout.strip()
         context = dict(context, branch=branch_tip_sha)
         approval = _latest_approving_review(context)
-        if approval is None:
+        if approval is None and task_id not in inflight:
             continue
         base_task = base_tasks.get(task_id)
         if base_task is None or base_task.state == "blocked":
             continue
 
-        def recovery_safe(expected_heads: set[str | None]) -> bool:
-            current_head = _git_head_sha(repo)
-            copied_reports = {path for path in approval[1].get("referee_reports", {})
-                              if Path(path).parent == REFEREE_REPORT_DIR and Path(path).name.startswith(task_id + "_")}
-            status = _run(["git", "status", "--porcelain", "-z", "-uall"], cwd=repo, capture=True, check=True)
-            dirty = [line for line in status.stdout.split("\0") if line and line[3:] not in copied_reports
-                     and not swarm_events.is_kernel_runtime_path(repo, line[3:])]
-            if current_head and current_head in expected_heads and not dirty:
-                return True
-            _record_swarm_event(repo, {"event": "merge_recovery_refused", "task_id": task_id,
-                "expected": sorted(sha for sha in expected_heads if sha), "actual": current_head,
-                "dirty": dirty[:10]}, escalation=True)
-            # Preserve HEAD and the index: a blocking note must not publish or commit unrelated work.
-            _update_task_status_and_notes(task_path=base_task.path, new_state="blocked",
-                note_line="@human Merge recovery refused: HEAD or working tree differs from the recorded candidate.")
-            refused.append({"task_id": task_id, "reason": "merge_recovery_refused"})
+        def state_mismatch(expected, actual) -> bool:
+            _record_swarm_event(repo, {"event": "merge_state_mismatch", "escalation_class": "merge_state_mismatch",
+                "task_id": task_id, "expected": expected, "actual": actual}, escalation=True)
+            reason = "dirty_base" if task_id not in inflight and actual.get("dirty") and actual.get("head") == pre_step_sha else "merge_state_mismatch"
+            if reason == "dirty_base": _record_swarm_event(repo, {"event": "merge_skipped_dirty_base", "task_id": task_id, "dirty": actual["dirty"]})
+            refused.append({"task_id": task_id, "reason": reason})
             return False
 
+        def recovery_safe(expected_heads: set[str | None]) -> bool:
+            current_head = _git_head_sha(repo)
+            copied_reports = approval[1].get("referee_reports", {}) if approval else {}
+            status = _run(["git", "status", "--porcelain", "-z", "-uall"], cwd=repo, capture=True, check=True)
+            dirty = []
+            for line in filter(None, status.stdout.split("\0")):
+                path = line[3:]
+                if swarm_events.is_kernel_runtime_path(repo, path):
+                    continue
+                source, copied = repo / REFEREE_PENDING_DIR / path, repo / path
+                if (path in copied_reports and Path(path).parent == REFEREE_REPORT_DIR
+                        and Path(path).name.startswith(task_id + "_")
+                        and (line[:2] == "??" or (line[0] in "AM" and line[1] == " "))
+                        and source.is_file() and copied.is_file() and not copied.is_symlink()
+                        and copied.read_bytes() == source.read_bytes()
+                        and hashlib.sha256(copied.read_bytes()).hexdigest() == copied_reports[path]):
+                    continue
+                dirty.append(line)
+            if current_head and current_head in expected_heads and not dirty:
+                return True
+            return state_mismatch({"head": sorted(sha for sha in expected_heads if sha), "dirty": []}, {"head": current_head, "dirty": dirty})
+
+        if task_id not in inflight and not recovery_safe({pre_step_sha}): break
         started, _ = _merge_journal_records(repo, task_id)
         recovery_tip = (started or {}).get("tip_sha")
-        if task_id in inflight and not recovery_tip:
-            # Legacy intents use a matching owner approval or a journal-backed review commit.
-            legacy_owner = _merge_owner_approval(repo, context)
-            parent = _run(["git", "rev-parse", f"{branch_tip_sha}^"], cwd=repo, capture=True, check=False).stdout.strip()
-            review_rel = approval[0].relative_to(context["worktree"]).as_posix()
-            review_blob = _run(["git", "show", f"{branch_tip_sha}:{review_rel}"], cwd=repo, capture=True, check=True).stdout
-            events, _ = swarm_events.read_events(repo)
-            journal_backed = any(e.get("event") == "review_recorded" and e.get("task_id") == task_id
-                and e.get("review_sha256") == hashlib.sha256(review_blob.encode()).hexdigest() for e in events)
-            recovery_tip = legacy_owner["branch_tip_sha"] if legacy_owner else (
-                branch_tip_sha if journal_backed and parent == approval[1].get("reviewed_branch_sha") else None)
+        if task_id in inflight:
+            try:
+                review_blob = _run(["git", "show", f"{started['tip_sha']}:{started['review_path']}"],
+                                   cwd=repo, capture=True, check=True).stdout
+                review = json.loads(review_blob)
+                if (started["referee_authority"], started["review_sha256"]) != (review["referee_authority"], hashlib.sha256(review_blob.encode()).hexdigest()):
+                    raise ValueError("review_binding_mismatch")
+                if started.get("attended") or not args.unattended:
+                    if not any(e["owner_record_sha256"] == started["owner_record_sha256"]
+                        and e.get("task_id") == task_id and e.get("branch_tip_sha") == recovery_tip
+                        and e.get("review_sha256") == started["review_sha256"]
+                        for e in _owner_records(repo, "approve_merge")): raise ValueError("owner_mismatch")
+            except (KeyError, TypeError, ValueError, subprocess.CalledProcessError) as exc:
+                state_mismatch(started, {"error": str(exc)})
+                break
+            context["branch"] = branch_tip_sha = recovery_tip
+            approval = (context["worktree"] / started["review_path"], review)
         if base_task.state == "done":
             if task_id in inflight:
                 started_event, verified_event = _merge_journal_records(repo, task_id)
@@ -8146,7 +8168,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                     # pre-merge sha and block (Codex F4b).
                     recorded_pre = (started_event or {}).get("pre_merge_sha")
                     if not recovery_safe({recovery_tip, (started_event or {}).get("done_commit_sha")}):
-                        continue
+                        break
                     if isinstance(recorded_pre, str) and recorded_pre:
                         _run(["git", "reset", "--hard", recorded_pre], cwd=repo, check=True)
                     _record_swarm_event(
@@ -8170,22 +8192,20 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                     reverted.append(task_id)
                     base_tasks, _ = load_tasks_quarantined(contract)
                     continue
+                if not recovery_safe({verified_event.get("post_merge_sha")}):
+                    break
                 if args.unattended and approval[1].get("referee_authority") == "advisory":
                     _record_swarm_event(repo, {"event": "merge_refused_advisory", "task_id": task_id,
                         "escalation_class": "advisory_requires_owner"}, escalation=True)
                     refused.append({"task_id": task_id, "reason": "advisory_requires_owner"})
                     continue
-                if not args.unattended and _merge_owner_approval(repo, context) is None:
-                    refused.append({"task_id": task_id, "reason": "awaiting_owner_approval"})
-                    continue
-                if not recovery_safe({verified_event.get("post_merge_sha")}):
-                    continue
                 _git_push(
                     cwd=repo,
                     remote=args.remote,
-                    ref=f"{verified_event['post_merge_sha']}:{args.base_branch}",
+                    ref=f"{verified_event['post_merge_sha']}:refs/heads/{args.base_branch}",
                     set_upstream=False,
                     strict=True,
+                    lease=f"{args.base_branch}:{verified_event['pre_merge_sha']}",
                 )
                 _record_swarm_event(
                     repo,
@@ -8201,6 +8221,8 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                 merged.append(task_id)
             continue
 
+        if task_id in inflight and not recovery_safe({recovery_tip, started.get("pre_merge_sha")}):
+            break
         recovering = task_id in inflight and _run(
             ["git", "merge-base", "--is-ancestor", context["branch"], "HEAD"],
             cwd=repo, capture=True, check=False).returncode == 0
@@ -8210,7 +8232,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             if not isinstance(recorded_pre, str) or not recorded_pre:
                 raise SystemExit("merge_precondition_missing_base_sha")
             if not recovery_safe({recovery_tip}):
-                continue
+                break
             for raw_path in approval[1].get("referee_reports", {}):
                 if (Path(raw_path).parent == REFEREE_REPORT_DIR
                         and Path(raw_path).name.startswith(task_id + "_") and (repo / raw_path).is_file()):
@@ -8600,9 +8622,10 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                 refused.append({"task_id": task_id, "reason": "base_divergence"})
                 continue
 
-        pre_merge_sha = started.get("pre_merge_sha") if recovering and started else _git_head_sha(repo)
+        pre_merge_sha = started.get("pre_merge_sha") if task_id in inflight and started else pre_step_sha
         if not isinstance(pre_merge_sha, str) or not pre_merge_sha:
             raise SystemExit("merge_precondition_missing_base_sha")
+        if not recovery_safe({pre_merge_sha}): break
         # F9: the durable intent record FAILS CLOSED — no record, no merge.
         swarm_events.append_event(
             repo,
@@ -8612,6 +8635,9 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                 "task_id": task_id,
                 "branch": branch,
                 "tip_sha": branch_tip_sha,
+                "review_path": review_rel, "review_sha256": committed_review_sha256,
+                "referee_authority": review.get("referee_authority"),
+                **({"owner_record_sha256": owner_approval["owner_record_sha256"]} if owner_approval else {}),
                 "pre_merge_sha": pre_merge_sha,
             },
             actor_session=_ACTOR_SESSION_ID,
@@ -8624,9 +8650,9 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
         )
         merge_failure = "non_ff" if merge_cp.returncode != 0 else (
             "tip_mismatch" if _git_head_sha(repo) != branch_tip_sha else None)
+        if not recovery_safe({pre_merge_sha if merge_failure == "non_ff" else branch_tip_sha}):
+            break
         if merge_failure:
-            if merge_failure == "tip_mismatch":
-                _run(["git", "reset", "--hard", pre_merge_sha], cwd=repo, check=True)
             _record_swarm_event(
                 repo,
                 {
@@ -8727,20 +8753,8 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             # F6: the reset target is the sha THIS step recorded, and the tip
             # must still be the merge this step created — anything else means
             # concurrent movement and demands a human, not a reset.
-            current_head = _git_head_sha(repo)
-            if current_head != post_merge_sha:
-                _record_swarm_event(
-                    repo,
-                    {
-                        "event": "merge_revert_refused_concurrent_movement",
-                        "task_id": task_id,
-                        "expected": post_merge_sha,
-                        "actual": current_head,
-                    },
-                    escalation=True,
-                )
-                refused.append({"task_id": task_id, "reason": "concurrent_base_movement"})
-                continue
+            if not recovery_safe({post_merge_sha}):
+                break
             _run(["git", "reset", "--hard", pre_merge_sha], cwd=repo, check=True)
             _record_swarm_event(
                 repo,
@@ -8780,6 +8794,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             actor_session=_ACTOR_SESSION_ID,
         )
 
+        if not recovery_safe({post_merge_sha}): break
         # F5: base advance is a CAS against the sha we verified from — a
         # concurrent supervisor's push loses the race loudly, never silently.
         if _git_remote_exists(repo, args.remote):
@@ -8788,7 +8803,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                     "git",
                     "push",
                     args.remote,
-                    f"{args.base_branch}:{args.base_branch}",
+                    f"{post_merge_sha}:refs/heads/{args.base_branch}",
                     f"--force-with-lease={args.base_branch}:{pre_merge_sha}",
                 ],
                 cwd=repo,
@@ -8796,7 +8811,8 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                 check=False,
             )
             if cas_cp.returncode != 0:
-                done_tip = _git_head_sha(repo)
+                if not recovery_safe({post_merge_sha}): break
+                done_tip = post_merge_sha
                 _record_swarm_event(
                     repo,
                     {

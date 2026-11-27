@@ -113,6 +113,16 @@ evidence, records `approve-merge`, and uses attended `supervise` to merge.
 Release still requires a separate manifest-bound `attest-release`. Never change
 the authority label or treat an approval as permission for an unattended merge.
 
+### Merge state mismatch
+
+- escalation_class: merge_state_mismatch
+
+The supervisor stops the merge step for the cycle when HEAD, the index, working
+files, or recorded review and owner bindings differ from the recorded candidate.
+Inspect the event's expected and actual values and preserve the current files and
+commits. A human must reconcile the state before retrying; the supervisor does
+not reset, commit a blocking note, or publish a mismatched candidate.
+
 ### Judge disagreement
 
 - escalation_class: judge_disagreement
