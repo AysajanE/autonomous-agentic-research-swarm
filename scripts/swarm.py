@@ -7299,6 +7299,7 @@ def _step_reap(args: argparse.Namespace) -> dict[str, object]:
         released.append(task_id)
         return True
 
+    branch_contexts = _task_branch_contexts(repo) if expired else {}
     for task_id, claim in sorted(claims.items()):
         task = tasks.get(task_id)
         action = expired.get(task_id)
@@ -7330,6 +7331,12 @@ def _step_reap(args: argparse.Namespace) -> dict[str, object]:
             _release(task_id, action.sha, action.lease_id, action.reason)
             continue
 
+        # The base projection says active, but the task's own worktree branch may already
+        # have reached review (an attended run waits for the owner between cycles): that
+        # branch state is preserved, never reopened on the base.
+        branch_task = branch_contexts.get(task_id, {}).get("task") if task.state == "active" else None
+        if isinstance(branch_task, Task) and branch_task.state != "active":
+            task = branch_task
         if task.state != "active":
             # blocked keeps its @human hold; ready_for_review keeps its
             # approval; integration_ready keeps its interface state — the

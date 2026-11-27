@@ -372,6 +372,36 @@ class M1SupervisorTests(unittest.TestCase):
             self.assertNotIn("T905", swarm_claims.read_claims(root, "origin"))
             self.assertIn("review_backpressure", _event_names(root))
 
+    def test_reap_preserves_expired_claim_whose_branch_is_ready_for_review(self) -> None:
+        # Attended runs wait for the owner between cycles; an expired lease on a task whose own
+        # worktree branch already reached review must not reopen it on the base, which would
+        # make the approved branch non-fast-forward.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            task_id = "T906"
+            self._scaffold_task_repo(root, task_id, state="active", folder="active", outputs=["README.md"])
+            worktree = Path(tmp) / "worktrees" / f"wt-{task_id}"
+            subprocess.run(["git", "worktree", "add", "-q", "-b", f"{task_id}_task", str(worktree)],
+                           cwd=root, check=True)
+            (worktree / ".orchestrator/ready_for_review").mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "mv", ".orchestrator/active/T906_task.md",
+                            ".orchestrator/ready_for_review/T906_task.md"], cwd=worktree, check=True)
+            moved = worktree / ".orchestrator/ready_for_review/T906_task.md"
+            moved.write_text(moved.read_text(encoding="utf-8").replace("State: active", "State: ready_for_review"),
+                             encoding="utf-8")
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "review"],
+                           cwd=worktree, check=True)
+            old = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)
+            claim = swarm_claims.claim_task(root, "origin", task_id, session_id=swarm._ACTOR_SESSION_ID,
+                                            branch=f"{task_id}_task", ttl_seconds=0, now=old)
+            self.assertTrue(claim.ok)
+            with _fixture_root(root):
+                summary = swarm._step_reap(_supervise_args(Path(tmp) / "worktrees"))
+            self.assertEqual(summary["reopened"], [])
+            self.assertIn({"task_id": task_id, "state": "ready_for_review"}, summary["preserved"])
+            self.assertTrue((root / ".orchestrator/active/T906_task.md").is_file())
+            self.assertNotIn(task_id, swarm_claims.read_claims(root, "origin"))
+
     def test_reap_reopens_expired_claim_without_blocking(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
