@@ -1916,9 +1916,9 @@
       "verification_bar": "byte_identity"
     },
     {
-      "bytes": 449133,
+      "bytes": 453641,
       "path": "scripts/swarm.py",
-      "sha256": "f1e90cbf5573dfe329f89a5500bc21b1ead67590d31b81a83da7cfd3f335c82e",
+      "sha256": "ad97eecb85a363bf01861d9783d98e111d0759cd8ea754754f5c7585e54384d4",
       "verification_bar": "byte_identity"
     },
     {

@@ -159,6 +159,146 @@ print("offline Worker complete")
             args.append("--unattended")
         return json.loads(self.kernel(root, f"import swarm, json; print(json.dumps(swarm._step_merge(swarm.build_parser().parse_args({args!r}))))").stdout.splitlines()[-1])
 
+    def interrupt_merge(self, root, *, done=False, verified=False):
+        self.approve(root)
+        pre = self.git(root, "rev-parse", "HEAD")
+        tip = self.git(root, "rev-parse", "T990_task")
+        if done:
+            cp = self.kernel(root, f"""import swarm
+from unittest.mock import patch
+original = swarm.swarm_events.append_event
+def append(repo, event, **kwargs):
+    if event['event'] == 'merge_verified':
+        if {verified!r}:
+            original(repo, event, **kwargs)
+        raise SystemExit('fixture_merge_interrupted')
+    return original(repo, event, **kwargs)
+with patch.object(swarm.swarm_events, 'append_event', side_effect=append):
+    swarm._step_merge(swarm.build_parser().parse_args(['supervise', '--once']))
+""", ok=False)
+            self.assertIn("fixture_merge_interrupted", cp.stderr)
+            self.assertTrue((root / ".orchestrator/done/T990_task.md").is_file())
+        else:
+            with (root / "reports/status/events/events.jsonl").open("a") as out:
+                out.write(json.dumps({"event": "merge_started", "task_id": "T990", "branch": "T990_task",
+                                      "pre_merge_sha": pre, "tip_sha": tip,
+                                      "attended": True, "human_id": "Owner"}) + "\n")
+            self.git(root, "merge", "--ff-only", tip)
+        return pre, tip
+
+    def test_merge_pins_approved_tip_during_branch_advance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.approve(root)
+            tip = self.git(root, "rev-parse", "T990_task")
+            self.kernel(root, f"""import swarm
+from unittest.mock import patch
+original = swarm._run
+def run(command, **kwargs):
+    if command[:3] == ['git', 'merge', '--ff-only']:
+        original(['git', 'commit', '--allow-empty', '-m', 'Unapproved extra commit'],
+                 cwd={str(self.worktrees / 'wt-T990')!r}, check=True)
+    return original(command, **kwargs)
+with patch.object(swarm, '_run', side_effect=run):
+    result = swarm._step_merge(swarm.build_parser().parse_args(['supervise', '--once']))
+assert result['merged'] == ['T990'], result
+""")
+            extra = self.git(root, "rev-parse", "T990_task")
+            self.assertNotEqual(extra, tip)
+            self.assertEqual(self.git(root, "merge-base", "HEAD", extra), tip)
+            started = [e for e in self.events(root) if e["event"] == "merge_started"][-1]
+            self.assertEqual(started["tip_sha"], tip)
+
+    def test_merge_refuses_unexpected_head_after_fast_forward(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.approve(root)
+            pre = self.git(root, "rev-parse", "HEAD")
+            self.kernel(root, """import swarm
+from unittest.mock import patch
+original = swarm._run
+def run(command, **kwargs):
+    result = original(command, **kwargs)
+    if command[:3] == ['git', 'merge', '--ff-only']:
+        original(['git', 'commit', '--allow-empty', '-m', 'Unexpected HEAD'], cwd=swarm._repo_root(), check=True)
+    return result
+with patch.object(swarm, '_run', side_effect=run):
+    result = swarm._step_merge(swarm.build_parser().parse_args(['supervise', '--once']))
+assert not result['merged'] and result['refused'], result
+""")
+            self.assertEqual(self.git(root, "rev-parse", "HEAD^"), pre)
+            self.assertFalse((root / "reports/tables/cycle.txt").exists())
+
+    def test_interrupted_recovery_preserves_unrelated_commit(self):
+        for done in (False, True):
+            with self.subTest(done=done), tempfile.TemporaryDirectory() as tmp:
+                root = self.prepare(tmp)
+                self.interrupt_merge(root, done=done)
+                self.git(root, "commit", "--allow-empty", "-m", "Unrelated owner work")
+                head = self.git(root, "rev-parse", "HEAD")
+                remote = self.git(root, "rev-parse", "origin/main")
+                result = self.merge_step(root)
+                self.assertEqual(self.git(root, "rev-parse", "HEAD"), head)
+                self.assertEqual(self.git(root, "ls-remote", "origin", "refs/heads/main").split()[0], remote)
+                self.assertEqual(result["refused"], [{"task_id": "T990", "reason": "merge_recovery_refused"}])
+                task = next((root / ".orchestrator").glob("*/T990_task.md"))
+                self.assertIn("State: blocked", task.read_text())
+                self.assertIn("@human", task.read_text())
+                self.assertTrue(any(e["event"] == "merge_recovery_refused" and e["escalation"] for e in self.events(root)))
+
+    def test_interrupted_recovery_preserves_unrelated_dirty_file(self):
+        for done, staged in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(done=done, staged=staged), tempfile.TemporaryDirectory() as tmp:
+                root = self.prepare(tmp)
+                self.interrupt_merge(root, done=done)
+                head = self.git(root, "rev-parse", "HEAD")
+                dirty = root / "README.md"
+                dirty.write_text(dirty.read_text() + "\nUnrelated owner work\n")
+                content = dirty.read_bytes()
+                if staged:
+                    self.git(root, "add", "README.md")
+                index = self.git(root, "diff", "--cached")
+                result = self.merge_step(root)
+                self.assertEqual(dirty.read_bytes(), content)
+                self.assertEqual(self.git(root, "rev-parse", "HEAD"), head)
+                self.assertEqual(self.git(root, "diff", "--cached"), index)
+                self.assertEqual(result["refused"], [{"task_id": "T990", "reason": "merge_recovery_refused"}])
+
+    def test_verified_recovery_refuses_unattended_advisory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.interrupt_merge(root, done=True, verified=True)
+            head = self.git(root, "rev-parse", "HEAD")
+            remote = self.git(root, "rev-parse", "origin/main")
+            result = self.merge_step(root, unattended=True)
+            self.assertEqual(result["refused"], [{"task_id": "T990", "reason": "advisory_requires_owner"}])
+            self.assertEqual(self.git(root, "rev-parse", "HEAD"), head)
+            self.assertEqual(self.git(root, "ls-remote", "origin", "refs/heads/main").split()[0], remote)
+            self.assertTrue(any(e.get("escalation_class") == "advisory_requires_owner" for e in self.events(root)))
+
+    def test_verified_recovery_refuses_moved_head(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.interrupt_merge(root, done=True, verified=True)
+            self.git(root, "commit", "--allow-empty", "-m", "Unverified owner work")
+            head = self.git(root, "rev-parse", "HEAD")
+            remote = self.git(root, "rev-parse", "origin/main")
+            result = self.merge_step(root)
+            self.assertEqual(result["refused"], [{"task_id": "T990", "reason": "merge_recovery_refused"}])
+            self.assertEqual(self.git(root, "rev-parse", "HEAD"), head)
+            self.assertEqual(self.git(root, "ls-remote", "origin", "refs/heads/main").split()[0], remote)
+
+    def test_verified_recovery_requires_matching_owner_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.interrupt_merge(root, done=True, verified=True)
+            journal = root / "reports/status/events/events.jsonl"
+            journal.write_text("\n".join(json.dumps(e) for e in self.events(root) if e["event"] != "approve_merge") + "\n")
+            remote = self.git(root, "rev-parse", "origin/main")
+            result = self.merge_step(root)
+            self.assertEqual(result["refused"], [{"task_id": "T990", "reason": "awaiting_owner_approval"}])
+            self.assertEqual(self.git(root, "ls-remote", "origin", "refs/heads/main").split()[0], remote)
+
     def test_unattended_uses_committed_advisory_authority(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.prepare(tmp)

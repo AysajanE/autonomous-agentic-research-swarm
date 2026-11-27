@@ -440,6 +440,27 @@ class M1SupervisorTests(unittest.TestCase):
             self.assertIn("task_orphaned", names)
             self.assertNotIn("judge_block", names)
 
+    def test_reap_reopens_expired_claim_whose_branch_is_backlog(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            task_id = "T906"
+            self._scaffold_task_repo(root, task_id, state="active", folder="active", outputs=["README.md"])
+            worktree = Path(tmp) / "worktrees" / f"wt-{task_id}"
+            _git(root, "worktree", "add", "-q", "-b", f"{task_id}_task", str(worktree))
+            task = worktree / ".orchestrator/active/T906_task.md"
+            task.write_text(task.read_text().replace("State: active", "State: backlog"))
+            _git(worktree, "commit", "-qam", "Branch remains backlog")
+            old = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)
+            claim = swarm_claims.claim_task(root, "origin", task_id, session_id=swarm._ACTOR_SESSION_ID,
+                                            branch=f"{task_id}_task", ttl_seconds=0, now=old)
+            self.assertTrue(claim.ok)
+            with _fixture_root(root):
+                summary = swarm._step_reap(_supervise_args(Path(tmp) / "worktrees"))
+            self.assertEqual(summary["reopened"], [task_id])
+            self.assertEqual(summary["preserved"], [])
+            self.assertNotIn(task_id, swarm_claims.read_claims(root, "origin"))
+            self.assertIn("orphaned: lease expired", (root / ".orchestrator/backlog/T906_task.md").read_text())
+
     def test_merge_failure_reverts_task_commit_and_blocks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
