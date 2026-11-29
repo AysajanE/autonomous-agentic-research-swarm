@@ -117,11 +117,25 @@ the authority label or treat an approval as permission for an unattended merge.
 
 - escalation_class: merge_state_mismatch
 
-The supervisor stops the merge step for the cycle when HEAD, the index, working
-files, or recorded review and owner bindings differ from the recorded candidate.
+The supervisor stops the cycle when HEAD, the index, working files, or recorded
+review, owner, and pending referee report bindings differ from the recorded candidate.
+SWEEP, CLEAN, REPAIR, PLAN, ESCALATE and ACCOUNT do not run after the mismatch.
 Inspect the event's expected and actual values and preserve the current files and
-commits. A human must reconcile the state before retrying; the supervisor does
-not reset, commit a blocking note, or publish a mismatched candidate.
+commits. The journaled `merge_state_mismatch` holds future cycles before any step;
+each held cycle records one `supervisor_held` event naming the mismatch and returns
+`held: true`. This also holds legacy `loop` and `tmux-start` supervision.
+Recovery validates the recorded review, owner record, and every pending report's
+bound sha256 before changing the base, even when no public report copy exists.
+Missing verification for a done candidate also requires owner reconciliation.
+The supervisor does not reset, commit a blocking note, or publish a mismatched candidate.
+
+After reconciling the state, the owner runs this in the main integration checkout:
+
+```sh
+python3.11 scripts/swarm.py clear-merge-hold --human-id '<id>' --reason '<text>'
+```
+
+This owner record clears every earlier mismatch. Later mismatches engage a new hold.
 
 ### Judge disagreement
 

@@ -394,7 +394,143 @@ assert not result['merged'] and result['refused'], result
                 self.assertEqual(result["refused"], [{"task_id": "T990", "reason": "merge_state_mismatch"}])
                 mismatch = [e for e in self.events(root) if e["event"] == "merge_state_mismatch"]
                 self.assertEqual(len(mismatch), 1)
-                self.assertTrue(any(rel in line for line in mismatch[0]["actual"]["dirty"]))
+                if change == "changed_source":
+                    self.assertIn(rel, mismatch[0]["actual"]["error"])
+                else:
+                    self.assertTrue(any(rel in line for line in mismatch[0]["actual"]["dirty"]))
+
+    def test_mismatch_cycle_preserves_projection_and_recovery_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.interrupt_merge(root, done=True, verified=True)
+            pending = write_task(root, "active", "T991", state="blocked")
+            self.git(root, "add", str(pending))
+            self.git(root, "commit", "-m", "Owner work with pending projection")
+            head = self.git(root, "rev-parse", "HEAD")
+            remote = self.git(root, "ls-remote", "origin", "refs/heads/main")
+            task_bytes = pending.read_bytes()
+            start = len(self.events(root))
+            cycle = self.cycle(root)
+            self.assertEqual(self.git(root, "rev-parse", "HEAD"), head)
+            self.assertEqual(self.git(root, "ls-remote", "origin", "refs/heads/main"), remote)
+            self.assertEqual(pending.read_bytes(), task_bytes)
+            self.assertFalse((root / ".orchestrator/blocked/T991_task.md").exists())
+            self.assertTrue((self.worktrees / "wt-T990").is_dir())
+            self.assertTrue(self.git(root, "rev-parse", "--verify", "T990_task"))
+            self.assertIn('"held": true', cycle.stdout)
+            events = self.events(root)[start:]
+            self.assertEqual(len([e for e in events if e["event"] == "merge_state_mismatch"]), 1)
+            steps = [e["step"] for e in events if e["event"] == "supervisor_step_completed"]
+            self.assertEqual(steps, ["SYNC", "REAP", "TICK", "REFEREE", "JUDGE", "MERGE"])
+
+    def test_hold_survives_next_cycle_until_owner_clears_all_mismatches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.fixture(tmp)
+            self.kernel(root, """import swarm
+repo = swarm._repo_root()
+for task_id in ('T989', 'T990'):
+    swarm._record_swarm_event(repo, {'event': 'merge_state_mismatch', 'task_id': task_id})
+# An unbound record must not clear the hold.
+swarm._record_swarm_event(repo, {'event': 'clear_merge_hold', 'actor': 'HumanOwner'})
+""")
+            before = self.events(root)
+            head = self.git(root, "rev-parse", "HEAD")
+            remote = self.git(root, "ls-remote", "origin", "refs/heads/main")
+            cycle = self.cycle(root)
+            added = self.events(root)[len(before):]
+            self.assertEqual([e["event"] for e in added], ["supervisor_held"])
+            self.assertTrue(json.loads(cycle.stdout)["held"])
+            self.assertEqual(added[0]["mismatch_event"], before[-2])
+            self.assertEqual(self.git(root, "rev-parse", "HEAD"), head)
+            self.assertEqual(self.git(root, "ls-remote", "origin", "refs/heads/main"), remote)
+            self.cli(root, "clear-merge-hold", "--human-id", "Owner", "--reason", "State reconciled")
+            cleared = self.events(root)[-1]
+            self.assertEqual(cleared["event"], "clear_merge_hold")
+            self.assertEqual(cleared["human_id"], "Owner")
+            self.assertEqual(cleared["reason"], "State reconciled")
+            resumed_at = len(self.events(root))
+            self.cycle(root)
+            self.assertTrue(any(e.get("step") == "SYNC" for e in self.events(root)[resumed_at:]))
+            self.assertEqual(len([e for e in self.events(root) if e["event"] == "supervisor_held"]), 1)
+            self.kernel(root, "import swarm; swarm._record_swarm_event(swarm._repo_root(), {'event': 'merge_state_mismatch', 'task_id': 'T992'})")
+            self.assertTrue(json.loads(self.cycle(root).stdout)["held"])
+
+    def test_clear_merge_hold_requires_main_integration_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.fixture(tmp)
+            linked = Path(tmp) / "linked"
+            self.git(root, "worktree", "add", "-b", "other", str(linked))
+            for checkout in (linked, root):
+                with self.subTest(checkout=checkout):
+                    if checkout == root:
+                        self.git(root, "checkout", "-b", "other-main")
+                    before = self.events(root)
+                    cp = self.cli(checkout, "clear-merge-hold", "--human-id", "Owner",
+                                  "--reason", "Reconciled", ok=False)
+                    self.assertNotEqual(cp.returncode, 0)
+                    self.assertIn("clear_merge_hold_requires_main_integration_checkout", cp.stderr)
+                    self.assertEqual(self.events(root), before)
+
+    def test_recovery_validates_pending_reports_before_any_mutation(self):
+        for done, verified in ((False, False), (True, False), (True, True)):
+            for change in ("changed", "missing"):
+                with self.subTest(done=done, verified=verified, change=change), tempfile.TemporaryDirectory() as tmp:
+                    root = self.prepare(tmp)
+                    self.interrupt_merge(root, done=done, verified=verified)
+                    _, review = self.review()
+                    rel = next(iter(review["referee_reports"]))
+                    source = root / ".swarm/referee_pending" / rel
+                    # Verified/done candidates contain public reports; preserve the
+                    # absent-copy witness for the interrupted fast-forward case.
+                    if not done:
+                        self.assertFalse((root / rel).exists())
+                    if change == "changed":
+                        source.write_bytes(source.read_bytes() + b"\nChanged pending report\n")
+                    else:
+                        source.unlink()
+                    head = self.git(root, "rev-parse", "HEAD")
+                    remote = self.git(root, "ls-remote", "origin", "refs/heads/main")
+                    args = ['supervise', '--once', '--executor-backend', 'codex', '--planner-backend', 'claude',
+                            '--referee-backend', 'claude', '--worktree-parent', str(self.worktrees)]
+                    self.kernel(root, f"""import swarm
+from unittest.mock import patch
+original = swarm._run
+mutations = []
+def run(command, **kwargs):
+    if command[0] == 'git' and command[1] in ('reset', 'add', 'commit', 'push'):
+        mutations.append(command)
+    return original(command, **kwargs)
+with patch.object(swarm, '_run', side_effect=run), patch.object(swarm, '_block_base_task', wraps=swarm._block_base_task) as block:
+    result = swarm._supervise_cycle(swarm.build_parser().parse_args({args!r}))
+assert not mutations, mutations
+assert not block.called, block.call_args_list
+assert result['held'], result
+assert result['merge']['refused'] == [{{'task_id': 'T990', 'reason': 'merge_state_mismatch'}}], result
+""")
+                    self.assertEqual(self.git(root, "rev-parse", "HEAD"), head)
+                    self.assertEqual(self.git(root, "ls-remote", "origin", "refs/heads/main"), remote)
+                    mismatch = [e for e in self.events(root) if e["event"] == "merge_state_mismatch"][-1]
+                    self.assertIn("referee_report_binding_invalid", mismatch["actual"]["error"])
+                    self.assertTrue((self.worktrees / "wt-T990").is_dir())
+
+    def test_unverified_done_recovery_holds_without_blocking_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.interrupt_merge(root, done=True)
+            head = self.git(root, "rev-parse", "HEAD")
+            remote = self.git(root, "ls-remote", "origin", "refs/heads/main")
+            args = ['supervise', '--once', '--worktree-parent', str(self.worktrees)]
+            self.kernel(root, f"""import swarm
+from unittest.mock import patch
+with patch.object(swarm, '_block_base_task', wraps=swarm._block_base_task) as block:
+    result = swarm._supervise_cycle(swarm.build_parser().parse_args({args!r}))
+assert not block.called, block.call_args_list
+assert result['held'], result
+""")
+            self.assertEqual(self.git(root, "rev-parse", "HEAD"), head)
+            self.assertEqual(self.git(root, "ls-remote", "origin", "refs/heads/main"), remote)
+            self.assertTrue((root / ".orchestrator/done/T990_task.md").is_file())
+            self.assertTrue((self.worktrees / "wt-T990").is_dir())
 
     def test_state_mismatch_stops_before_other_merge_tasks(self):
         with tempfile.TemporaryDirectory() as tmp:

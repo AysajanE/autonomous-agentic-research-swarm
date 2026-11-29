@@ -95,6 +95,27 @@ def _fake_executor(*, returncode: int = 0, write_output: bool = False):
 
 
 class M1SupervisorTests(unittest.TestCase):
+    def test_merge_hold_precedes_all_steps_and_legacy_loop_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            self._scaffold_task_repo(root, "T990")
+            mismatch = swarm_events.append_event(root, {"event": "merge_state_mismatch", "task_id": "T990"})
+            args = _supervise_args(Path(tmp) / "worktrees")
+            with _fixture_root(root), contextlib.ExitStack() as stack:
+                for name in ("sync", "reap", "tick", "referee", "judge", "sweep", "clean", "repair", "plan", "escalate", "account"):
+                    stack.enter_context(mock.patch.object(swarm, "_step_" + name, side_effect=AssertionError(name)))
+                stack.enter_context(mock.patch.object(swarm, "_supervisor_sync_to_remote_base", side_effect=AssertionError("legacy sync")))
+                stack.enter_context(mock.patch.object(swarm, "cmd_tick", side_effect=AssertionError("legacy tick")))
+                for unattended in (False, True):
+                    args.unattended = unattended
+                    summary = swarm._supervise_cycle(args)
+                    self.assertTrue(summary["held"])
+                    self.assertEqual(summary["mismatch_event"], mismatch)
+                self.assertTrue(swarm._step_merge(args)["held"])
+                self.assertEqual(swarm._loop_iteration(args), 0)
+            events, _ = swarm_events.read_events(root)
+            self.assertEqual([e["event"] for e in events], ["merge_state_mismatch"] + ["supervisor_held"] * 3)
+
     def setUp(self) -> None:
         swarm._REPO_ROOT_CACHE = None
         swarm._PREFLIGHT_STRICT_SYNC_CACHE.clear()

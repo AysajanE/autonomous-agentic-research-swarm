@@ -5387,7 +5387,7 @@ def cmd_owner_record(args: argparse.Namespace) -> int:
             raise SystemExit("approve_merge_tip_changed")
     elif args.cmd == "referee-advisory":
         record["enabled"] = not args.off
-    else:
+    elif args.cmd == "attest-release":
         contract = load_framework_contract(repo)
         advisory = {}
         for path in sorted(contract.judge_review_dir.glob("*.json")):
@@ -8085,8 +8085,22 @@ def _release_current_claim(
     return result.ok
 
 
+def _active_merge_hold(repo: Path) -> dict | None:
+    events, _ = swarm_events.read_events(repo)
+    clears = _owner_records(repo, "clear_merge_hold")
+    for event in reversed(events):
+        if event in clears:
+            return None
+        if event.get("event") == "merge_state_mismatch":
+            return event
+    return None
+
+
 def _step_merge(args: argparse.Namespace) -> dict[str, object]:
     repo = _repo_root()
+    hold = _active_merge_hold(repo)
+    if hold:
+        return {"merged": [], "refused": [{"task_id": hold["task_id"], "reason": "merge_state_mismatch"}], "reverted": [], "held": True}
     contract = load_framework_contract(repo)
     base_tasks, _ = load_tasks_quarantined(contract)
     inflight = _merge_inflight_task_ids(repo)
@@ -8149,12 +8163,19 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                 review = json.loads(review_blob)
                 if (started["referee_authority"], started["review_sha256"]) != (review["referee_authority"], hashlib.sha256(review_blob.encode()).hexdigest()):
                     raise ValueError("review_binding_mismatch")
-                if started.get("attended") or not args.unattended:
+                _run(["git", "cat-file", "-e", f"{started['pre_merge_sha']}^{{commit}}"], cwd=repo, capture=True, check=True)
+                if started.get("attended") or started.get("owner_record_sha256") or not args.unattended:
                     if not any(e["owner_record_sha256"] == started["owner_record_sha256"]
                         and e.get("task_id") == task_id and e.get("branch_tip_sha") == recovery_tip
                         and e.get("review_sha256") == started["review_sha256"]
                         for e in _owner_records(repo, "approve_merge")): raise ValueError("owner_mismatch")
-            except (KeyError, TypeError, ValueError, subprocess.CalledProcessError) as exc:
+                for raw_path, digest in review.get("referee_reports", {}).items():
+                    source = repo / REFEREE_PENDING_DIR / raw_path
+                    if (Path(raw_path).parent != REFEREE_REPORT_DIR
+                            or not Path(raw_path).name.startswith(task_id + "_")
+                            or not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest() != digest):
+                        raise ValueError(f"referee_report_binding_invalid:{raw_path}")
+            except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as exc:
                 state_mismatch(started, {"error": str(exc)})
                 break
             context["branch"] = branch_tip_sha = recovery_tip
@@ -8163,35 +8184,8 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             if task_id in inflight:
                 started_event, verified_event = _merge_journal_records(repo, task_id)
                 if verified_event is None:
-                    # a crash raced the durable verification record: never
-                    # push an unverified base — revert to the RECORDED
-                    # pre-merge sha and block (Codex F4b).
-                    recorded_pre = (started_event or {}).get("pre_merge_sha")
-                    if not recovery_safe({recovery_tip, (started_event or {}).get("done_commit_sha")}):
-                        break
-                    if isinstance(recorded_pre, str) and recorded_pre:
-                        _run(["git", "reset", "--hard", recorded_pre], cwd=repo, check=True)
-                    _record_swarm_event(
-                        repo,
-                        {
-                            "event": "merge_reverted",
-                            "task_id": task_id,
-                            "cause": "done_without_merge_verified",
-                            "pre_merge_sha": recorded_pre,
-                        },
-                        escalation=True,
-                    )
-                    _block_base_task(
-                        repo=repo,
-                        contract=contract,
-                        args=args,
-                        task_id=task_id,
-                        note="@human Merge recovery: done recorded without a durable verification record; base reverted.",
-                        message=f"{task_id}: block unverified merge recovery",
-                    )
-                    reverted.append(task_id)
-                    base_tasks, _ = load_tasks_quarantined(contract)
-                    continue
+                    state_mismatch({"merge_verified": "required"}, {"merge_verified": None})
+                    break
                 if not recovery_safe({verified_event.get("post_merge_sha")}):
                     break
                 if args.unattended and approval[1].get("referee_authority") == "advisory":
@@ -8241,6 +8235,9 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             _record_swarm_event(repo, {"event": "merge_reverted", "task_id": task_id,
                 "pre_merge_sha": recorded_pre, "cause": "interrupted_merge_recheck"})
             recovering = False
+            pre_step_sha = recorded_pre
+        # Recovery has restored the base; subsequent checks belong to a fresh merge.
+        inflight.discard(task_id)
 
         manifest_path = context.get("manifest_path")
         manifest = context.get("manifest")
@@ -9511,6 +9508,10 @@ def _step_account(args: argparse.Namespace) -> dict[str, object]:
 
 def _supervise_cycle(args: argparse.Namespace) -> dict[str, object]:
     repo = _repo_root()
+    hold = _active_merge_hold(repo)
+    if hold:
+        _record_swarm_event(repo, {"event": "supervisor_held", "mismatch_event": hold})
+        return {"held": True, "mismatch_event": hold}
     summary: dict[str, object] = {
         "contains_mock_science": swarm_events.contains_mock_science(),
         "cycle_started_at_utc": _utc_now_iso(),
@@ -9546,6 +9547,9 @@ def _supervise_cycle(args: argparse.Namespace) -> dict[str, object]:
     run_step("REFEREE", _step_referee, args, candidate_ids=judge_candidates)
     run_step("JUDGE", _step_judge, args, candidate_ids=judge_candidates)
     run_step("MERGE", _step_merge, args)
+    if _active_merge_hold(repo):
+        summary["held"] = True
+        return summary
     run_step("SWEEP", _step_sweep, args)
     run_step("CLEAN", _step_clean, args)
     run_step("REPAIR", _step_repair, args, candidate_ids=repair_candidates)
@@ -9621,6 +9625,9 @@ def cmd_supervise(args: argparse.Namespace) -> int:
 
 def _loop_iteration(args: argparse.Namespace) -> int:
     repo = _repo_root()
+    if _active_merge_hold(repo):
+        _supervise_cycle(args)
+        return 0
     _supervisor_sync_to_remote_base(repo=repo, remote=args.remote, base_branch=args.base_branch)
     return cmd_tick(args)
 
@@ -10968,7 +10975,7 @@ def build_parser() -> argparse.ArgumentParser:
     referee_waiver.add_argument("--base-branch", default="main")
     referee_waiver.set_defaults(func=cmd_referee_waiver)
 
-    for name in ("approve-merge", "referee-advisory", "attest-release"):
+    for name in ("approve-merge", "referee-advisory", "attest-release", "clear-merge-hold"):
         owner = subparsers.add_parser(name, help="Record owner authorization on the integration checkout")
         owner.add_argument("--human-id", required=True)
         owner.add_argument("--reason", default="", required=name != "approve-merge")
@@ -10978,7 +10985,7 @@ def build_parser() -> argparse.ArgumentParser:
             owner.add_argument("task_id")
         elif name == "referee-advisory":
             owner.add_argument("--off", action="store_true")
-        else:
+        elif name == "attest-release":
             coverage = owner.add_mutually_exclusive_group(required=True)
             coverage.add_argument("--tasks", nargs="+")
             coverage.add_argument("--all-advisory", action="store_true")
