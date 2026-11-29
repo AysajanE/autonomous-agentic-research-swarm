@@ -8108,6 +8108,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
     merged: list[str] = []
     refused: list[dict[str, str]] = []
     reverted: list[str] = []
+    held = False
 
     for task_id, context in sorted(contexts.items()):
         branch = context.get("branch")
@@ -8124,8 +8125,12 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             continue
 
         def state_mismatch(expected, actual) -> bool:
-            _record_swarm_event(repo, {"event": "merge_state_mismatch", "escalation_class": "merge_state_mismatch",
-                "task_id": task_id, "expected": expected, "actual": actual}, escalation=True)
+            nonlocal held
+            held = True
+            swarm_events.escalate(_science_event_repo(repo), _redact_host_paths({
+                "event": "merge_state_mismatch", "escalation_class": "merge_state_mismatch",
+                "task_id": task_id, "expected": expected, "actual": actual}, repo),
+                actor_session=_ACTOR_SESSION_ID)
             reason = "dirty_base" if task_id not in inflight and actual.get("dirty") and actual.get("head") == pre_step_sha else "merge_state_mismatch"
             if reason == "dirty_base": _record_swarm_event(repo, {"event": "merge_skipped_dirty_base", "task_id": task_id, "dirty": actual["dirty"]})
             refused.append({"task_id": task_id, "reason": reason})
@@ -8855,7 +8860,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
         merged.append(task_id)
         base_tasks, _ = load_tasks_quarantined(contract)
 
-    return {"merged": merged, "refused": refused, "reverted": reverted}
+    return {"merged": merged, "refused": refused, "reverted": reverted, "held": held}
 
 
 def _latest_manifest_time(contract: FrameworkContract, task_id: str) -> dt.datetime | None:
@@ -9531,6 +9536,12 @@ def _supervise_cycle(args: argparse.Namespace) -> dict[str, object]:
         )
         return result
 
+    if _merge_inflight_task_ids(repo):
+        recovery = run_step("MERGE", _step_merge, args)
+        if recovery.get("held") or _merge_inflight_task_ids(repo):
+            summary["held"] = True
+            return summary
+
     run_step("SYNC", _step_sync, args)
     run_step("REAP", _step_reap, args)
     judge_candidates = set(_ready_for_review_contexts(repo))
@@ -9546,8 +9557,7 @@ def _supervise_cycle(args: argparse.Namespace) -> dict[str, object]:
     run_step("TICK", _step_tick, args)
     run_step("REFEREE", _step_referee, args, candidate_ids=judge_candidates)
     run_step("JUDGE", _step_judge, args, candidate_ids=judge_candidates)
-    run_step("MERGE", _step_merge, args)
-    if _active_merge_hold(repo):
+    if run_step("MERGE", _step_merge, args).get("held"):
         summary["held"] = True
         return summary
     run_step("SWEEP", _step_sweep, args)

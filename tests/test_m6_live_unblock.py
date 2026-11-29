@@ -193,6 +193,94 @@ with patch.object(swarm, '_run', side_effect=run):
             self.assertIn("fixture_merge_interrupted", cp.stderr)
         return pre, tip
 
+    def test_cycle_aborts_when_merge_mismatch_journal_append_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.approve(root)
+            dirty = root / "README.md"
+            dirty.write_text(dirty.read_text() + "\nOwner work\n")
+            head = self.git(root, "rev-parse", "HEAD")
+            remote = self.git(root, "ls-remote", "origin", "refs/heads/main")
+            args = ['supervise', '--once', '--worktree-parent', str(self.worktrees)]
+            self.kernel(root, f"""import swarm
+from contextlib import ExitStack
+from unittest.mock import patch
+original_run, original_append = swarm._run, swarm.swarm_events.append_event
+mutations, later_steps = [], []
+def run(command, **kwargs):
+    if command[0] == 'git' and (command[1] in ('reset', 'add', 'commit', 'push')
+            or command[1:3] == ['worktree', 'remove'] or command[1:3] in (['branch', '-d'], ['branch', '-D'])):
+        mutations.append(command)
+    return original_run(command, **kwargs)
+def append(repo, event, **kwargs):
+    if event['event'] == 'merge_state_mismatch':
+        raise OSError('fixture_journal_unwritable')
+    return original_append(repo, event, **kwargs)
+with ExitStack() as stack:
+    stack.enter_context(patch.object(swarm, '_run', side_effect=run))
+    stack.enter_context(patch.object(swarm.swarm_events, 'append_event', side_effect=append))
+    for name in ('sync', 'reap', 'tick', 'referee', 'judge'):
+        stack.enter_context(patch.object(swarm, '_step_' + name, return_value={{}}))
+    for name in ('sweep', 'clean', 'repair', 'plan', 'escalate', 'account'):
+        stack.enter_context(patch.object(swarm, '_step_' + name,
+                                        side_effect=lambda *a, step=name, **kw: later_steps.append(step) or {{}}))
+    error = None
+    try:
+        swarm._supervise_cycle(swarm.build_parser().parse_args({args!r}))
+    except OSError as exc:
+        error = str(exc)
+assert not later_steps, later_steps
+assert not mutations, mutations
+assert error == 'fixture_journal_unwritable', error
+""")
+            self.assertEqual(self.git(root, "rev-parse", "HEAD"), head)
+            self.assertEqual(self.git(root, "ls-remote", "origin", "refs/heads/main"), remote)
+            self.assertTrue(dirty.read_text().endswith("\nOwner work\n"))
+            self.assertTrue((self.worktrees / "wt-T990").is_dir())
+            self.assertTrue(self.git(root, "rev-parse", "--verify", "T990_task"))
+
+    def test_cycle_recovers_before_reaping_unclaimed_active_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.prepare(tmp)
+            self.interrupt_merge(root, done=True)
+            orphan = write_task(root, "active", "T991", state="active")
+            self.git(root, "add", str(orphan))
+            self.git(root, "commit", "-m", "Fixture active task without claim or worktree")
+            head = self.git(root, "rev-parse", "HEAD")
+            remote = self.git(root, "ls-remote", "origin", "refs/heads/main")
+            orphan_bytes = orphan.read_bytes()
+            start = len(self.events(root))
+            args = ['supervise', '--once', '--worktree-parent', str(self.worktrees)]
+            self.kernel(root, f"""import swarm
+from unittest.mock import patch
+repo = swarm._repo_root()
+assert swarm._merge_inflight_task_ids(repo) == {{'T990'}}
+assert swarm._merge_journal_records(repo, 'T990')[1] is None
+assert 'T991' not in swarm.swarm_claims.read_claims(repo, 'origin')
+assert not (swarm.Path({str(self.worktrees)!r}) / 'wt-T991').exists()
+original = swarm._run
+mutations = []
+def run(command, **kwargs):
+    if command[0] == 'git' and (command[1] in ('reset', 'add', 'commit', 'push')
+            or command[1:3] == ['worktree', 'remove'] or command[1:3] in (['branch', '-d'], ['branch', '-D'])):
+        mutations.append(command)
+    return original(command, **kwargs)
+with patch.object(swarm, '_run', side_effect=run):
+    result = swarm._supervise_cycle(swarm.build_parser().parse_args({args!r}))
+assert not mutations, mutations
+assert result['held'], result
+assert result['merge']['held'], result
+""")
+            self.assertEqual(self.git(root, "rev-parse", "HEAD"), head)
+            self.assertEqual(self.git(root, "ls-remote", "origin", "refs/heads/main"), remote)
+            self.assertEqual(orphan.read_bytes(), orphan_bytes)
+            self.assertFalse((root / ".orchestrator/backlog/T991_task.md").exists())
+            self.assertTrue((self.worktrees / "wt-T990").is_dir())
+            self.assertTrue(self.git(root, "rev-parse", "--verify", "T990_task"))
+            events = self.events(root)[start:]
+            self.assertEqual([e['step'] for e in events if e['event'] == 'supervisor_step_completed'], ['MERGE'])
+            self.assertEqual(len([e for e in events if e['event'] == 'merge_state_mismatch']), 1)
+
     def test_merge_pins_approved_tip_during_branch_advance(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.prepare(tmp)
@@ -421,7 +509,7 @@ assert not result['merged'] and result['refused'], result
             events = self.events(root)[start:]
             self.assertEqual(len([e for e in events if e["event"] == "merge_state_mismatch"]), 1)
             steps = [e["step"] for e in events if e["event"] == "supervisor_step_completed"]
-            self.assertEqual(steps, ["SYNC", "REAP", "TICK", "REFEREE", "JUDGE", "MERGE"])
+            self.assertEqual(steps, ["MERGE"])  # an inflight merge recovers before any other step
 
     def test_hold_survives_next_cycle_until_owner_clears_all_mismatches(self):
         with tempfile.TemporaryDirectory() as tmp:

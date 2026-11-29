@@ -95,6 +95,24 @@ def _fake_executor(*, returncode: int = 0, write_output: bool = False):
 
 
 class M1SupervisorTests(unittest.TestCase):
+    def test_cycle_stops_on_merge_result_without_journal_hold(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            self._scaffold_task_repo(root, "T990")
+            args = _supervise_args(Path(tmp) / "worktrees")
+            for inflight, merge_held in ((False, True), (True, True), (True, False)):
+                with self.subTest(inflight=inflight, merge_held=merge_held), _fixture_root(root), contextlib.ExitStack() as stack:
+                    calls = []
+                    stack.enter_context(mock.patch.object(swarm, "_active_merge_hold", return_value=None))
+                    stack.enter_context(mock.patch.object(swarm, "_merge_inflight_task_ids", return_value={"T990"} if inflight else set()))
+                    for name in ("sync", "reap", "tick", "referee", "judge", "merge", "sweep", "clean", "repair", "plan", "escalate", "account"):
+                        result = {"held": merge_held} if name == "merge" else {}
+                        stack.enter_context(mock.patch.object(swarm, "_step_" + name,
+                            side_effect=lambda *a, step=name, result=result, **kw: calls.append(step) or result))
+                    summary = swarm._supervise_cycle(args)
+                    self.assertEqual(calls, ["merge"] if inflight else ["sync", "reap", "tick", "referee", "judge", "merge"])
+                    self.assertTrue(summary["held"])
+
     def test_merge_hold_precedes_all_steps_and_legacy_loop_sync(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"

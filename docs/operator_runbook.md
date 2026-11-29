@@ -126,6 +126,10 @@ each held cycle records one `supervisor_held` event naming the mismatch and retu
 `held: true`. This also holds legacy `loop` and `tmux-start` supervision.
 Recovery validates the recorded review, owner record, and every pending report's
 bound sha256 before changing the base, even when no public report copy exists.
+An inflight merge is recovered before SYNC or any other cycle step; the cycle stops
+if recovery reports a hold or leaves any merge inflight. A mismatch journal append
+failure aborts the cycle, and MERGE's held result stops later steps independently
+of reading the journal.
 Missing verification for a done candidate also requires owner reconciliation.
 The supervisor does not reset, commit a blocking note, or publish a mismatched candidate.
 
