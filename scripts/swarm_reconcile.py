@@ -23,7 +23,7 @@ from swarm_taskfile import parse_task_frontmatter
 
 
 RUN_MANIFEST_V2 = "research_swarm.runtime_run_manifest.v2"
-REVIEW_LOG_V2 = "research_swarm.judge_review_log.v2"
+REVIEW_LOG_V3 = "research_swarm.judge_review_log.v3"
 MAX_REPORTED_ITEMS = 100
 
 
@@ -186,7 +186,7 @@ def _valid_run_manifest(payload: dict | None, task_id: str) -> bool:
 
 
 def _valid_approval(payload: dict | None, task_id: str, review_role: str) -> bool:
-    if not isinstance(payload, dict) or payload.get("schema_version") != REVIEW_LOG_V2:
+    if not isinstance(payload, dict) or payload.get("schema_version") != REVIEW_LOG_V3:
         return False
     task = payload.get("task")
     reviewer = payload.get("reviewer")

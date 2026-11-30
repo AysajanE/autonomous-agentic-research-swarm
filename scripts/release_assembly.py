@@ -73,6 +73,8 @@ ALL_STAGE4_GATE_NAMES = (
     "referee_calibration",
     "referee_release_evidence",
     "program_conformance",
+    "prereg_conformance",
+    "statistical_reporting",
     "exhibits_manifest",
     "paper_registry",
     "citation_integrity",
@@ -635,7 +637,10 @@ def assemble_release_manifest(
         set(required_gate_failures) & {"paper_registry", "program_conformance", "venue_compliance"}
     )
     release_perimeter_failure_reasons = _dedupe_preserve(
-        str(failure.get("reason"))
+        str(failure.get("reason")) + (
+            f":{failure['subject']}" if failure.get("reason") in {"release_gate_failed", "release_gate_not_yet_due"}
+            and isinstance(failure.get("subject"), str) else ""
+        )
         for gate_name in release_perimeter_hard_failures
         for failure in gate_results.get(gate_name, {}).get("details", {}).get("failures", [])
         if isinstance(failure, dict) and isinstance(failure.get("reason"), str)
@@ -1351,10 +1356,15 @@ def check_release_integrity(
         failures.append("missing_release_namespace_readme:reports/status/releases/README.md")
 
     gate_results = _collect_stage4_gate_results(repo_root)
-    if enforce_required_gates:
-        for gate_name in REQUIRED_RELEASE_GATE_NAMES:
-            if not gate_results.get(gate_name, {}).get("ok", False):
-                failures.append(f"required_stage4_gate_failed:{gate_name}")
+    for gate_name in REQUIRED_RELEASE_GATE_NAMES:
+        if (enforce_required_gates or gate_name == "program_conformance") and not gate_results.get(gate_name, {}).get("ok", False):
+            failures.append(f"required_stage4_gate_failed:{gate_name}")
+    failures.extend(
+        f"{failure['reason']}:{failure['subject']}"
+        for failure in gate_results.get("program_conformance", {}).get("details", {}).get("failures", [])
+        if isinstance(failure, dict) and failure.get("reason") in {"release_gate_failed", "release_gate_not_yet_due"}
+        and isinstance(failure.get("subject"), str)
+    )
 
     manifest_payloads, manifest_failures = _load_release_manifest_payloads(repo_root)
     failures.extend(manifest_failures)

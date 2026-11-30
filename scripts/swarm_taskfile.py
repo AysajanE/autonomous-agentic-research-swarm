@@ -21,14 +21,136 @@ keys, including its quote-stripping behavior.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 import datetime as dt
 import hashlib
 import json
 import math
 from pathlib import Path
+import posixpath
 import re
 from typing import Iterable, Mapping, Sequence
+
+
+# Finite instruction/configuration names; never scan homes or open token stores.
+HOST_CONFIGURATION_ALLOWLIST = {
+    "codex": ("~/.codex/AGENTS.md", "~/.codex/AGENTS.override.md", "~/.codex/config.toml",
+              "~/.codex/memories/MEMORY.md", "~/.codex/memories/memory_summary.md",
+              "/etc/codex/AGENTS.md", "/etc/codex/config.toml", "/etc/codex/managed_config.toml",
+              "/etc/codex/requirements.toml"),
+    "claude": ("~/.claude/CLAUDE.md", "~/.claude/settings.json", "~/.claude/settings.local.json",
+               "/Library/Application Support/ClaudeCode/CLAUDE.md",
+               "/Library/Application Support/ClaudeCode/managed-settings.json",
+               "/etc/claude-code/CLAUDE.md", "/etc/claude-code/managed-settings.json"),
+}
+RUN_RECORD_SYSTEM_ROOTS = ("/usr/", "/bin/", "/opt/homebrew/")
+
+
+def run_record_host_paths(text: str, *, ignore_url_exemptions: bool = False) -> list[re.Match[str]]:
+    """The machine-independent host-path detector shared by writers and gate.
+
+    Matches retain spans so the writer replaces exactly what the gate rejects.
+    URL paths (except file:), known placeholders, pinned executable roots and
+    exact configuration/sandbox tokens are the only exemptions. The writer's
+    final cleanup can ignore URL exemptions without changing gate detection.
+    """
+    # An option prefix counts only at a token start, so `plan-b/x.csv` stays a relative identifier.
+    boundary = r'(?:(?<![A-Za-z0-9_./~<\\])|(?<=\\n)|(?<=\\t)|(?<=\\")|(?<=(?<![\w./~-])-[A-Za-z]))'
+    path_chars = r'''[^\s"'<>`\\,;)\]}]'''
+    right = r'''(?=$|[\s"',;)\]}])'''
+    allowed = {"/tmp", "/dev/null"} | {
+        path for paths in HOST_CONFIGURATION_ALLOWLIST.values()
+        for path in paths if path.startswith("/")
+    }
+    exemptions = []
+    if not ignore_url_exemptions:
+        # Find the delimiter before scanning the scheme, so scheme-like runs
+        # without :// cannot trigger repeated, overlapping regex searches.
+        scheme_start = re.compile(boundary + r'(?!file:)[A-Za-z]', re.IGNORECASE)
+        # Match the old IGNORECASE character class, including its four Unicode letters.
+        scheme_chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-İıſK'
+        url_body = re.compile(r'''[^\s"'<>]+''')
+        consumed = 0
+        for delimiter in re.finditer('://', text):
+            if delimiter.start() < consumed:
+                continue
+            start = delimiter.start()
+            while start > consumed and text[start - 1] in scheme_chars:
+                start -= 1
+            scheme = scheme_start.search(text, start, delimiter.start() + 1)
+            body = url_body.match(text, delimiter.end()) if scheme is not None else None
+            if body is not None:
+                exemptions.append((scheme.start(), body.end()))
+                consumed = body.end()
+    exemptions.extend(match.span() for match in re.finditer(
+        r'<(?:CHECKOUT|HOME|WORKTREE|HOST_PATH)>(?:/' + path_chars + r'*)?', text))
+    exemptions.extend(match.span() for match in re.finditer(
+        boundary + '(?:' + '|'.join(re.escape(path) for path in sorted(allowed)) + ')' + right, text))
+    starts: list[int] = []
+    ends: list[int] = []
+    for start, end in sorted(exemptions):
+        starts.append(start)
+        ends.append(max(end, ends[-1] if ends else 0))
+    return [match for match in re.finditer(boundary + '/' + path_chars + '+', text)
+            if not ((index := bisect_right(starts, match.start()) - 1) >= 0
+                    and match.start() < ends[index])
+            and not posixpath.normpath(match.group()).startswith(RUN_RECORD_SYSTEM_ROOTS)]
+
+
+def _redact_host_paths(value: object, repo: Path) -> object:
+    if isinstance(value, str):
+        # Redaction must never lose the record it guards: an unresolvable root falls back to
+        # its literal text, and the detector still placeholders any absolute path left.
+        try:
+            resolved = str(repo.resolve())
+        except (OSError, RuntimeError):
+            resolved = str(repo)
+        roots = {resolved, str(repo), resolved.removeprefix("/private")}
+        for checkout in sorted(roots, key=len, reverse=True):
+            if len(checkout) > 1:
+                value = re.sub(re.escape(checkout) + r"(?![\w.-])", "<CHECKOUT>", value)
+        home = str(Path.home())
+        if len(home) > 1:
+            value = re.sub(re.escape(home) + r"(?![\w.-])", "<HOME>", value)
+        # Replacements can expose paths previously covered by a URL. Bound the
+        # work to three passes; the last ignores URLs to remove every such path.
+        for ignore_urls in (False, False, True):
+            if ignore_urls and not run_record_host_paths(value):
+                return value  # Already clean with URL exemptions: keep legitimate URLs.
+            matches = run_record_host_paths(value, ignore_url_exemptions=ignore_urls)
+            if not matches:
+                return value
+            pieces: list[str] = []
+            end = 0
+            for match in matches:
+                pieces.extend((value[end:match.start()], "<HOST_PATH>"))
+                end = match.end()
+            pieces.append(value[end:])
+            value = "".join(pieces)
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_redact_host_paths(item, repo) for item in value]
+    if isinstance(value, dict):
+        return {_redact_host_paths(key, repo): ("<WORKTREE>" if key == "worktree" and isinstance(item, str)
+                       and item.startswith("/")
+                       else _redact_host_paths(item, repo)) for key, item in value.items()}
+    return value
+
+
+def artifact_quote_challenge(
+    *, raw: bytes, seed: str, task_id: str, claim_id: str, path: str,
+) -> tuple[int, str]:
+    """Select one deterministic non-blank line; zero means no challenge exists."""
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    candidates = [(number, text) for number, text in enumerate(lines, start=1) if text.strip()]
+    if not candidates:
+        return 0, ""
+    selector = hashlib.sha256(
+        f"{seed}\0{task_id}\0{claim_id}\0{path}\0quoted-span".encode("utf-8")
+    ).digest()
+    index = int.from_bytes(selector[:8], "big") % len(candidates)
+    return candidates[index]
 
 
 TASK_SCHEMA_VERSION = "research_swarm.task.v2"

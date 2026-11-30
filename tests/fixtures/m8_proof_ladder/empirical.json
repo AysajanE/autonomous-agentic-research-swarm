@@ -1,0 +1,6 @@
+{
+  "mode": "empirical",
+  "claims": [
+    {"claim_id": "OBS-RESULT", "type": "descriptive", "headline": true}
+  ]
+}

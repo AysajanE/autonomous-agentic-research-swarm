@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from runtime_test_utils import disable_git_background_maintenance
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,6 +132,7 @@ class M4cReplicationTests(unittest.TestCase):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(ROOT / f"tests/fixtures/m4c_{profile}", destination)
             subprocess.run(["git", "init", "-q"], cwd=staging, check=True)
+            disable_git_background_maintenance(staging)
             index = tmp_path / "successor.index"
             environment = {**os.environ, "GIT_INDEX_FILE": str(index)}
             subprocess.run(

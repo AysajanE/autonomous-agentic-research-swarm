@@ -27,6 +27,7 @@ from runtime_test_utils import (  # noqa: E402
     load_swarm_module,
     scaffold_runtime_repo,
     write_json,
+    write_task,
     write_text,
 )
 from test_m3a_science_gates import _valid_claim, _write_claims, _write_lock, _reasons  # noqa: E402
@@ -203,6 +204,8 @@ class ModelingPropositionOutcomeTest(unittest.TestCase):
             root = Path(tmp) / "repo"
             self._modeling_repo(root)
             _active_lock(root, "lock_a", "# Experiment lock\n\n- H1: The bound is tight.\n")
+            write_task(root, "done", "T973", schema="v2", task_kind="model", state="done",
+                       extra_frontmatter={"hypothesis_ids": ["H1"]})
             with chdir(root):
                 red = quality_gates.gate_prereg_conformance(form="modeling")
             self.assertIn("missing_proposition_outcome", _reasons(red))

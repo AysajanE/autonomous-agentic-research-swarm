@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 _TESTS_ROOT = Path(__file__).resolve().parent
 if str(_TESTS_ROOT) not in sys.path:
@@ -179,6 +180,15 @@ def scaffold_release_ready_repo(
 
 
 class ReleaseAssemblyTest(unittest.TestCase):
+    def setUp(self) -> None:
+        # These inventory/catalog fixtures deliberately use placeholder science
+        # evidence. Full-suite admission is tested in test_m6_gate_staging_round1;
+        # retain the assembler's real program/paper/referee component checks here.
+        gates = release_assembly._load_quality_gates_module()
+        admission = patch.object(gates, "_collect_gate_results", return_value={"fixture": gates.GateResult(True, {})})
+        admission.start()
+        self.addCleanup(admission.stop)
+
     def test_allow_gate_failures_cannot_bypass_failing_paper_registry(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -1,0 +1,72 @@
+{
+  "claude": {
+    "aliases": [
+      "fable",
+      "opus",
+      "sonnet"
+    ],
+    "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "blind_seat_min_effort": "xhigh"
+  },
+  "codex": {
+    "aliases": [
+      "default"
+    ],
+    "efforts": [],
+    "disable_features": [
+      "shell_tool",
+      "unified_exec",
+      "apps",
+      "browser_use",
+      "browser_use_external",
+      "computer_use",
+      "in_app_browser",
+      "sleep_tool",
+      "skill_search",
+      "tool_suggest"
+    ]
+  },
+  "grok": {
+    "aliases": [
+      "default"
+    ],
+    "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "blind_seat_min_effort": "xhigh"
+  },
+  "gemini_api": {
+    "aliases": [],
+    "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "comment": "The pack owner adds the identifier of a model they are entitled to, then repins models.json in manifest.json."
+  },
+  "mock": {
+    "aliases": [
+      "fable",
+      "opus",
+      "sonnet",
+      "default"
+    ],
+    "efforts": [
+      "low",
+      "medium",
+      "high",
+      "max",
+      "xhigh"
+    ]
+  }
+}

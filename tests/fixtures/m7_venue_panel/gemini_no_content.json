@@ -1,0 +1,5 @@
+{
+  "candidates": [{"finishReason": "SAFETY"}],
+  "usageMetadata": {"totalTokenCount": 12},
+  "modelVersion": "example-model"
+}

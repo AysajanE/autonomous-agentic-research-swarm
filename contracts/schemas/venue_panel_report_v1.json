@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "panel_v0/report_schema.json",
+  "title": "Simulated journal reviewer report",
+  "description": "Output of one simulated reviewer (one role, one venue, one manuscript). The reviewer emits exactly one fenced JSON block that must validate against this schema.",
+  "$comment": "Cross-field rules that JSON Schema cannot express and that the harness should check after validation: (1) the five decision_probabilities sum to 1 (suggested tolerance 0.005); (2) decision is the key with the highest probability; (3) concern ids are unique; (4) every id in top_three_concern_ids appears in concerns; (5) role equals the role the reviewer was assigned.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "role",
+    "central_claim",
+    "claim_type",
+    "decision",
+    "decision_probabilities",
+    "concerns",
+    "top_three_concern_ids",
+    "strengths",
+    "summary_for_authors"
+  ],
+  "properties": {
+    "role": {
+      "description": "The role the reviewer was assigned.",
+      "type": "string",
+      "enum": [
+        "department_editor",
+        "associate_editor",
+        "referee_methods",
+        "referee_domain",
+        "referee_modeling"
+      ]
+    },
+    "central_claim": {
+      "description": "The paper's central claim in the reviewer's own words, one to three sentences.",
+      "type": "string",
+      "minLength": 20
+    },
+    "claim_type": {
+      "description": "The kind of claim the paper makes (classified by what the paper asserts, not by what its evidence supports).",
+      "type": "string",
+      "enum": [
+        "descriptive",
+        "associational",
+        "causal",
+        "theoretical",
+        "computational",
+        "counterfactual"
+      ]
+    },
+    "decision": {
+      "description": "The first-round outcome the reviewer considers most likely and would defend. Must be the outcome with the highest value in decision_probabilities.",
+      "$ref": "#/$defs/decision_value"
+    },
+    "decision_probabilities": {
+      "description": "Forecast of the journal's first-round decision. One probability per possible decision; the five values sum to 1.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "desk_reject",
+        "reject_after_review",
+        "major_revision",
+        "minor_revision",
+        "accept"
+      ],
+      "properties": {
+        "desk_reject": { "$ref": "#/$defs/probability" },
+        "reject_after_review": { "$ref": "#/$defs/probability" },
+        "major_revision": { "$ref": "#/$defs/probability" },
+        "minor_revision": { "$ref": "#/$defs/probability" },
+        "accept": { "$ref": "#/$defs/probability" }
+      }
+    },
+    "concerns": {
+      "description": "The reviewer's concerns. At least three, so that three can be named as driving the decision.",
+      "type": "array",
+      "minItems": 3,
+      "items": { "$ref": "#/$defs/concern" }
+    },
+    "top_three_concern_ids": {
+      "description": "Ids of the three concerns that drive the decision, most decisive first.",
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/concern_id" }
+    },
+    "strengths": {
+      "description": "Specific strengths that bear on the decision. May be empty.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "summary_for_authors": {
+      "description": "Summary addressed to the authors: the claim as understood, the decision and what it turns on, and what would have to be different for another outcome.",
+      "type": "string",
+      "minLength": 50
+    }
+  },
+  "$defs": {
+    "decision_value": {
+      "type": "string",
+      "enum": [
+        "desk_reject",
+        "reject_after_review",
+        "major_revision",
+        "minor_revision",
+        "accept"
+      ]
+    },
+    "probability": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "concern_id": {
+      "type": "string",
+      "pattern": "^C[1-9][0-9]*$"
+    },
+    "concern": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "category",
+        "severity",
+        "claim",
+        "where_in_manuscript",
+        "what_would_resolve"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/concern_id" },
+        "category": {
+          "description": "Exactly one category: the one naming where the problem originates.",
+          "type": "string",
+          "enum": [
+            "identification_causal_inference",
+            "contribution_novelty",
+            "relevance_generalizability",
+            "theory_model",
+            "data_measurement",
+            "robustness_inference",
+            "exposition_structure",
+            "fit_scope",
+            "other"
+          ]
+        },
+        "severity": {
+          "description": "fatal: cannot be fixed by revision of this study. major: fixable with substantial new work. minor: fixable in a routine revision.",
+          "type": "string",
+          "enum": [
+            "fatal",
+            "major",
+            "minor"
+          ]
+        },
+        "claim": {
+          "description": "What is wrong, as a specific assertion about this manuscript, and why it matters for the central claim.",
+          "type": "string",
+          "minLength": 20
+        },
+        "where_in_manuscript": {
+          "description": "Section, table, figure, equation, proposition, page, or a short quotation locating the concern.",
+          "type": "string",
+          "minLength": 2
+        },
+        "what_would_resolve": {
+          "description": "The specific evidence, analysis, proof or change that would settle the concern; for a fatal concern, why no revision would and what different study would be needed.",
+          "type": "string",
+          "minLength": 20
+        }
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 {
   "schema_version": "research_swarm.pack.v1",
-  "kernel_requires": ">=1.0.0,<2.0.0",
+  "kernel_requires": ">=3.0.0,<4.0.0",
   "scaffold": false,
   "project": {
     "mode": "empirical",
@@ -106,6 +106,7 @@
     "vendor_daily_rollup_panel_2026-04-08.json": "vendor_daily_rollup_panel_2026-04-09.json"
   },
   "integrity": {
-    "historical_exemptions_sha256": "1863c9f47dfc4abf83d4976df8729374247769a44e4b1109bc43eeef1231326b"
+    "historical_exemptions_sha256": "1863c9f47dfc4abf83d4976df8729374247769a44e4b1109bc43eeef1231326b",
+    "run_record_host_path_legacy_sha256": "a52d1830b917b4edf9f97e8d55a0ceefe62be0ce224e69bdd41766064ccb7a36"
   }
 }

@@ -272,7 +272,7 @@ class FullAccessOptInTest(unittest.TestCase):
             self.assertIs(manifest["executor"]["full_access_opt_in"], True)
             effective = manifest["executor"]["effective_network"]
             self.assertIs(effective["declared_allow_network"], True)
-            self.assertEqual(effective["sandbox"], "danger-full-access")
+            self.assertEqual(manifest["executor"]["sandbox"], "danger-full-access")
 
     def test_ordinary_run_records_effective_network(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -285,7 +285,7 @@ class FullAccessOptInTest(unittest.TestCase):
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             effective = manifest["executor"]["effective_network"]
             self.assertIs(effective["declared_allow_network"], False)
-            self.assertEqual(effective["enforcement"], "codex_sandbox")
+            self.assertEqual(effective["enforcement"], "requested_only")
             self.assertIs(manifest["executor"]["full_access_opt_in"], False)
 
 

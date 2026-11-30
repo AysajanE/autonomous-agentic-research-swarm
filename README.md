@@ -186,10 +186,10 @@ The demo uses `mock`. To use live models, swap the backend:
 python3.11 scripts/swarm.py run-task --task-id T042 --executor-backend codex
 
 # the whole ready queue
-python3.11 scripts/swarm.py tick --executor-backend codex --max-workers 2
+python3.11 scripts/swarm.py tick --executor-backend codex --planner-backend claude --referee-backend claude --max-workers 2
 
 # crash-only supervisor loop (long-running)
-python3.11 scripts/swarm.py supervise --executor-backend codex
+python3.11 scripts/swarm.py supervise --executor-backend codex --planner-backend claude --referee-backend claude
 ```
 
 **Engines.** Workers run through Codex CLI (`--executor-backend codex`). The Planner and

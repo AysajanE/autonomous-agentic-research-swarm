@@ -150,6 +150,9 @@ class M1ChaosReconcileTests(unittest.TestCase):
     def _complete_one_task(self, root: Path, worktrees: Path, task_id: str = "T951") -> None:
         self._scaffold_queue(root, (task_id,))
         first = self._run_supervisor(root, worktrees)
+        with _fixture_root(root):
+            swarm._step_judge(swarm.build_parser().parse_args(["supervise", "--once", "--executor-backend", "mock"]))
+            swarm.cmd_owner_record(swarm.build_parser().parse_args(["approve-merge", task_id, "--human-id", "Fixture Owner"]))
         second = self._run_supervisor(root, worktrees)
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)

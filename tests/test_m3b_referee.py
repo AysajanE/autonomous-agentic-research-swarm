@@ -17,6 +17,7 @@ from unittest import mock
 from runtime_test_utils import (
     REPO_ROOT,
     chdir,
+    disable_git_background_maintenance,
     init_git_fixture_repo,
     instantiate_program_fixture,
     load_quality_gates_module,
@@ -92,7 +93,7 @@ def _bind_gold_transcript(root: Path, source_name: str = "mock_referee.json") ->
             "model": "mock-referee-v1",
             "cli_version": "mock-1",
             "profile": "read-only",
-            "prompt_path": "docs/prompts/referee.md",
+            "prompt_path": "contracts/prompts/referee.md",
         }
     )
     return write_json(root, f"tests/gold_set/bound_{source_name}", transcript)
@@ -109,7 +110,7 @@ def _configure_mock_panel(root: Path) -> None:
             "model": "mock-referee-v1",
             "cli_version": "mock-1",
             "profile": "read-only",
-            "prompt_path": "docs/prompts/referee.md",
+            "prompt_path": "contracts/prompts/referee.md",
             "tools": ["Read", "Glob", "Grep"],
         }
     ]
@@ -243,6 +244,9 @@ class RefereeFixture:
             state_after="ready_for_review",
         )
         _set_executor_tool(self.manifest, "codex")
+        manifest_data = json.loads(self.manifest.read_text())
+        manifest_data["contains_mock_science"] = True
+        write_json(root, self.manifest.relative_to(root).as_posix(), manifest_data)
         _write_bound_calibration(root)
 
     def required_ids(self) -> dict[str, str]:
@@ -524,7 +528,7 @@ class M3bRefereeTests(unittest.TestCase):
                 code = swarm.cmd_referee_task(_args(fixture.task_id))
             self.assertEqual(code, 0, stdout.getvalue())
             self.assertEqual(
-                len(list((control_root / "reports/status/referee_reports").glob("*.json"))),
+                len(list((control_root / ".swarm/referee_pending/reports/status/referee_reports").glob("*.json"))),
                 1,
             )
             self.assertFalse((fixture.root / "reports/status/referee_reports").exists())
@@ -858,7 +862,7 @@ class M3bRefereeTests(unittest.TestCase):
                     "model": "fixture-referee",
                     "cli_version": "fixture-cli-1",
                     "profile": "read-only",
-                    "prompt_path": "docs/prompts/referee.md",
+                    "prompt_path": "contracts/prompts/referee.md",
                     "predictions": predictions,
                 },
             )
@@ -933,6 +937,7 @@ class M3bRefereeTests(unittest.TestCase):
             _configure_mock_panel(root)
             shutil.copytree(REPO_ROOT / "tests/gold_set", root / "tests/gold_set", dirs_exist_ok=True)
             subprocess.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True)
+            disable_git_background_maintenance(root)
             subprocess.run(["git", "config", "user.name", "swarm-bot"], cwd=root, check=True)
             subprocess.run(
                 ["git", "config", "user.email", "swarm-bot@example.invalid"],
@@ -1133,11 +1138,16 @@ class M3bRefereeTests(unittest.TestCase):
             )
             import test_release_assembly
 
-            manifest = test_release_assembly.release_assembly.assemble_release_manifest(
-                fixture.root,
-                __import__("datetime").date(2026, 7, 10),
-                allow_gate_failures=True,
-            )
+            # This fixture isolates waiver provenance, with placeholder science
+            # evidence. Keep the real referee perimeter while supplying the
+            # unrelated full-suite admission precondition.
+            release_gates = test_release_assembly.release_assembly._load_quality_gates_module()
+            with mock.patch.object(release_gates, "_collect_gate_results", return_value={"fixture": release_gates.GateResult(True, {})}):
+                manifest = test_release_assembly.release_assembly.assemble_release_manifest(
+                    fixture.root,
+                    __import__("datetime").date(2026, 7, 10),
+                    allow_gate_failures=True,
+                )
             self.assertEqual(
                 manifest["referee_evidence"]["evidence"][0]["owner_waiver"]["waiver_sha256"],
                 waiver_sha,

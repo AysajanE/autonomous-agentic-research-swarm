@@ -185,6 +185,8 @@ class GoldenM3aTest(unittest.TestCase):
     def test_GM3A_02_missing_hypothesis_outcome_blocks_then_terminal_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = GoldenRepo.create(tmp)
+            repo.write_task("done", "T973", schema="v2", task_kind="analysis", state="done",
+                            extra_frontmatter={"hypothesis_ids": ["H1"]})
             _lock(repo, "2b", "# Plan\n\n- H1: Golden hypothesis\n")
             with chdir(repo.root):
                 self.assertFalse(quality_gates.gate_prereg_conformance().ok)

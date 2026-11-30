@@ -1,0 +1,98 @@
+{
+  "schema_version": "research_swarm.run_record_host_path_legacy.v1",
+  "reason": "Owner-ratified public historical evidence is immutable; growth requires an owner-ratified pack pin change.",
+  "records": [
+    {
+      "path": "reports/status/swarm_runs/T025_20260331T230838Z.json",
+      "sha256": "9375817bb6ae2449d04ce23f5b3d3b379c75a685de84b8f70bad2fc579e2ceea"
+    },
+    {
+      "path": "reports/status/swarm_runs/T030_20260401T115602Z.json",
+      "sha256": "828b37f4cb5989da600b30add41de17e37fd9afb2efdd8375d4bcc6a36e9b7c1"
+    },
+    {
+      "path": "reports/status/swarm_runs/T035_20260401T135106Z.json",
+      "sha256": "9bf9e1257a4a9ad2d810a8cd2d003ea35d9435b8e50169e0abf9f6d126152dc4"
+    },
+    {
+      "path": "reports/status/swarm_runs/T035_20260401T152122Z.json",
+      "sha256": "3f7091017e06f9d4eca28f9242f82c411a2538fb55272a3636673e919eb34ef3"
+    },
+    {
+      "path": "reports/status/swarm_runs/T035_20260401T155307Z.json",
+      "sha256": "46f27fa7e345c1fc2823a43c0dc2c57be577569438c708c97c53cbb49ea82497"
+    },
+    {
+      "path": "reports/status/swarm_runs/T035_20260401T163917Z.json",
+      "sha256": "ed8fbe18e590eb14ea3bdfdea5f4070e8325ef5e371abcb24e3dec77e5422438"
+    },
+    {
+      "path": "reports/status/swarm_runs/T035_20260402T112730Z.json",
+      "sha256": "2cdfc53e0d6d759bfffaeec8eefcfd70ff9b03d8b3412f409a945acb17e81d0f"
+    },
+    {
+      "path": "reports/status/swarm_runs/T035_20260403T145543Z.json",
+      "sha256": "5b42de0decafd05127830b7c03a5af14b997ce0d4a7bf872f2aba77d00b8fa2e"
+    },
+    {
+      "path": "reports/status/swarm_runs/T040_20260408T150755Z.json",
+      "sha256": "8c4d31c13a10c084cfbbc9d3b6b5468e5428cd38e99669ba0f1be350baff748b"
+    },
+    {
+      "path": "reports/status/swarm_runs/T045_20260408T161648Z.json",
+      "sha256": "bc9b7f049ae22f7f977eda569d689aa23ff081df947d6a74ba01bccc12cbc607"
+    },
+    {
+      "path": "reports/status/swarm_runs/T045_20260408T164746Z.json",
+      "sha256": "04fa5cd8d7cf2969ee610805fcd1eaabb50d1973312e9a867b71ce2a9c2f8983"
+    },
+    {
+      "path": "reports/status/swarm_runs/T045_20260408T164811Z.json",
+      "sha256": "e96b9b269f2de0b0d916c8e3f59374c33ada5d150455370287472762ee75afbf"
+    },
+    {
+      "path": "reports/status/swarm_runs/T046_20260408T165337Z.json",
+      "sha256": "58caa46f5f8edab45aff15cf9aef4bf0096aaaf4e417dbc59b8c6c94e8e6effc"
+    },
+    {
+      "path": "reports/status/swarm_runs/T046_20260408T211156Z.json",
+      "sha256": "733f8b658956fb1b3f71cb76aae4c3cdcd31507f197463c365b794e1353a34d4"
+    },
+    {
+      "path": "reports/status/swarm_runs/T047_20260408T170541Z.json",
+      "sha256": "f7bfe378f00f54bfcde7038d0877aae8b03b3a856af430ba598cabeebb606451"
+    },
+    {
+      "path": "reports/status/swarm_runs/T048_20260410T192109Z.json",
+      "sha256": "3a1ca1cd6c71894eaa0a5ded5a3e2de93c66d07523811441027fc6e4526dfb12"
+    },
+    {
+      "path": "reports/status/swarm_runs/T049_20260410T191750Z.json",
+      "sha256": "1f10ca3df83a7e404f3ec9401d023d473a2b1bc803ee2747f54195814e91929a"
+    },
+    {
+      "path": "reports/status/swarm_runs/T050_20260410T211117Z.json",
+      "sha256": "215cb8f209f714effa971b588b4d13d6bb86fbbd8445424052b6f0f5e234adaa"
+    },
+    {
+      "path": "reports/status/swarm_runs/T051_20260410T192759Z.json",
+      "sha256": "ffc393ea46572aa20cfab9dcc411f88b5c02491cbe339a2bcfb227727abf2ec5"
+    },
+    {
+      "path": "reports/status/swarm_runs/T052_20260410T194203Z.json",
+      "sha256": "08097a50db1cd0cd9fa998c427a43f25678fb7835ffe366a8c64348629f50814"
+    },
+    {
+      "path": "reports/status/swarm_runs/T060_20260411T113419Z.json",
+      "sha256": "956de099b5d29ca1a51c8cf15cdf9c2be2e411100b69eb876953494ba49ad368"
+    },
+    {
+      "path": "reports/status/swarm_runs/T070_20260411T150935Z.json",
+      "sha256": "58b2f4e69f57ca2c4b9198d59175b8d281d916782974e8d85550bc5fb371dd6b"
+    },
+    {
+      "path": "reports/status/swarm_runs/T070_20260411T153246Z.json",
+      "sha256": "2a722d6d1216389df20751dd926e70f8f3b7d5eca146ede4a9d2a0ef440b6ccd"
+    }
+  ]
+}

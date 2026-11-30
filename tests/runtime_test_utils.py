@@ -11,6 +11,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
+from unittest import mock
 from typing import Any
 
 
@@ -21,7 +23,7 @@ SWEEP_TASKS_PATH = REPO_ROOT / "scripts" / "sweep_tasks.py"
 
 SWARM_RUN_MANIFEST_SCHEMA_VERSION = "research_swarm.runtime_run_manifest.v2"
 SWARM_RUN_MANIFEST_SCHEMA_VERSION_V1 = "research_swarm.runtime_run_manifest.v1"
-JUDGE_REVIEW_LOG_SCHEMA_VERSION = "research_swarm.judge_review_log.v2"
+JUDGE_REVIEW_LOG_SCHEMA_VERSION = "research_swarm.judge_review_log.v3"
 JUDGE_REVIEW_LOG_SCHEMA_VERSION_V1 = "research_swarm.judge_review_log.v1"
 
 
@@ -64,13 +66,18 @@ def load_sweep_module():
 
 
 @contextlib.contextmanager
-def chdir(path: Path):
+def chdir(path: Path, *, fake_home: bool = False):
     previous = Path.cwd()
-    os.chdir(path)
-    try:
-        yield
-    finally:
-        os.chdir(previous)
+    with contextlib.ExitStack() as stack:
+        if fake_home:
+            home = stack.enter_context(tempfile.TemporaryDirectory(prefix="swarm-test-home-"))
+            stack.enter_context(mock.patch.dict(os.environ, {
+                "HOME": home, "CODEX_HOME": "", "CLAUDE_CONFIG_DIR": ""}))
+        os.chdir(path)
+        try:
+            yield
+        finally:
+            os.chdir(previous)
 
 
 def write_text(root: Path, rel: str, text: str = "") -> Path:
@@ -215,6 +222,10 @@ def _default_framework_json(mode: str) -> dict[str, Any]:
             "judge": "docs/prompts/judge.md",
             "operator": "docs/prompts/operator.md",
         },
+        "prompt_charters": {
+            role: f"contracts/prompts/{role}.md"
+            for role in ("planner", "worker", "judge", "operator", "referee", "integrity_auditor")
+        },
         "network_workstreams": ["W1", "W2", "W3"],
         "integration_ready_policy": {
             "eligible_workstreams": ["W0", "W3", "W8", "W9"],
@@ -234,6 +245,7 @@ def _default_framework_json(mode: str) -> dict[str, Any]:
             "reports/status/referee_calibration.json",
             "reports/status/referee_calibration_runs/",
             "reports/status/events/",
+            "reports/status/binding/",
             "reports/status/integrity_audit/",
             "reports/status/recall_audit/",
         ],
@@ -261,7 +273,11 @@ def _default_framework_json(mode: str) -> dict[str, Any]:
                 "reports/paper/",
             ],
         },
+        "model_families": {"claude": ["fable", "opus", "sonnet", "fixture-auditor", "fixture-planner", "fixture-referee", "fixture-top-tier"]},
+        "effort_levels": ["low", "medium", "high", "xhigh", "max"],
         "executors": {
+            "worker": {"backend": "claude", "command": "claude", "model": "fable", "effort": "xhigh"},
+            "operator": {"backend": "claude", "command": "claude", "model": "fable", "effort": "xhigh"},
             "integrity_audit": {
                 "backend": "claude",
                 "family": "claude",
@@ -283,7 +299,7 @@ def _default_framework_json(mode: str) -> dict[str, Any]:
                     "model": "fixture-referee",
                     "cli_version": "fixture-cli-1",
                     "profile": "read-only",
-                    "prompt_path": "docs/prompts/referee.md",
+                    "prompt_path": "contracts/prompts/referee.md",
                     "tools": ["Read", "Glob", "Grep"],
                 }
             ],
@@ -302,6 +318,9 @@ def write_framework_json(
         for key, value in overrides.items():
             payload[key] = value
     pack = json.loads((REPO_ROOT / "contracts/pack.json").read_text(encoding="utf-8"))
+    major = json.loads((REPO_ROOT / "contracts/kernel_interface.json").read_text())["kernel_version"].split(".")[0]
+    pack["kernel_requires"] = f">={major}.0.0,<{int(major)+1}.0.0"
+    pack.get("integrity", {}).pop("run_record_host_path_legacy_sha256", None)
     pack["project"]["mode"] = mode
     pack["project"]["package_name"] = "test-project"
     pack["project"]["primary_metric_label"] = "Fixture metric"
@@ -337,6 +356,8 @@ def write_framework_json(
 def scaffold_runtime_repo(root: Path, *, mode: str = "empirical") -> None:
     write_text(root, "AGENTS.md", "# root\n")
     write_text(root, "README.md", "# repo\n")
+    write_text(root, "Makefile", "PYTHON ?= python3.11\n")
+    write_text(root, ".gitignore", ".swarm/\n__pycache__/\n")
 
     mkdir(root, ".orchestrator/backlog")
     mkdir(root, ".orchestrator/active")
@@ -398,6 +419,9 @@ def scaffold_runtime_repo(root: Path, *, mode: str = "empirical") -> None:
         "contracts/schemas/swarm_run_manifest_v2.json",
         "contracts/schemas/judge_review_log_v1.yaml",
         "contracts/schemas/judge_review_log_v2.json",
+        "contracts/schemas/judge_review_log_v3.json",
+        "contracts/schemas/referee_report_v1.json",
+        "contracts/schemas/referee_report_v2.json",
     ):
         write_text(root, rel, (REPO_ROOT / rel).read_text(encoding="utf-8"))
     write_json(
@@ -477,9 +501,9 @@ def scaffold_runtime_repo(root: Path, *, mode: str = "empirical") -> None:
         (REPO_ROOT / "docs/operator_runbook.md").read_text(encoding="utf-8"),
     )
     write_text(root, "docs/prompts/planner.md", "# planner prompt\n")
-    write_text(root, "docs/prompts/worker.md", "# worker prompt\n")
+    write_text(root, "docs/prompts/worker.md", (REPO_ROOT / "docs/prompts/worker.md").read_text(encoding="utf-8"))
     write_text(root, "docs/prompts/judge.md", "# judge prompt\n")
-    write_text(root, "docs/prompts/operator.md", "# operator prompt\n")
+    write_text(root, "docs/prompts/operator.md", (REPO_ROOT / "docs/prompts/operator.md").read_text(encoding="utf-8"))
     write_text(
         root,
         "docs/prompts/referee.md",
@@ -602,15 +626,19 @@ def scaffold_runtime_repo(root: Path, *, mode: str = "empirical") -> None:
     write_text(root, "tests/README.md", "# tests\n")
 
 
-def init_git_fixture_repo(root: Path) -> None:
-    subprocess.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True, text=True)
-    subprocess.run(["git", "config", "user.name", "swarm-bot"], cwd=root, check=True)
-    subprocess.run(["git", "config", "user.email", "swarm-bot@example.invalid"], cwd=root, check=True)
+def disable_git_background_maintenance(root: Path) -> None:
     # background maintenance detaches and keeps writing .git after tests end,
     # racing TemporaryDirectory teardown on fast runners
     subprocess.run(["git", "config", "gc.auto", "0"], cwd=root, check=True)
     subprocess.run(["git", "config", "gc.autoDetach", "false"], cwd=root, check=True)
     subprocess.run(["git", "config", "maintenance.auto", "false"], cwd=root, check=True)
+
+
+def init_git_fixture_repo(root: Path) -> None:
+    subprocess.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True, text=True)
+    disable_git_background_maintenance(root)
+    subprocess.run(["git", "config", "user.name", "swarm-bot"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.email", "swarm-bot@example.invalid"], cwd=root, check=True)
     gold_key = root / "tests/gold_set/verdict_key.json"
     if gold_key.is_file():
         # Calibration authority requires the bar to be a proper ancestor of
@@ -641,6 +669,7 @@ def init_git_fixture_repo(root: Path) -> None:
 
     origin = Path(f"{root}.origin.git")
     subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True, text=True)
+    disable_git_background_maintenance(origin)
     subprocess.run(["git", "remote", "add", "origin", str(origin)], cwd=root, check=True)
     subprocess.run(["git", "push", "-u", "origin", "main"], cwd=root, check=True, capture_output=True, text=True)
 
@@ -1014,6 +1043,7 @@ def write_review_log(
     }
     if schema_version == JUDGE_REVIEW_LOG_SCHEMA_VERSION:
         payload["operator_attestation"] = None
+        payload["backend"] = "live"
     return write_json(root, rel, payload)
 
 

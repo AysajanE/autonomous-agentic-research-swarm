@@ -1,0 +1,15 @@
+Queue signals in a fictional repair shop
+
+1. Question
+Can showing the current queue length help one repair shop schedule repairs?
+
+2. Design
+This synthetic design memo proposes observing twelve fictional workdays before
+and twelve after adding a queue display. The manager chooses the installation
+date. We will measure mean waiting time from arrival until service starts.
+The proposed comparison is a difference in means without a comparison shop.
+
+3. Interpretation
+A lower waiting time after installation would be consistent with improved
+scheduling. Demand, staffing and job complexity may also change between periods.
+No observations have been collected. This document describes no real study.

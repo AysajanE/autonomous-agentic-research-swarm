@@ -32,6 +32,10 @@ def _copy_kernel_contract(root: Path, relpath: str) -> None:
 
 def _scaffold_pack(mode: str) -> dict[str, object]:
     base = json.loads((KERNEL_ROOT / "contracts" / "pack.json").read_text(encoding="utf-8"))
+    major = json.loads((KERNEL_ROOT / "contracts/kernel_interface.json").read_text())["kernel_version"].split(".")[0]
+    base["kernel_requires"] = f">={major}.0.0,<{int(major) + 1}.0.0"
+    # Public legacy records belong to the source project, never a new pack.
+    base.get("integrity", {}).pop("run_record_host_path_legacy_sha256", None)
     base["scaffold"] = True
     base["project"] = {
         "package_name": f"new-{mode}-research-pack",
@@ -170,16 +174,23 @@ def create_scaffold(output: Path, mode: str) -> Path:
         "contracts/schemas/pack_config_v1.json",
         "contracts/schemas/swarm_run_manifest_v2.json",
         "contracts/schemas/judge_review_log_v2.json",
+        "contracts/schemas/judge_review_log_v3.json",
+        "contracts/schemas/referee_report_v1.json",
+        "contracts/schemas/referee_report_v2.json",
         "contracts/prompts/worker.md",
         "contracts/prompts/operator.md",
         "contracts/prompts/planner.md",
         "contracts/prompts/judge.md",
+        "contracts/prompts/referee.md",
+        "contracts/prompts/integrity_auditor.md",
+        "contracts/prompts/manifest.json",
         "docs/prompts/planner.md",
         "docs/prompts/worker.md",
         "docs/prompts/judge.md",
         "docs/prompts/operator.md",
     ):
         _copy_kernel_contract(output, relpath)
+    shutil.copytree(KERNEL_ROOT / "contracts/rubrics", output / "contracts/rubrics")
     _write_json(output, "contracts/pack.json", _scaffold_pack(mode))
     _write_text(
         output,

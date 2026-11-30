@@ -187,14 +187,14 @@ class M0BatchBTests(unittest.TestCase):
             _, manifest = _load_only_run_manifest(root, "T131")
             self.assertEqual(manifest["provenance_class"], "executor_run")
             log_path = root / manifest["commands"]["executor_log_path"]
-            self.assertEqual(log_path, root / "reports/status/swarm_runs/logs" / f"{manifest['run_id']}.log")
+            self.assertEqual(log_path, root / ".swarm/run_store" / f"{manifest['run_id']}.log")
             self.assertEqual(log_path.read_text(encoding="utf-8"), "executor output\n")
             self.assertEqual(
                 manifest["commands"]["executor_log_sha256"],
                 hashlib.sha256(log_path.read_bytes()).hexdigest(),
             )
 
-    def test_executor_log_is_size_capped_with_matching_hash(self) -> None:
+    def test_executor_raw_store_is_complete_with_bounded_excerpt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
             scaffold_runtime_repo(root)
@@ -214,8 +214,9 @@ class M0BatchBTests(unittest.TestCase):
             self.assertEqual(result, 0)
             _, manifest = _load_only_run_manifest(root, "T141")
             log_path = root / manifest["commands"]["executor_log_path"]
-            self.assertLessEqual(log_path.stat().st_size, 132 * 1024)
-            self.assertIn(b"...[truncated 176128 bytes]...", log_path.read_bytes())
+            self.assertEqual(log_path.stat().st_size, 300 * 1024)
+            self.assertLessEqual(len(manifest["transcript"]["excerpt"].encode()), 16384)
+            self.assertNotIn(b"...[truncated ", log_path.read_bytes())
             self.assertEqual(
                 manifest["commands"]["executor_log_sha256"],
                 hashlib.sha256(log_path.read_bytes()).hexdigest(),
@@ -295,7 +296,7 @@ class M0BatchBTests(unittest.TestCase):
             ).stdout.splitlines()
             self.assertIn("src/allowed.txt", committed_paths)
             self.assertIn(manifest_path.relative_to(root).as_posix(), committed_paths)
-            self.assertTrue(any(path.startswith("reports/status/swarm_runs/logs/T161_") for path in committed_paths))
+            self.assertFalse(any(path.startswith(".swarm/run_store/") for path in committed_paths))
             self.assertNotIn("violating.txt", committed_paths)
 
     def test_judge_requires_passing_executor_provenance(self) -> None:

@@ -1,0 +1,10 @@
+A fictional queue-display counterfactual
+
+1. Question
+Could arrival-rate estimates inform a queue-display policy for an imaginary shop?
+
+2. Bridge
+The proposed observations would measure arrivals and service times. A simulation would use those estimates to compare schedules with and without a display, minimizing mean waiting time. Arrivals and staffing stay fixed under the policy. Staffing costs are excluded. Scenario ranges are assumed.
+
+3. Scope
+No data have been collected and no simulation has been run. This is a synthetic hybrid design memo describing no real study.

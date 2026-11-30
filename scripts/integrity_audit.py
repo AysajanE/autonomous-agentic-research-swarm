@@ -26,6 +26,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import swarm_events  # noqa: E402
+from swarm import EMPTY_MCP_CONFIG, _host_configuration, _transcript_record, _redact_host_paths  # noqa: E402
 
 
 SCHEMA_VERSION = "research_swarm.integrity_audit.v1"
@@ -60,7 +61,7 @@ _ALLOWLISTED_ENV_NAMES = frozenset({
     "LANG", "LANGUAGE", "TZ", "TERM",
     "TMPDIR", "TEMP", "TMP",
     "PYTHONHASHSEED", "PYTHONPATH", "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE",
-    "MPLCONFIGDIR", "MPLBACKEND", "SOURCE_DATE_EPOCH",
+    "MPLCONFIGDIR", "MPLBACKEND", "SOURCE_DATE_EPOCH", "SWARM_CONTAINS_MOCK_SCIENCE",
     "VIRTUAL_ENV", "CONDA_PREFIX", "CONDA_DEFAULT_ENV", "PYENV_ROOT",
 })
 _ALLOWLISTED_ENV_PREFIXES = ("LC_",)
@@ -191,7 +192,7 @@ def scratch_worktree_argv(repo: Path, destination: Path, revision: str = "HEAD")
     return ["git", "worktree", "add", "--detach", destination.as_posix(), revision]
 
 
-def _audit_executor_contract(repo: Path) -> dict[str, str]:
+def _audit_executor_contract(repo: Path) -> dict[str, Any]:
     framework = _read_json(repo / "contracts/framework.json")
     executors = framework.get("executors")
     config = executors.get("integrity_audit") if isinstance(executors, dict) else None
@@ -203,7 +204,11 @@ def _audit_executor_contract(repo: Path) -> dict[str, str]:
     command = config.get("command", backend)
     if not all(isinstance(value, str) and value.strip() for value in (backend, family, model, command)):
         raise ValueError("integrity_audit_backend_unavailable")
+    failures = swarm_events.model_config_failures(framework, config)
+    if failures:
+        raise ValueError("executor_routing_invalid:" + ",".join(failures))
     return {
+        "effort": config.get("effort"),
         "backend": backend.strip().casefold(),
         "family": family.strip().casefold(),
         "model": model.strip(),
@@ -220,13 +225,14 @@ def claude_audit_argv(repo: Path) -> list[str]:
         "-p",
         "--model",
         config["model"],
+        *(["--effort", config["effort"]] if config.get("effort") is not None else []),
         "--tools",
         "Read,Glob,Grep",
         "--strict-mcp-config",
         "--mcp-config",
-        "{}",
+        EMPTY_MCP_CONFIG,
         "--output-format",
-        "text",
+        "json",
     ]
 
 
@@ -658,7 +664,8 @@ def _extract_json_block(stdout: str) -> dict[str, Any]:
 
 
 def _load_transcript(
-    *, scratch: Path, backend: str, mock_path: Path | None, context: dict[str, Any], timeout: int
+    *, scratch: Path, backend: str, mock_path: Path | None, context: dict[str, Any], timeout: int,
+    event_repo: Path | None = None,
 ) -> dict[str, Any]:
     if backend == "mock":
         if mock_path is None:
@@ -666,25 +673,38 @@ def _load_transcript(
         payload = _read_json(mock_path)
         if payload.get("schema_version") != MOCK_SCHEMA_VERSION:
             raise ValueError("invalid_mock_integrity_audit_schema")
+        telemetry_repo = event_repo or scratch
+        payload["_repo_before_telemetry"] = _repo_snapshot(telemetry_repo)
+        payload["host_configuration"] = _host_configuration("claude")
+        payload["transcript"] = _transcript_record(telemetry_repo, "integrity_audit_" + os.urandom(16).hex(), mock_path.read_bytes())
+        payload["_repo_after_telemetry"] = _repo_snapshot(telemetry_repo)
         return payload
     argv = claude_audit_argv(scratch)
     prompt_path = scratch / "contracts/prompts/integrity_auditor.md"
     prompt = prompt_path.read_text(encoding="utf-8") + "\n\nAudit context:\n```json\n" + json.dumps(context, indent=2, sort_keys=True) + "\n```\n"
-    cp = subprocess.run(
-        argv,
-        cwd=scratch,
-        input=prompt,
-        text=True,
-        capture_output=True,
-        timeout=timeout,
-        # Vendor transport + vendor credential retained (the live auditor needs
-        # its API); every other credential is scrubbed — matches the honest
-        # `vendor_credential_retained` confinement label for the live backend.
-        env=_live_backend_env(),
+    telemetry_repo = event_repo or scratch
+    before_telemetry: dict[str, str] = {}
+
+    def snapshot_before_record() -> None:
+        # Preserve confinement detection around the model. Only the subsequent
+        # kernel binding/journal writes are excluded from the mutation window.
+        before_telemetry.update(_repo_snapshot(telemetry_repo))
+
+    response, binding = swarm_events.invoke_claude(
+        repo=telemetry_repo, cwd=scratch, role="integrity_audit", argv=argv, prompt=prompt,
+        env=_live_backend_env(), timeout=timeout,
+        instruction_sha256s={prompt_path.relative_to(scratch).as_posix(): hashlib.sha256(prompt_path.read_bytes()).hexdigest()},
+        before_record=snapshot_before_record,
     )
-    if cp.returncode != 0:
-        raise ValueError(f"audit_backend_failed:{cp.returncode}:{cp.stderr[-1000:]}")
-    return _extract_json_block(cp.stdout)
+    payload = _extract_json_block(response)
+    payload = _redact_host_paths(payload, scratch)
+    payload["binding"] = binding
+    payload["host_configuration"] = binding["host_configuration"]
+    payload["transcript"] = binding["transcript"]
+    payload["_repo_before_telemetry"] = before_telemetry
+    payload["_repo_after_telemetry"] = _repo_snapshot(telemetry_repo)
+    return payload
+
 
 
 def _semantic_recomputation(
@@ -943,6 +963,7 @@ def run_audit(args: argparse.Namespace) -> dict[str, Any]:
             mock_path=args.mock_transcript.resolve() if args.mock_transcript else None,
             context=context,
             timeout=args.timeout_seconds,
+            event_repo=repo,
         )
         returned_family = transcript.get("audit_family")
         if not isinstance(returned_family, str) or returned_family.strip().casefold() != audit_family:
@@ -957,7 +978,13 @@ def run_audit(args: argparse.Namespace) -> dict[str, Any]:
         _remove_scratch(repo, scratch, scratch_kind)
         shutil.rmtree(scratch_parent, ignore_errors=True)
 
-    repo_changes = _snapshot_changes(repo_before, _repo_snapshot(repo))
+    if "_repo_before_telemetry" in transcript:
+        repo_changes = sorted(set(
+            _snapshot_changes(repo_before, transcript["_repo_before_telemetry"])
+            + _snapshot_changes(transcript["_repo_after_telemetry"], _repo_snapshot(repo))
+        ))
+    else:
+        repo_changes = _snapshot_changes(repo_before, _repo_snapshot(repo))
     if repo_changes:
         failures.append("main_repo_mutated_during_audit:" + ",".join(repo_changes))
 
@@ -1004,7 +1031,12 @@ def run_audit(args: argparse.Namespace) -> dict[str, Any]:
         "seam_audits": seams,
         "authorized_post_audit_repairs": [],
         "failures": sorted(set(failures)),
+        "host_configuration": transcript["host_configuration"],
+        "transcript": transcript["transcript"],
     }
+    if args.backend == "claude":
+        report["binding"] = transcript["binding"]
+    report = _redact_host_paths(_redact_host_paths(report, scratch), repo)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     # Emit the kernel-authored journal event that binds this report — the gate

@@ -1,0 +1,259 @@
+{
+  "type": "object",
+  "required": [
+    "schema_version",
+    "claim_id",
+    "level",
+    "manuscript",
+    "author_vendor",
+    "evidence",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "research_swarm.proof_status.v1"
+    },
+    "claim_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+    },
+    "level": {
+      "enum": [
+        "P4",
+        "P3",
+        "P2",
+        "P1"
+      ]
+    },
+    "manuscript": {
+      "$ref": "#/$defs/artifact"
+    },
+    "author_vendor": {
+      "type": "string",
+      "minLength": 1
+    },
+    "evidence": {
+      "type": "object"
+    },
+    "review": {
+      "$ref": "#/$defs/artifact"
+    },
+    "p3_exception": {
+      "type": "object",
+      "required": [
+        "reason",
+        "recorded_at"
+      ],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "research_swarm.proof_status.v1",
+  "$defs": {
+    "artifact": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "level": {
+          "const": "P4"
+        },
+        "evidence": {
+          "type": "object",
+          "required": [
+            "project_dir",
+            "challenge_module",
+            "solution_module",
+            "theorem_names",
+            "statement_surface"
+          ],
+          "properties": {
+            "project_dir": {
+              "type": "string",
+              "minLength": 1
+            },
+            "challenge_module": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z_0-9']*(?:\\.[A-Za-z_][A-Za-z_0-9']*)*$"
+            },
+            "solution_module": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z_0-9']*(?:\\.[A-Za-z_][A-Za-z_0-9']*)*$"
+            },
+            "theorem_names": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z_0-9']*(?:\\.[A-Za-z_][A-Za-z_0-9']*)*$"
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "statement_surface": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "level": {
+          "const": "P3"
+        },
+        "evidence": {
+          "type": "object",
+          "required": [
+            "script",
+            "inputs",
+            "assumptions",
+            "output_sha256"
+          ],
+          "properties": {
+            "script": {
+              "$ref": "#/$defs/artifact"
+            },
+            "inputs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/artifact"
+              },
+              "minItems": 0,
+              "uniqueItems": true
+            },
+            "assumptions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 0,
+              "uniqueItems": true
+            },
+            "output_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "level": {
+          "const": "P2"
+        },
+        "evidence": {
+          "type": "object",
+          "required": [
+            "derivations",
+            "journal",
+            "falsification"
+          ],
+          "properties": {
+            "derivations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "sha256",
+                  "vendor"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "vendor": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "additionalProperties": false
+              },
+              "minItems": 2,
+              "uniqueItems": true,
+              "maxItems": 2
+            },
+            "journal": {
+              "$ref": "#/$defs/artifact"
+            },
+            "falsification": {
+              "$ref": "#/$defs/artifact"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "properties": {
+        "level": {
+          "const": "P1"
+        },
+        "evidence": {
+          "type": "object",
+          "required": [
+            "attestation"
+          ],
+          "properties": {
+            "attestation": {
+              "$ref": "#/$defs/artifact"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  ]
+}

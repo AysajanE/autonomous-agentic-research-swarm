@@ -95,6 +95,45 @@ def _fake_executor(*, returncode: int = 0, write_output: bool = False):
 
 
 class M1SupervisorTests(unittest.TestCase):
+    def test_cycle_stops_on_merge_result_without_journal_hold(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            self._scaffold_task_repo(root, "T990")
+            args = _supervise_args(Path(tmp) / "worktrees")
+            for inflight, merge_held in ((False, True), (True, True), (True, False)):
+                with self.subTest(inflight=inflight, merge_held=merge_held), _fixture_root(root), contextlib.ExitStack() as stack:
+                    calls = []
+                    stack.enter_context(mock.patch.object(swarm, "_active_merge_hold", return_value=None))
+                    stack.enter_context(mock.patch.object(swarm, "_merge_inflight_task_ids", return_value={"T990"} if inflight else set()))
+                    for name in ("sync", "reap", "tick", "referee", "judge", "merge", "sweep", "clean", "repair", "plan", "escalate", "account"):
+                        result = {"held": merge_held} if name == "merge" else {}
+                        stack.enter_context(mock.patch.object(swarm, "_step_" + name,
+                            side_effect=lambda *a, step=name, result=result, **kw: calls.append(step) or result))
+                    summary = swarm._supervise_cycle(args)
+                    self.assertEqual(calls, ["merge"] if inflight else ["sync", "reap", "tick", "referee", "judge", "merge"])
+                    self.assertTrue(summary["held"])
+
+    def test_merge_hold_precedes_all_steps_and_legacy_loop_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            self._scaffold_task_repo(root, "T990")
+            mismatch = swarm_events.append_event(root, {"event": "merge_state_mismatch", "task_id": "T990"})
+            args = _supervise_args(Path(tmp) / "worktrees")
+            with _fixture_root(root), contextlib.ExitStack() as stack:
+                for name in ("sync", "reap", "tick", "referee", "judge", "sweep", "clean", "repair", "plan", "escalate", "account"):
+                    stack.enter_context(mock.patch.object(swarm, "_step_" + name, side_effect=AssertionError(name)))
+                stack.enter_context(mock.patch.object(swarm, "_supervisor_sync_to_remote_base", side_effect=AssertionError("legacy sync")))
+                stack.enter_context(mock.patch.object(swarm, "cmd_tick", side_effect=AssertionError("legacy tick")))
+                for unattended in (False, True):
+                    args.unattended = unattended
+                    summary = swarm._supervise_cycle(args)
+                    self.assertTrue(summary["held"])
+                    self.assertEqual(summary["mismatch_event"], mismatch)
+                self.assertTrue(swarm._step_merge(args)["held"])
+                self.assertEqual(swarm._loop_iteration(args), 0)
+            events, _ = swarm_events.read_events(root)
+            self.assertEqual([e["event"] for e in events], ["merge_state_mismatch"] + ["supervisor_held"] * 3)
+
     def setUp(self) -> None:
         swarm._REPO_ROOT_CACHE = None
         swarm._PREFLIGHT_STRICT_SYNC_CACHE.clear()
@@ -263,6 +302,9 @@ class M1SupervisorTests(unittest.TestCase):
                 [],
             )
 
+            with _fixture_root(root):
+                swarm._step_judge(args)
+                swarm.cmd_owner_record(swarm.build_parser().parse_args(["approve-merge", task_id, "--human-id", "Fixture Owner"]))
             second = self._run_cycle(root, args)
 
             self.assertEqual(second["merge"]["merged"], [task_id])
@@ -369,6 +411,36 @@ class M1SupervisorTests(unittest.TestCase):
             self.assertNotIn("T905", swarm_claims.read_claims(root, "origin"))
             self.assertIn("review_backpressure", _event_names(root))
 
+    def test_reap_preserves_expired_claim_whose_branch_is_ready_for_review(self) -> None:
+        # Attended runs wait for the owner between cycles; an expired lease on a task whose own
+        # worktree branch already reached review must not reopen it on the base, which would
+        # make the approved branch non-fast-forward.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            task_id = "T906"
+            self._scaffold_task_repo(root, task_id, state="active", folder="active", outputs=["README.md"])
+            worktree = Path(tmp) / "worktrees" / f"wt-{task_id}"
+            subprocess.run(["git", "worktree", "add", "-q", "-b", f"{task_id}_task", str(worktree)],
+                           cwd=root, check=True)
+            (worktree / ".orchestrator/ready_for_review").mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "mv", ".orchestrator/active/T906_task.md",
+                            ".orchestrator/ready_for_review/T906_task.md"], cwd=worktree, check=True)
+            moved = worktree / ".orchestrator/ready_for_review/T906_task.md"
+            moved.write_text(moved.read_text(encoding="utf-8").replace("State: active", "State: ready_for_review"),
+                             encoding="utf-8")
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "review"],
+                           cwd=worktree, check=True)
+            old = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)
+            claim = swarm_claims.claim_task(root, "origin", task_id, session_id=swarm._ACTOR_SESSION_ID,
+                                            branch=f"{task_id}_task", ttl_seconds=0, now=old)
+            self.assertTrue(claim.ok)
+            with _fixture_root(root):
+                summary = swarm._step_reap(_supervise_args(Path(tmp) / "worktrees"))
+            self.assertEqual(summary["reopened"], [])
+            self.assertIn({"task_id": task_id, "state": "ready_for_review"}, summary["preserved"])
+            self.assertTrue((root / ".orchestrator/active/T906_task.md").is_file())
+            self.assertNotIn(task_id, swarm_claims.read_claims(root, "origin"))
+
     def test_reap_reopens_expired_claim_without_blocking(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
@@ -407,6 +479,27 @@ class M1SupervisorTests(unittest.TestCase):
             self.assertIn("task_orphaned", names)
             self.assertNotIn("judge_block", names)
 
+    def test_reap_reopens_expired_claim_whose_branch_is_backlog(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            task_id = "T906"
+            self._scaffold_task_repo(root, task_id, state="active", folder="active", outputs=["README.md"])
+            worktree = Path(tmp) / "worktrees" / f"wt-{task_id}"
+            _git(root, "worktree", "add", "-q", "-b", f"{task_id}_task", str(worktree))
+            task = worktree / ".orchestrator/active/T906_task.md"
+            task.write_text(task.read_text().replace("State: active", "State: backlog"))
+            _git(worktree, "commit", "-qam", "Branch remains backlog")
+            old = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)
+            claim = swarm_claims.claim_task(root, "origin", task_id, session_id=swarm._ACTOR_SESSION_ID,
+                                            branch=f"{task_id}_task", ttl_seconds=0, now=old)
+            self.assertTrue(claim.ok)
+            with _fixture_root(root):
+                summary = swarm._step_reap(_supervise_args(Path(tmp) / "worktrees"))
+            self.assertEqual(summary["reopened"], [task_id])
+            self.assertEqual(summary["preserved"], [])
+            self.assertNotIn(task_id, swarm_claims.read_claims(root, "origin"))
+            self.assertIn("orphaned: lease expired", (root / ".orchestrator/backlog/T906_task.md").read_text())
+
     def test_merge_failure_reverts_task_commit_and_blocks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
@@ -426,6 +519,7 @@ class M1SupervisorTests(unittest.TestCase):
             pre_merge_sha = _git(root, "rev-parse", "HEAD").stdout.strip()
 
             with _fixture_root(root):
+                swarm.cmd_owner_record(swarm.build_parser().parse_args(["approve-merge", task_id, "--human-id", "Fixture Owner"]))
                 summary = swarm._step_merge(_supervise_args(worktrees))
 
             self.assertEqual(summary["reverted"], [task_id])
@@ -456,6 +550,7 @@ class M1SupervisorTests(unittest.TestCase):
             )
 
             with _fixture_root(root):
+                swarm.cmd_owner_record(swarm.build_parser().parse_args(["approve-merge", task_id, "--human-id", "Fixture Owner"]))
                 summary = swarm._step_merge(_supervise_args(worktrees))
 
             self.assertEqual(summary["refused"], [{"task_id": task_id, "reason": "operator_surface"}])
@@ -519,6 +614,7 @@ class M1SupervisorTests(unittest.TestCase):
             self.assertEqual(reclaimed.lease_id, 1)  # recycled number, new root
 
             with _fixture_root(root):
+                swarm.cmd_owner_record(swarm.build_parser().parse_args(["approve-merge", task_id, "--human-id", "Fixture Owner"]))
                 summary = swarm._step_merge(_supervise_args(worktrees))
 
             self.assertEqual(
@@ -573,6 +669,9 @@ class M1SupervisorTests(unittest.TestCase):
                 args,
                 executor=_fake_executor(returncode=0, write_output=True),
             )
+            with _fixture_root(root):
+                swarm._step_judge(args)
+                swarm.cmd_owner_record(swarm.build_parser().parse_args(["approve-merge", task_id, "--human-id", "Fixture Owner"]))
             self._run_cycle(root, args)
             before = _event_names(root, task_id)
 

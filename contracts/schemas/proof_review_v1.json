@@ -1,0 +1,83 @@
+{
+  "type": "object",
+  "required": [
+    "schema_version",
+    "claim_id",
+    "reviewer_vendor",
+    "verdict",
+    "bound_hashes",
+    "added_hypotheses",
+    "created_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "research_swarm.proof_review.v1"
+    },
+    "claim_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reviewer_vendor": {
+      "type": "string",
+      "minLength": 1
+    },
+    "verdict": {
+      "enum": [
+        "faithful",
+        "faithful-with-notes",
+        "not-faithful"
+      ]
+    },
+    "bound_hashes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    },
+    "added_hypotheses": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "notes": {
+      "type": "string",
+      "minLength": 1
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "p4_inventory_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "no_auto_bound_implicits": {
+      "type": "boolean"
+    },
+    "challenge_module": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z_0-9']*(?:\\.[A-Za-z_][A-Za-z_0-9']*)*$"
+    },
+    "solution_module": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z_0-9']*(?:\\.[A-Za-z_][A-Za-z_0-9']*)*$"
+    },
+    "theorem_names": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z_0-9']*(?:\\.[A-Za-z_][A-Za-z_0-9']*)*$"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    }
+  },
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "research_swarm.proof_review.v1"
+}

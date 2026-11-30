@@ -1,0 +1,2 @@
+{"type":"thread.started","thread_id":"synthetic"}
+{"type":"item.completed","item":{"id":"cmd-1","type":"command_execution","command":"cat /outside-seat/manuscript-outcome.txt","exit_code":0}}

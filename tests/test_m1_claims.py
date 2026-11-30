@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from runtime_test_utils import init_git_fixture_repo, scaffold_runtime_repo
+from runtime_test_utils import disable_git_background_maintenance, init_git_fixture_repo, scaffold_runtime_repo
 
 import sys
 
@@ -20,7 +20,7 @@ NOW = dt.datetime(2026, 7, 9, 12, 0, 0, tzinfo=dt.timezone.utc)
 
 def _clone(origin: Path, dest: Path) -> Path:
     subprocess.run(
-        ["git", "clone", "--quiet", str(origin), str(dest)],
+        ["git", "clone", "-c", "gc.auto=0", "-c", "gc.autoDetach=false", "-c", "maintenance.auto=false", "--quiet", str(origin), str(dest)],
         check=True,
         capture_output=True,
         text=True,
@@ -214,6 +214,7 @@ class ClaimProtocolTest(unittest.TestCase):
             root = Path(tmp) / "solo"
             scaffold_runtime_repo(root)
             subprocess.run(["git", "-C", str(root), "init", "-q", "-b", "main"], check=True)
+            disable_git_background_maintenance(root)
             subprocess.run(["git", "-C", str(root), "config", "user.name", "swarm-bot"], check=True)
             subprocess.run(
                 ["git", "-C", str(root), "config", "user.email", "swarm-bot@example.invalid"],

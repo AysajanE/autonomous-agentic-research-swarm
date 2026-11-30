@@ -20,6 +20,9 @@ import pandas as pd
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+ANALYSIS_DIR = REPO_ROOT / "src" / "analysis"
+if str(ANALYSIS_DIR) not in sys.path:
+    sys.path.insert(0, str(ANALYSIS_DIR))
 from inference import bai_perron_breaks  # noqa: E402
 from spec_curve import statistical_config_from_lock  # noqa: E402
 from swarm_taskfile import load_prereg_lock  # noqa: E402

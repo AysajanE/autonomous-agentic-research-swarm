@@ -192,7 +192,7 @@ class ReadOnlyPlannerArgvTest(unittest.TestCase):
             scaffold_runtime_repo(root)
             framework = json.loads((root / "contracts/framework.json").read_text())
             framework["executors"] = {
-                "planner": {"backend": "claude", "command": "python", "model": "m"}
+                "planner": {"backend": "claude", "command": "python", "model": "fable"}
             }
             write_json(root, "contracts/framework.json", framework)
             argv = swarm._claude_planner_argv(root)

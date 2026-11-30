@@ -1,5 +1,5 @@
 {
-  "framework_version": "v3",
+  "framework_version": "v5",
   "features": {
     "registry": true,
     "etl": true,
@@ -105,7 +105,9 @@
       "search_queries",
       "inclusion_criteria",
       "search_family",
-      "recall_audit_of"
+      "recall_audit_of",
+      "executor_backend",
+      "max_worker_seconds"
     ]
   },
   "task_file_policy": {
@@ -129,10 +131,18 @@
     }
   },
   "prompt_templates": {
+    "planner": "docs/prompts/planner.md",
+    "worker": "docs/prompts/worker.md",
+    "judge": "docs/prompts/judge.md",
+    "operator": "docs/prompts/operator.md"
+  },
+  "prompt_charters": {
     "planner": "contracts/prompts/planner.md",
     "worker": "contracts/prompts/worker.md",
     "judge": "contracts/prompts/judge.md",
-    "operator": "contracts/prompts/operator.md"
+    "operator": "contracts/prompts/operator.md",
+    "referee": "contracts/prompts/referee.md",
+    "integrity_auditor": "contracts/prompts/integrity_auditor.md"
   },
   "integration_ready_policy": {
     "require_explicit_downstream_allowlist": true,
@@ -206,7 +216,8 @@
     "reports/status/referee_calibration_runs/",
     "reports/status/events/",
     "reports/status/integrity_audit/",
-    "reports/status/recall_audit/"
+    "reports/status/recall_audit/",
+    "reports/status/binding/"
   ],
   "referee_panel": {
     "required_non_authoring_families": 2,
@@ -232,32 +243,64 @@
       "backend": "claude",
       "family": "claude",
       "command": "claude",
-      "model": "claude-opus-4-8",
+      "model": "opus",
       "profile": "scratch-worktree",
       "network": "off",
       "prompt_path": "contracts/prompts/integrity_auditor.md",
       "commit_push_allowed": false,
-      "output_prefix": "reports/status/integrity_audit/"
+      "output_prefix": "reports/status/integrity_audit/",
+      "effort": "xhigh"
     },
     "planner": {
       "backend": "claude",
       "command": "claude",
-      "model": "claude-opus-4-8",
+      "model": "fable",
       "profile": "read-only+backlog-write",
-      "note": "top-tier Claude planner per plan \u00a74.3; read-only toolset enforced at CLI, writes kernel-bounded"
+      "note": "top-tier Claude planner per plan \u00a74.3; read-only toolset enforced at CLI, writes kernel-bounded",
+      "effort": "xhigh"
     },
     "referee_panel": [
       {
         "backend": "claude",
         "family": "claude",
         "command": "claude",
-        "model": "claude-opus-4-8",
-        "cli_version": "2.1.206 (Claude Code)",
+        "model": "fable",
         "profile": "read-only",
         "prompt_path": "contracts/prompts/referee.md",
-        "tools": ["Read", "Glob", "Grep"],
-        "note": "task-level non-authoring-family referee; manuscript release additionally requires a separately configured third family"
+        "tools": [
+          "Read",
+          "Glob",
+          "Grep"
+        ],
+        "note": "task-level non-authoring-family referee; manuscript release additionally requires a separately configured third family",
+        "effort": "xhigh"
       }
+    ],
+    "worker": {
+      "backend": "claude",
+      "command": "claude",
+      "model": "fable",
+      "effort": "xhigh"
+    },
+    "operator": {
+      "backend": "claude",
+      "command": "claude",
+      "model": "fable",
+      "effort": "xhigh"
+    }
+  },
+  "model_families": {
+    "claude": [
+      "fable",
+      "opus",
+      "sonnet"
     ]
-  }
+  },
+  "effort_levels": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ]
 }

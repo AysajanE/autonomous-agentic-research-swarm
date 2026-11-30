@@ -1,0 +1,10 @@
+A fictional queue-display model
+
+1. Question
+Can observing a queue display change scheduling in an imaginary repair shop?
+
+2. Model
+A manager orders a fixed set of jobs after observing their service times. The objective is minimum mean waiting time. Service times are deterministic and known, arrivals and staffing are fixed, and missed deadlines have no cost. A proposed extension varies only the number of jobs. No theorem has been proved.
+
+3. Scope
+This is a synthetic modeling memo; it describes no real study.

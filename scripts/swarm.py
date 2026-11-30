@@ -34,16 +34,21 @@ import contextlib
 import dataclasses
 import datetime as dt
 import hashlib
+from functools import wraps
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
 import signal
 import shlex
+import shutil
 import subprocess
 import sys
 import time
+import threading
+import tempfile
 import uuid
 from typing import Any, Iterable
 
@@ -59,6 +64,8 @@ import literature
 from calibrate_referee import calibration_report_failures
 from generate_revision_tasks import generate_revision_tasks
 from swarm_taskfile import WorktreeCollisionError
+from swarm_taskfile import HOST_CONFIGURATION_ALLOWLIST, _redact_host_paths
+from swarm_taskfile import artifact_quote_challenge as _artifact_quote_challenge
 from swarm_taskfile import PREREG_LOCK_SCHEMA_VERSION
 from swarm_taskfile import PREREG_PHASE_FILES
 from swarm_taskfile import gate_command_violation
@@ -69,6 +76,7 @@ from swarm_taskfile import extract_section as _extract_section
 from swarm_taskfile import lint_task_files
 from swarm_taskfile import load_prereg_lock
 from swarm_taskfile import parse_wall_clock_seconds
+from swarm_taskfile import parse_token_count
 from swarm_taskfile import parse_status_value as _parse_status_value
 from swarm_taskfile import parse_task_frontmatter as _parse_task_frontmatter
 from swarm_taskfile import parse_task_id_from_branch as _parse_task_id_from_branch
@@ -81,9 +89,10 @@ SWARM_RUN_MANIFEST_SCHEMA_VERSION_V1 = "research_swarm.runtime_run_manifest.v1"
 JUDGE_REVIEW_LOG_SCHEMA_VERSION = manifest_schema_version("judge_review", Path(__file__).resolve().parents[1])
 MOCK_TRANSCRIPT_SCHEMA_VERSION = "research_swarm.mock_transcript.v1"
 EXECUTOR_SESSION_SCHEMA_VERSION = "research_swarm.executor_session.v1"
+EMPTY_MCP_CONFIG = '{"mcpServers":{}}'
 MOCK_PLANNER_SCHEMA_VERSION = "research_swarm.mock_planner.v1"
 MOCK_REFEREE_SCHEMA_VERSION = "research_swarm.mock_referee.v1"
-REFEREE_REPORT_SCHEMA_VERSION = "research_swarm.referee_report.v1"
+REFEREE_REPORT_SCHEMA_VERSION = "research_swarm.referee_report.v2"
 REFEREE_CALIBRATION_SCHEMA_VERSION = "research_swarm.referee_calibration.v1"
 PLAN_APPROVAL_PENDING_PATH = Path(".swarm/plan_approval_pending.json")
 PREREG_AMENDMENT_SCHEMA_VERSION = "research_swarm.prereg_amendment.v1"
@@ -91,6 +100,7 @@ PREREG_AMENDMENT_SCHEMA_VERSION = "research_swarm.prereg_amendment.v1"
 EXECUTOR_LOG_MAX_BYTES = 128 * 1024
 EXECUTOR_LOG_SEGMENT_BYTES = 64 * 1024
 EXECUTOR_SESSION_SEGMENT_BYTES = 16 * 1024
+DEFAULT_WORKER_TIMEOUT_SECONDS = 4 * 60 * 60
 
 DEFAULT_REVIEW_MIN_SEPARATION_SECONDS = 60
 DEFAULT_REPLAN_FAILURE_THRESHOLD = 2
@@ -98,6 +108,7 @@ DEFAULT_REPAIR_MAX_ATTEMPTS = 2
 DEFAULT_MAX_READY_FOR_REVIEW = 4
 REFEREE_SAMPLE_SIZE = 3
 REFEREE_REPORT_DIR = Path("reports/status/referee_reports")
+REFEREE_PENDING_DIR = Path(".swarm/referee_pending")
 REFEREE_CALIBRATION_PATH = Path("reports/status/referee_calibration.json")
 REFEREE_VERDICTS = {"supported", "not_supported", "cannot_verify"}
 REFEREE_WAIVER_EMITTER = "swarm.py referee-waiver"
@@ -108,6 +119,7 @@ EXECUTOR_FORBIDDEN_CONTROL_PLANE_PATHS = (
     "reports/status/referee_calibration.json",
     "reports/status/referee_calibration_runs/",
     "reports/status/events/",
+    "reports/status/binding/",
     "reports/status/integrity_audit/",
     "reports/status/recall_audit/",
 )
@@ -138,6 +150,10 @@ DEFAULT_PROMPT_TEMPLATES = {
     "worker": "docs/prompts/worker.md",
     "judge": "docs/prompts/judge.md",
     "operator": "docs/prompts/operator.md",
+}
+DEFAULT_PROMPT_CHARTERS = {
+    role: f"contracts/prompts/{role}.md"
+    for role in ("planner", "worker", "judge", "operator", "referee", "integrity_auditor")
 }
 DEFAULT_INTEGRATION_READY_ELIGIBLE_WORKSTREAMS: tuple[str, ...] = ()
 DEFAULT_INTEGRATION_READY_ELIGIBLE_TASK_KINDS = (
@@ -182,6 +198,7 @@ class FrameworkContract:
     projection_dirs: tuple[str, ...]
     network_workstreams: tuple[str, ...]
     prompt_templates: dict[str, Path]
+    prompt_charters: dict[str, Path]
     integration_ready_eligible_workstreams: tuple[str, ...]
     integration_ready_eligible_task_kinds: tuple[str, ...]
     forbid_unvalidated_empirical_data_outputs: bool
@@ -228,6 +245,11 @@ class ExecutorOutcome:
     wall_clock_seconds: float
     usage: dict[str, object] | None
     transcript_path: str | None
+    model: str | None = None
+    reasoning_effort: str | None = None
+    stderr_tail: str = ""
+    raw_output: bytes | None = None
+    stderr: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -235,6 +257,9 @@ class PlannerOutcome:
     returncode: int
     stdout: str
     proposals: list[dict[str, object]]
+    binding: dict[str, object] | None = None
+    host_configuration: dict[str, object] | None = None
+    transcript: dict[str, object] | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -243,6 +268,9 @@ class RefereeOutcome:
     stdout: str
     referee_family: str
     payload: dict[str, object]
+    binding: dict[str, object] | None = None
+    host_configuration: dict[str, object] | None = None
+    transcript: dict[str, object] | None = None
 
 
 def _utc_now_iso() -> str:
@@ -286,7 +314,8 @@ def _record_swarm_event(
         event_repo_raw = os.environ.get("SWARM_EVENT_REPO_ROOT", "").strip()
         event_repo = Path(event_repo_raw).expanduser().resolve() if event_repo_raw else repo
         writer = swarm_events.escalate if escalation else swarm_events.append_event
-        return writer(event_repo, event, actor_session=_ACTOR_SESSION_ID)
+        return writer(event_repo, _redact_host_paths(_redact_host_paths(event, repo), event_repo),
+                      actor_session=_ACTOR_SESSION_ID)
     except Exception as exc:
         print(
             f"[warn] event journal failed event={event.get('event')} "
@@ -294,6 +323,39 @@ def _record_swarm_event(
             file=sys.stderr,
         )
         return None
+
+
+def _science_event_repo(repo: Path) -> Path:
+    raw = os.environ.get("SWARM_EVENT_REPO_ROOT", "").strip()
+    return Path(raw).expanduser().resolve() if raw else repo
+
+
+def _science_run(command):
+    """Validate mixed runs before side effects and scope their provenance marker."""
+    @wraps(command)
+    def run(args: argparse.Namespace):
+        mixed = (
+            getattr(args, "executor_backend", "codex") != "mock"
+            and any(getattr(args, role + "_backend", "mock") == "mock" for role in ("planner", "referee"))
+        )
+        if mixed and not getattr(args, "allow_mock_science", False):
+            raise SystemExit("mock_science_refused:live_executor_requires_live_planner_and_referee:use_--allow-mock-science")
+        with swarm_events.mock_science_scope(bool(getattr(args, "allow_mock_science", False))):
+            return command(args)
+    return run
+
+
+def cmd_accept_binding(args: argparse.Namespace) -> int:
+    if args.restore:
+        if not args.digest or args.pending_digest:
+            raise ValueError("binding_restore_requires_digest_only")
+        binding = swarm_events.restore_binding(_repo_root(), args.role, args.reason, args.accepted_by, args.digest)
+    else:
+        if not args.pending_digest or args.digest:
+            raise ValueError("binding_acceptance_requires_pending_digest")
+        binding = swarm_events.accept_binding(_repo_root(), args.role, args.reason, args.accepted_by, args.pending_digest)
+    print(json.dumps({"role": args.role, "binding": binding}, indent=2, sort_keys=True))
+    return 0
 
 
 def _run(
@@ -304,16 +366,19 @@ def _run(
     capture: bool = False,
     env: dict[str, str] | None = None,
     timeout_seconds: int | None = None,
+    merge_stderr: bool = True,
+    inherit_terminal: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     kwargs: dict[str, Any] = {
         "cwd": str(cwd) if cwd else None,
         "check": check,
         "text": True,
         "env": env,
+        "stdin": None if inherit_terminal else subprocess.DEVNULL,
     }
     if capture:
         kwargs["stdout"] = subprocess.PIPE
-        kwargs["stderr"] = subprocess.STDOUT
+        kwargs["stderr"] = subprocess.STDOUT if merge_stderr else subprocess.PIPE
     if timeout_seconds is None:
         return subprocess.run(cmd, timeout=None, **kwargs)
 
@@ -325,17 +390,12 @@ def _run(
             stdout, stderr = proc.communicate(timeout=timeout_seconds)
         except subprocess.TimeoutExpired as exc:
             try:
-                os.killpg(proc.pid, signal.SIGTERM)
+                # Kill before reaping the leader: otherwise a child that
+                # ignores SIGTERM can outlive a completed communicate().
+                os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            try:
-                stdout, stderr = proc.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                stdout, stderr = proc.communicate()
+            stdout, stderr = proc.communicate()
             exc.stdout = stdout
             exc.stderr = stderr
             raise
@@ -356,46 +416,247 @@ def _invoke_executor(
     command: list[str],
     cwd: Path,
     timeout_seconds: int | None,
+    merge_stderr: bool = True,
+    env: dict[str, str] | None = None,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    return _run(
-        command,
-        cwd=cwd,
-        capture=True,
-        check=False,
-        timeout_seconds=timeout_seconds,
-    )
+    """One process runner; kill the session on timeout or unsuccessful exit."""
+    # Files retain exact bytes and do not wait for descendants to close pipes.
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        with subprocess.Popen(command, cwd=str(cwd), env=env,
+                              stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+                              stdout=output, stderr=subprocess.STDOUT if merge_stderr else errors,
+                              start_new_session=True) as proc:
+            expired = False
+            try:
+                proc.communicate(input=input_text.encode("utf-8") if input_text is not None else None,
+                                 timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                expired = True
+            finally:
+                if expired or proc.returncode != 0:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                proc.wait()
+            output.seek(0)
+            errors.seek(0)
+            raw_stdout, raw_stderr = output.read(), errors.read()
+    if expired:
+        raise subprocess.TimeoutExpired(command, timeout_seconds, output=raw_stdout, stderr=raw_stderr)
+    cp = subprocess.CompletedProcess(command, proc.returncode,
+        raw_stdout.decode("utf-8", errors="replace"), raw_stderr.decode("utf-8", errors="replace"))
+    cp.raw_stdout, cp.raw_stderr = raw_stdout, raw_stderr
+    return cp
 
 
-def _parse_codex_usage(stdout: str) -> dict[str, object] | None:
-    """Best-effort parser for token splits printed by the Codex CLI.
-
-    A total-only ``tokens used`` line is deliberately not attributed to either
-    input or output: doing so would make cost estimation look more precise than
-    the executor output permits.
-    """
-    if not isinstance(stdout, str) or not stdout:
+def _parse_codex_usage(stderr: str) -> dict[str, object] | None:
+    """Only the tool's final stderr trailer measures usage; prose is untrusted."""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    if len(lines) < 2 or lines[-2] != "tokens used":
         return None
-
-    number = r"(\d[\d,_]*)"
-    input_matches = re.findall(
-        rf"\binput(?:\s+tokens?)?\s*[:=]\s*{number}",
-        stdout,
-        flags=re.IGNORECASE,
-    )
-    output_matches = re.findall(
-        rf"\boutput(?:\s+tokens?)?\s*[:=]\s*{number}",
-        stdout,
-        flags=re.IGNORECASE,
-    )
-    if not input_matches and not output_matches:
+    if not re.fullmatch(r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)", lines[-1]):
         return None
+    return {"source": "executor_reported", "total_tokens": int(lines[-1].replace(",", ""))}
 
-    usage: dict[str, object] = {"source": "parsed"}
-    if input_matches:
-        usage["input_tokens"] = int(input_matches[-1].replace(",", "").replace("_", ""))
-    if output_matches:
-        usage["output_tokens"] = int(output_matches[-1].replace(",", "").replace("_", ""))
-    return usage
+
+def _codex_banner(stderr: str) -> str:
+    lines = stderr.splitlines()
+    # Only these CLI preambles may precede the startup banner delimiter.
+    start = 0
+    while start < len(lines) and (
+        lines[start] == "Reading additional input from stdin..."
+        or lines[start].startswith("OpenAI Codex v")
+    ):
+        start += 1
+    if start == len(lines) or lines[start] != "--------":
+        return ""
+    try:
+        return "\n".join(lines[start + 1:lines.index("--------", start + 1)])
+    except ValueError:
+        return ""
+
+
+def _codex_outcome(cp, repo: Path, elapsed: float) -> ExecutorOutcome:
+    stderr, stdout = cp.stderr or "", cp.stdout or ""
+    banner = _codex_banner(stderr)
+    def field(label):
+        match = re.search(rf"(?m)^{label}:\s*([^\r\n]+)", banner)
+        return match.group(1).strip() if match else None
+    return ExecutorOutcome(cp.returncode, stderr + "\n" + stdout if stderr else stdout,
+        elapsed, _parse_codex_usage(stderr), None, model=field("model"),
+        reasoning_effort=field("reasoning effort"),
+        stderr_tail=str(_redact_host_paths(stderr, repo))[-2000:],
+        raw_output=((getattr(cp, "raw_stderr", stderr.encode()) + b"\n") if stderr else b"")
+                   + getattr(cp, "raw_stdout", stdout.encode()), stderr=stderr)
+
+
+def _host_configuration(backend: str, evidence: dict | None = None) -> dict:
+    def configured(name):
+        root_variable = "CODEX_HOME" if backend == "codex" else "CLAUDE_CONFIG_DIR"
+        if name.startswith(f"~/.{backend}/") and os.environ.get(root_variable):
+            relative = name.split(f"~/.{backend}/", 1)[1]
+            return f"${root_variable}/{relative}", Path(os.environ[root_variable]).expanduser() / relative
+        if name.startswith("~/"):
+            return name, Path.home().resolve() / name[2:]
+        return name, Path(name)
+    paths, files = [], []
+    for name in HOST_CONFIGURATION_ALLOWLIST.get(backend, ()):
+        try:
+            paths.append(configured(name))
+        except (OSError, ValueError, RuntimeError):
+            files.append({"path": name, "exists": False, "size_bytes": None,
+                          "sha256": None, "reason": "unreadable"})
+    allowed = {Path(os.path.abspath(path)) for _, path in paths}
+    for _, path in paths:
+        try:
+            # Resolve directory aliases, never grant an arbitrary file target.
+            allowed.add(path.parent.resolve() / path.name)
+        except (OSError, ValueError, RuntimeError):
+            pass
+    for name, path in paths:
+        item = {"path": name, "exists": False, "size_bytes": None, "sha256": None}
+        try:
+            item["exists"] = os.path.lexists(path)
+            resolved = path.resolve()
+            symlink = resolved != Path(os.path.abspath(path))
+            if item["exists"] and symlink and resolved not in allowed:
+                item.update(symlink=True, reason="symlink_target_not_allowlisted")
+            elif item["exists"]:
+                if not resolved.is_file():
+                    item["reason"] = "not_regular_file"
+                else:
+                    raw = resolved.read_bytes()
+                    item.update(size_bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+                    if symlink:
+                        item["symlink"] = True
+        except (OSError, ValueError, RuntimeError):
+            item["reason"] = "unreadable"
+        files.append(item)
+    return {"mode": "isolated_profile" if evidence else "user_level_loaded", "backend": backend, "files": files}
+
+
+def _confinement_evidence(raw_path: object, repo: Path) -> dict | None:
+    if not raw_path:
+        return None
+    path = Path(str(raw_path)).expanduser()
+    if not path.is_absolute():
+        path = repo / path
+    raw = path.read_bytes()
+    payload = json.loads(raw)
+    if not isinstance(payload, dict) or payload.get("enforced") is not True:
+        raise ValueError("confinement_evidence_not_enforced")
+    return {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest(), "enforced": True}
+
+
+def _network_record(stderr: str, allow_network: bool, evidence: dict | None = None) -> tuple[dict, bool]:
+    # Only the startup banner is authority, never prose/tool output later on.
+    startup = _codex_banner(stderr)
+    match = re.search(r"(?m)^sandbox:[^\r\n]*", startup)
+    reported = match.group(0) if match else None
+    enabled = None
+    if reported:
+        if "network access enabled" in reported or "danger-full-access" in reported:
+            enabled = True
+        elif "network access disabled" in reported or re.search(r"sandbox:\s*(?:workspace-write|read-only)(?:\s*\[.*\])?\s*$", reported):
+            enabled = False
+    mismatch = enabled is not None and enabled != allow_network
+    # Unknown preambles can only add a contradiction, never grant enforcement
+    # or populate reported fields from an unaccepted banner.
+    if not allow_network:
+        lines = stderr.splitlines()
+        try:
+            start = lines.index("--------")
+            block = "\n".join(lines[start + 1:lines.index("--------", start + 1)])
+        except ValueError:
+            block = ""
+        if block:
+            mismatch = mismatch or bool(re.search(
+                r"(?m)^sandbox:[^\r\n]*(?:network access enabled|danger-full-access)", block))
+    return {"declared_allow_network": allow_network, "reported": reported,
+            "enforcement": "os_confined" if evidence else (
+                "executor_sandbox_reported" if enabled is not None and not mismatch else "requested_only"),
+            "confinement_evidence": evidence}, mismatch
+
+
+def _transcript_record(repo: Path, run_id: str, output: object) -> dict:
+    raw = _executor_output_bytes(output)
+    path, digest = _write_executor_log(repo=repo, run_id=run_id, output=raw)
+    # The tail includes the final response in the executor's visible format.
+    visible = raw.decode("utf-8", errors="replace")
+    try:
+        envelope_text, separator, stderr = visible.partition("\n[stderr]\n")
+        envelope = _redact_host_paths(json.loads(envelope_text), repo)
+        if isinstance(envelope, dict):
+            visible = json.dumps(envelope, ensure_ascii=False) + separator + str(_redact_host_paths(stderr, repo))
+        if isinstance(envelope, dict) and isinstance(envelope.get("result"), str):
+            # Preserve the visible final response even when a large telemetry
+            # object follows it in the JSON envelope.
+            visible = envelope["result"][-12000:] + "\n[envelope tail]\n" + visible[-4000:]
+    except ValueError:
+        pass
+    excerpt = str(_redact_host_paths(visible, repo))
+    excerpt = excerpt.encode("utf-8")[-EXECUTOR_SESSION_SEGMENT_BYTES:].decode("utf-8", errors="ignore")
+    return {"store_path": path, "sha256": digest, "size_bytes": len(raw), "excerpt": excerpt}
+
+
+def _read_run_transcript(repo: Path, manifest: dict) -> tuple[str, str]:
+    record = manifest.get("transcript")
+    if isinstance(record, dict):
+        rel = record.get("store_path")
+        if not isinstance(rel, str) or not rel.startswith(".swarm/run_store/") or ".." in Path(rel).parts:
+            raise ValueError("transcript_store_path_invalid")
+        path = repo / rel
+        if path.is_file():
+            raw = path.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != record.get("sha256") or len(raw) != record.get("size_bytes"):
+                raise ValueError("transcript_binding_failed")
+            return raw.decode("utf-8", errors="replace"), "run_store"
+        return str(record.get("excerpt", "")), "excerpt_only"
+    commands = manifest.get("commands", {})
+    rel = commands.get("executor_log_path")
+    if isinstance(rel, str) and (repo / rel).is_file():
+        raw = (repo / rel).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != commands.get("executor_log_sha256"):
+            raise ValueError(f"executor_log_binding_failed:sha256_mismatch:{rel}")
+        return raw.decode("utf-8", errors="replace"), "legacy_log"
+    raise ValueError("executor_log_binding_missing")
+
+
+def _transcript_source(repo: Path, manifest: dict) -> str:
+    try:
+        return _read_run_transcript(repo, manifest)[1]
+    except ValueError:
+        # Integrity checks separately reject a missing or corrupt binding. A
+        # failed review must still be writable, including manual/backfill runs.
+        return "unavailable"
+
+
+def _record_role_call(role: str):
+    def decorate(function):
+        @wraps(function)
+        def invoke(*args, **kwargs):
+            repo = kwargs["repo"]
+            backend = kwargs.get("backend") or getattr(kwargs.get("args"), "planner_backend", "mock")
+            host = _host_configuration("claude" if backend == "mock" else backend)
+            outcome = function(*args, **kwargs)
+            binding = outcome.binding or {}
+            host = binding.get("host_configuration", host)
+            transcript = binding.get("transcript") or _transcript_record(repo, f"{role}_{uuid.uuid4().hex}", outcome.stdout)
+            usage = {key: binding[key] for key in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                     "cache_creation_input_tokens", "cost_usd") if binding.get(key) is not None}
+            usage["source"] = "executor_reported" if usage else "unavailable"
+            if isinstance(usage.get("cache_read_input_tokens"), int):
+                usage["cached_input_tokens"] = usage["cache_read_input_tokens"]
+            if all(isinstance(usage.get(key), int) for key in ("input_tokens", "output_tokens")):
+                usage["total_tokens"] = sum(usage.get(key, 0) for key in (
+                    "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+            _record_swarm_event(repo, _redact_host_paths({"event": f"{role}_call_record", "role": role,
+                                "backend": backend, "host_configuration": host, "transcript": transcript, "usage": usage}, repo))
+            return dataclasses.replace(outcome, host_configuration=host, transcript=transcript)
+        return invoke
+    return decorate
 
 
 def _mock_transcript_relpath(task_id: str) -> str:
@@ -426,9 +687,11 @@ def _mock_usage(raw_usage: object) -> dict[str, object] | None:
     if not isinstance(raw_usage, dict):
         raise ValueError("mock_usage_invalid")
     usage: dict[str, object] = {"source": "mock_transcript"}
-    for key in ("input_tokens", "output_tokens"):
+    for key in ("input_tokens", "cached_input_tokens", "output_tokens", "total_tokens", "cost_usd"):
+        if key not in raw_usage:
+            continue
         value = raw_usage.get(key)
-        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0 or not math.isfinite(value):
             raise ValueError(f"mock_usage_invalid:{key}")
         usage[key] = value
     return usage
@@ -548,6 +811,9 @@ def _execute_task(
     timeout_seconds: int | None,
 ) -> ExecutorOutcome:
     started = time.perf_counter()
+    model = effort = None
+    stderr_tail = ""
+    raw_output = None
     if backend == "mock":
         returncode, stdout, usage, transcript_path = _run_mock_transcript(repo=repo, task=task)
     elif backend == "codex":
@@ -564,10 +830,39 @@ def _execute_task(
                 workdir=repo,
             )
         )
-        cp = _invoke_executor(command=command, cwd=repo, timeout_seconds=timeout_seconds)
-        returncode = cp.returncode
+        cp = _invoke_executor(command=command, cwd=repo, timeout_seconds=timeout_seconds, merge_stderr=False)
+        return _codex_outcome(cp, repo, max(0.0, time.perf_counter() - started))
+    elif backend == "claude":
+        command = getattr(args, "_executor_command", None) or _claude_executor_argv(repo, task.role)
+        cp = _invoke_executor(command=[*command, prompt], cwd=repo, timeout_seconds=timeout_seconds, merge_stderr=False)
         stdout = cp.stdout or ""
-        usage = _parse_codex_usage(stdout)
+        raw_output = getattr(cp, "raw_stdout", stdout.encode())
+        returncode = cp.returncode
+        try:
+            envelope = json.loads(stdout)
+            response, metrics = swarm_events.parse_claude_envelope(stdout)
+        except ValueError as exc:
+            if str(exc) == "claude_resolved_model_missing" and isinstance(envelope.get("result"), str):
+                reported_usage = envelope.get("usage", {})
+                metrics = {**reported_usage, "cost_usd": envelope.get("total_cost_usd"),
+                           "primary_model": None, "is_error": envelope.get("is_error") is True}
+            else:
+                return ExecutorOutcome(returncode or 1, stdout, time.perf_counter() - started,
+                    {"source": "unavailable"}, None,
+                    stderr_tail=str(_redact_host_paths(cp.stderr or "", repo))[-2000:], raw_output=raw_output)
+        usage = {key: metrics[key] for key in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                 "cache_creation_input_tokens", "cost_usd") if metrics.get(key) is not None}
+        usage["source"] = "executor_reported" if usage else "unavailable"
+        if isinstance(usage.get("cache_read_input_tokens"), int):
+            usage["cached_input_tokens"] = usage["cache_read_input_tokens"]
+        counters = [usage.get(key) for key in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")]
+        if all(isinstance(value, int) and not isinstance(value, bool) for value in counters[:2]):
+            usage["total_tokens"] = sum(value for value in counters if isinstance(value, int))
+        model = metrics.get("primary_model")
+        effort = envelope.get("reasoning_effort")
+        if metrics.get("is_error"):
+            returncode = returncode or 1
+        stderr_tail = str(_redact_host_paths(cp.stderr or "", repo))[-2000:]
         transcript_path = None
     else:
         raise ValueError(f"unsupported_executor_backend:{backend}")
@@ -578,6 +873,10 @@ def _execute_task(
         wall_clock_seconds=max(0.0, time.perf_counter() - started),
         usage=usage,
         transcript_path=transcript_path,
+        model=model,
+        reasoning_effort=effort,
+        stderr_tail=stderr_tail,
+        raw_output=raw_output,
     )
 
 
@@ -588,6 +887,7 @@ def _planner_trigger_id(context: dict[str, object]) -> str:
     return value
 
 
+@_record_role_call("planner")
 def _invoke_planner(
     *,
     mode: str,
@@ -595,7 +895,10 @@ def _invoke_planner(
     repo: Path,
     args: argparse.Namespace,
 ) -> PlannerOutcome:
-    """Invoke a configured Planner backend without granting it filesystem writes."""
+    """Invoke a Planner pass (`mode`); the project selects its research mode."""
+    pass_kind = mode
+    if pass_kind not in ("triage", "launch", "replan"):
+        return PlannerOutcome(1, f"planner_pass_kind_unsupported:{pass_kind!r}:expected=triage,launch,replan", [])
     backend = getattr(args, "planner_backend", "mock")
     trigger_id = _planner_trigger_id(context)
     if backend == "mock":
@@ -640,38 +943,30 @@ def _invoke_planner(
             )
 
     if backend == "claude":
+        research_mode = _parse_project_mode(repo / "contracts/project.yaml")
+        if research_mode not in ("empirical", "modeling", "hybrid"):
+            return PlannerOutcome(1, f"planner_mode_unsupported:{research_mode!r}:expected=empirical,modeling,hybrid", [])
         argv = _claude_planner_argv(repo)
-        prompt = _render_planner_prompt(mode=mode, context=context)
-        started = time.perf_counter()
-        planner_env = {**_gate_environment(), **_planner_passthrough_env()}
+        prompt = _render_planner_prompt(
+            mode=research_mode, context={**context, "pass_kind": pass_kind}, repo=repo
+        )
         try:
-            cp = subprocess.run(
-                argv,
-                cwd=str(repo),
-                capture_output=True,
-                text=True,
-                env=planner_env,
+            response, binding = swarm_events.invoke_claude(
+                repo=_science_event_repo(repo), cwd=repo, role="planner", argv=argv, prompt=prompt,
+                env={**_gate_environment(), **_planner_passthrough_env()},
                 timeout=int(getattr(args, "planner_timeout_seconds", 0) or 900),
-                input=prompt,
+                instruction_sha256s={path.resolve().relative_to(repo.resolve()).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                                    for path in (load_framework_contract(repo).prompt_charters["planner"],
+                                                 repo / "contracts/program_templates" / f"{research_mode}.yaml")},
             )
-        except subprocess.TimeoutExpired:
-            return PlannerOutcome(returncode=1, stdout="planner_timeout", proposals=[])
-        wall_clock = round(time.perf_counter() - started, 3)
-        stdout = (cp.stdout or "") + (("\n" + cp.stderr) if cp.stderr else "")
-        if cp.returncode != 0:
-            return PlannerOutcome(
-                returncode=cp.returncode,
-                stdout=f"planner_cli_failed({wall_clock}s):{stdout[-2000:]}",
-                proposals=[],
-            )
-        proposals = _extract_planner_proposals(cp.stdout or "")
+        except subprocess.TimeoutExpired as exc:
+            return PlannerOutcome(1, "planner_timeout", [], getattr(exc, "call_record", None))
+        except (OSError, ValueError) as exc:
+            return PlannerOutcome(1, str(exc), [], getattr(exc, "call_record", None))
+        proposals = _extract_planner_proposals(response)
         if proposals is None:
-            return PlannerOutcome(
-                returncode=1,
-                stdout=f"planner_output_unparseable({wall_clock}s):{stdout[-2000:]}",
-                proposals=[],
-            )
-        return PlannerOutcome(returncode=0, stdout=stdout[-4000:], proposals=proposals)
+            return PlannerOutcome(1, "planner_output_unparseable", [], binding)
+        return PlannerOutcome(0, response, proposals, binding)
 
     raise ValueError(f"unsupported_planner_backend:{backend}")
 
@@ -702,8 +997,7 @@ def _claude_planner_argv(repo: Path) -> list[str]:
     return [
         executable.strip(),
         "-p",
-        "--model",
-        model.strip(),
+        *swarm_events.claude_model_args(framework, config),
         # --tools RESTRICTS the toolset (read-only); --allowedTools alone only
         # suppresses permission prompts and would leave Write/Bash reachable
         # via project settings (M2 review C1). Defense-in-depth only: the
@@ -713,9 +1007,9 @@ def _claude_planner_argv(repo: Path) -> list[str]:
         "Read,Glob,Grep",
         "--strict-mcp-config",
         "--mcp-config",
-        "{}",
+        EMPTY_MCP_CONFIG,
         "--output-format",
-        "text",
+        "json",
     ]
 
 
@@ -737,18 +1031,46 @@ def _planner_passthrough_env() -> dict[str, str]:
     return passthrough
 
 
-def _render_planner_prompt(*, mode: str, context: dict[str, object]) -> str:
+def _render_planner_prompt(*, mode: str, context: dict[str, object], repo: Path = Path(".")) -> str:
     supported_modes = ("empirical", "modeling", "hybrid")
     if mode not in supported_modes:
         raise ValueError(
             f"planner_mode_unsupported:{mode!r}:expected={','.join(supported_modes)}"
         )
+    pass_instructions = {
+        "launch": (
+            "Instantiate this exact mode-specific DAG; do not invent, omit, reorder, "
+            "or rename program nodes. Each instantiated task must copy its program's "
+            "program_id and its node_id as program_node into task frontmatter. The "
+            "section_draft node is instantiated once per required manuscript section. "
+            "The revision_cycle node uses scripts/generate_revision_tasks.py. "
+            "Use `create_task` to add tasks and `update_workstreams` to update workstreams.md."
+        ),
+        "triage": (
+            "Assess the named task or tasks only. Use `triage_confirm` to confirm each "
+            "as bounded with a reconnaissance note, or use `split_task` to split it. "
+            "Do not instantiate a program."
+        ),
+        "replan": (
+            "Use the supplied failure context. Split a task with `split_task`, add new "
+            "tasks with `create_task`, update workstreams.md with `update_workstreams`, "
+            "or confirm a task as bounded with `triage_confirm`. Do not re-instantiate "
+            "the whole program. There is no action to rewrite or retire an existing task. "
+            "If either is needed, say so in your reasoning and end with a precise question "
+            "for the human instead of proposing it."
+        ),
+    }
+    pass_kind = context.get("pass_kind", "launch")
+    if not isinstance(pass_kind, str) or pass_kind not in pass_instructions:
+        raise ValueError(f"planner_pass_kind_unsupported:{pass_kind!r}:expected=triage,launch,replan")
     template_path = Path("contracts/program_templates") / f"{mode}.yaml"
     try:
-        program_template = json.loads(template_path.read_text(encoding="utf-8"))
+        program_template = json.loads((repo / template_path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"planner_program_template_unavailable:{template_path}:{exc}") from exc
     lines = [
+        _read_text(load_framework_contract(repo).prompt_charters["planner"]).strip(),
+        "",
         "You are the PLANNER of a repo-native research swarm (read-only profile).",
         "You may inspect the repository with your tools, but you MUST NOT edit",
         "anything: every change you want happens exclusively through the",
@@ -779,11 +1101,7 @@ def _render_planner_prompt(*, mode: str, context: dict[str, object]) -> str:
         "  network workstreams",
         "",
         f"CANONICAL PROGRAM TEMPLATE: {template_path.as_posix()}",
-        "Instantiate this exact mode-specific DAG; do not invent, omit, reorder,",
-        "or rename program nodes. Each instantiated task must copy its program's",
-        "program_id and its node_id as program_node into task frontmatter. The",
-        "section_draft node is instantiated once per required manuscript section.",
-        "The revision_cycle node uses scripts/generate_revision_tasks.py.",
+        pass_instructions[pass_kind],
         json.dumps(program_template, indent=2, sort_keys=True),
         "",
         "CONTEXT:",
@@ -824,6 +1142,8 @@ def _referee_family(tool: object) -> str | None:
     if not isinstance(tool, str) or not tool.strip():
         return None
     normalized = tool.strip().lower()
+    if normalized in {"manual", "operator_backfill", "legacy_backfill"}:
+        return None
     if "claude" in normalized or "anthropic" in normalized:
         return "claude"
     if "codex" in normalized or "openai" in normalized:
@@ -833,6 +1153,13 @@ def _referee_family(tool: object) -> str | None:
     if normalized == "mock":
         return "mock"
     return normalized
+
+
+def _executor_authoring_family(executor: dict) -> str | None:
+    vendor = executor.get("author_vendor", executor.get("tool"))
+    if vendor is None and executor.get("tool") == "mock":
+        vendor = "mock"
+    return _referee_family(vendor)
 
 
 def _load_referee_rubric(repo: Path, task_kind: str, *, manuscript: bool = False) -> tuple[dict[str, object], Path]:
@@ -1016,30 +1343,6 @@ def _redact_sample_hashes(value: object, target_hashes: set[str]) -> object:
                 redacted = redacted.replace(digest, "<kernel-redacted-sampled-sha256>")
         return redacted
     return value
-
-
-def _artifact_quote_challenge(
-    *,
-    raw: bytes,
-    seed: str,
-    task_id: str,
-    claim_id: str,
-    path: str,
-) -> tuple[int, str]:
-    """Choose a deterministic NON-BLANK line without exposing its contents. A
-    blank challenge is echo-satisfiable (a referee returns "" without reading),
-    so only lines with non-whitespace content are eligible; challenge_line 0
-    signals no challengeable line exists (binary/blank artifact) and the caller
-    fails closed rather than accepting an empty span."""
-    lines = raw.decode("utf-8", errors="replace").splitlines()
-    candidates = [(number, text) for number, text in enumerate(lines, start=1) if text.strip()]
-    if not candidates:
-        return 0, ""
-    selector = hashlib.sha256(
-        f"{seed}\0{task_id}\0{claim_id}\0{path}\0quoted-span".encode("utf-8")
-    ).digest()
-    index = int.from_bytes(selector[:8], "big") % len(candidates)
-    return candidates[index]
 
 
 def _public_sampled_artifact(item: dict[str, object]) -> dict[str, object]:
@@ -1264,22 +1567,29 @@ def _referee_required_verdicts(
     return required
 
 
-def _render_referee_prompt(repo: Path, context: dict[str, object]) -> str:
+def _render_referee_prompt(repo: Path, context: dict[str, object], referee_family: str = "claude") -> str:
     try:
+        load_framework_contract(repo)
         framework = json.loads(_read_text(repo / "contracts/framework.json"))
-        executors = framework.get("executors") if isinstance(framework, dict) else None
-        panel = executors.get("referee_panel") if isinstance(executors, dict) else None
-        configured = next(
-            (
-                item.get("prompt_path")
-                for item in panel
-                if isinstance(item, dict) and isinstance(item.get("prompt_path"), str)
-            ),
-            "contracts/prompts/referee.md",
-        ) if isinstance(panel, list) else "contracts/prompts/referee.md"
-        prompt_path = repo / configured
-        base_prompt = _read_text(prompt_path).strip()
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, SystemExit) as exc:
+        raise ValueError("referee_prompt_unreadable") from exc
+    charters = framework.get("prompt_charters", {})
+    if not isinstance(charters, dict):
+        raise ValueError("referee_prompt_unreadable")
+    charter_path = charters.get("referee", DEFAULT_PROMPT_CHARTERS["referee"])
+    executors = framework.get("executors", {})
+    panel = executors.get("referee_panel", []) if isinstance(executors, dict) else []
+    panel = panel if isinstance(panel, list) else []
+    for index, member in enumerate(panel):
+        if isinstance(member, dict) and member.get("prompt_path") != charter_path:
+            raise ValueError(f"referee_prompt_path_mismatch:{index}:{member.get('prompt_path')}!={charter_path}")
+    configured = next(
+        (member["prompt_path"] for member in panel if isinstance(member, dict) and isinstance(member.get("prompt_path"), str)),
+        DEFAULT_PROMPT_CHARTERS["referee"],
+    )
+    try:
+        base_prompt = _read_text(repo / configured).strip()
+    except (OSError, ValueError) as exc:
         raise ValueError("referee_prompt_unreadable") from exc
     return "\n".join(
         [
@@ -1288,6 +1598,7 @@ def _render_referee_prompt(repo: Path, context: dict[str, object]) -> str:
             "CONTEXT:",
             json.dumps(context, indent=2, sort_keys=True, default=str),
             "",
+            f"Return referee_family exactly as {json.dumps(referee_family)}.",
             "Return no edits. End with exactly one fenced JSON object containing:",
             "```json",
             '{"referee_family":"...","verdicts":[{"success_criterion_id":"SC1","verdict":"supported|not_supported|cannot_verify","evidence_pointer":"path:line","note":"..."},{"check_id":"...","verdict":"...","evidence_pointer":"...","note":"..."}],"opened_artifacts":[{"path":"...","quoted_span":"exact contents of the challenged line"}],"overall":"supported|not_supported|cannot_verify"}',
@@ -1337,18 +1648,18 @@ def _claude_referee_argv(repo: Path, referee_family: str = "claude") -> list[str
     return [
         executable.strip(),
         "-p",
-        "--model",
-        model.strip(),
+        *swarm_events.claude_model_args(framework, config),
         "--tools",
         "Read,Glob,Grep",
         "--strict-mcp-config",
         "--mcp-config",
-        "{}",
+        EMPTY_MCP_CONFIG,
         "--output-format",
-        "text",
+        "json",
     ]
 
 
+@_record_role_call("referee")
 def _invoke_referee(
     *,
     context: dict[str, object],
@@ -1389,6 +1700,10 @@ def _invoke_referee(
             return RefereeOutcome(1, f"mock_referee_error:{type(exc).__name__}:{exc}", referee_family or "", {})
     if backend == "claude":
         family = referee_family or "claude"
+        try:
+            prompt = _render_referee_prompt(repo, context, family)
+        except ValueError as exc:
+            return RefereeOutcome(1, str(exc), family, {})
         argv = _claude_referee_argv(repo, family)
         # Fail-closed at the invocation boundary if the referee CLI is absent
         # (§4.3: unavailable → hard-block, never a silent waive).
@@ -1396,29 +1711,28 @@ def _invoke_referee(
             return RefereeOutcome(
                 1, f"referee_backend_unavailable:missing_cli:{argv[0] if argv else 'claude'}", family, {}
             )
-        prompt = _render_referee_prompt(repo, context)
         try:
-            cp = subprocess.run(
-                argv,
-                cwd=str(repo),
-                capture_output=True,
-                text=True,
-                env={**_gate_environment(), **_planner_passthrough_env()},
-                timeout=timeout_seconds,
-                input=prompt,
+            response, binding = swarm_events.invoke_claude(
+                repo=_science_event_repo(repo), cwd=repo, role="referee", argv=argv, prompt=prompt,
+                env={**_gate_environment(), **_planner_passthrough_env()}, timeout=timeout_seconds,
+                instruction_sha256s={path.resolve().relative_to(repo.resolve()).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                                    for path in (load_framework_contract(repo).prompt_charters["referee"],
+                                                 *sorted((repo / "contracts/rubrics").glob("*.yaml")))},
+                rubric_sha256s={path.relative_to(repo).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                                for path in sorted((repo / "contracts/rubrics").glob("*.yaml"))},
             )
-        except subprocess.TimeoutExpired:
-            return RefereeOutcome(1, "referee_timeout", family, {})
-        stdout = (cp.stdout or "") + (("\n" + cp.stderr) if cp.stderr else "")
-        if cp.returncode != 0:
-            return RefereeOutcome(cp.returncode, f"referee_cli_failed:{stdout[-2000:]}", family, {})
-        payload = _extract_referee_payload(cp.stdout or "")
+        except subprocess.TimeoutExpired as exc:
+            return RefereeOutcome(1, "referee_timeout", family, {}, getattr(exc, "call_record", None))
+        except (OSError, ValueError) as exc:
+            return RefereeOutcome(1, str(exc), family, {}, getattr(exc, "call_record", None))
+        payload = _extract_referee_payload(response)
         if payload is None:
-            return RefereeOutcome(1, f"referee_output_unparseable:{stdout[-2000:]}", family, {})
+            return RefereeOutcome(1, "referee_output_unparseable", family, {}, binding)
         returned_family = payload.get("referee_family")
         if returned_family != family:
-            return RefereeOutcome(1, f"referee_family_mismatch:{returned_family}!={family}", family, payload)
-        return RefereeOutcome(0, stdout[-4000:], family, payload)
+            return RefereeOutcome(1, f"referee_family_mismatch:{returned_family}!={family}", family, payload, binding)
+        return RefereeOutcome(0, response, family, payload, binding)
+
     raise ValueError(f"unsupported_referee_backend:{backend}")
 
 
@@ -1535,6 +1849,7 @@ def _normalize_referee_report(
                 "path": path,
                 "sha256": str(sampled.get("sha256", "")).lower(),
                 "quoted_span": supplied["quoted_span"],
+                "quoted_span_sha256": hashlib.sha256(sampled["expected_quoted_span"].encode("utf-8")).hexdigest(),
             }
         )
     if missing_sample:
@@ -1560,14 +1875,13 @@ def _executor_output_bytes(output: object) -> bytes:
 
 def _write_executor_log(*, repo: Path, run_id: str, output: object) -> tuple[str, str]:
     raw = _executor_output_bytes(output)
-    if len(raw) > EXECUTOR_LOG_MAX_BYTES:
-        truncated_bytes = len(raw) - (2 * EXECUTOR_LOG_SEGMENT_BYTES)
-        marker = f"\n...[truncated {truncated_bytes} bytes]...\n".encode("utf-8")
-        raw = raw[:EXECUTOR_LOG_SEGMENT_BYTES] + marker + raw[-EXECUTOR_LOG_SEGMENT_BYTES:]
-
-    log_path = repo / "reports" / "status" / "swarm_runs" / "logs" / f"{run_id}.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_bytes(raw)
+    log_path = repo / ".swarm" / "run_store" / f"{run_id}.log"
+    if (repo / ".swarm").is_symlink() or log_path.parent.is_symlink():
+        raise ValueError("transcript_store_symlink")
+    log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with log_path.open("xb") as handle:
+        os.chmod(log_path, 0o600)
+        handle.write(raw)
     return log_path.relative_to(repo).as_posix(), hashlib.sha256(raw).hexdigest()
 
 
@@ -1601,31 +1915,29 @@ def _write_executor_session(
     usage: dict[str, object],
 ) -> str:
     raw = _executor_output_bytes(stdout)
-    head = raw[:EXECUTOR_SESSION_SEGMENT_BYTES].decode("utf-8", errors="replace")
-    tail = raw[-EXECUTOR_SESSION_SEGMENT_BYTES:].decode("utf-8", errors="replace")
+    tail = str(_redact_host_paths(raw.decode("utf-8", errors="replace"), repo))
+    tail = tail.encode("utf-8")[-EXECUTOR_SESSION_SEGMENT_BYTES:].decode("utf-8", errors="ignore")
     session_path = repo / "reports" / "status" / "swarm_runs" / "sessions" / f"{run_id}.json"
     _write_json(
         session_path,
-        {
+        _redact_host_paths({
             "schema_version": EXECUTOR_SESSION_SCHEMA_VERSION,
             "run_id": run_id,
             "backend": backend,
-            "argv": _redact_argv_env_values(argv),
+            "argv": _redact_host_paths(_redact_argv_env_values(argv), repo),
             "returncode": returncode,
             "wall_clock_seconds": wall_clock_seconds,
-            "stdout_head": head,
+            "stdout_head": "",
             "stdout_tail": tail,
             "stdout_sha256": hashlib.sha256(raw).hexdigest(),
             "usage": usage,
-        },
+        }, repo),
     )
     return session_path.relative_to(repo).as_posix()
 
 
-def _usage_with_cost_estimate(
+def _captured_usage(
     *,
-    repo: Path,
-    model: object,
     wall_clock_seconds: float,
     captured_usage: dict[str, object] | None,
 ) -> dict[str, object]:
@@ -1636,39 +1948,8 @@ def _usage_with_cost_estimate(
     if captured_usage is not None:
         usage.update(captured_usage)
 
-    input_tokens = usage.get("input_tokens")
-    output_tokens = usage.get("output_tokens")
-    if not (
-        isinstance(model, str)
-        and model
-        and isinstance(input_tokens, int)
-        and not isinstance(input_tokens, bool)
-        and isinstance(output_tokens, int)
-        and not isinstance(output_tokens, bool)
-    ):
-        return usage
-
-    try:
-        framework = json.loads(_read_text(repo / "contracts" / "framework.json"))
-    except (OSError, json.JSONDecodeError):
-        return usage
-    pricing = framework.get("pricing") if isinstance(framework, dict) else None
-    model_pricing = pricing.get(model) if isinstance(pricing, dict) else None
-    if not isinstance(model_pricing, dict):
-        return usage
-    input_rate = model_pricing.get("input_per_mtok_usd")
-    output_rate = model_pricing.get("output_per_mtok_usd")
-    if not (
-        isinstance(input_rate, (int, float))
-        and not isinstance(input_rate, bool)
-        and isinstance(output_rate, (int, float))
-        and not isinstance(output_rate, bool)
-    ):
-        return usage
-
-    estimated = ((input_tokens * float(input_rate)) + (output_tokens * float(output_rate))) / 1_000_000
-    usage["estimated_cost_usd"] = round(estimated, 4)
-    usage["pricing_source"] = "framework_contract"
+    if "total_tokens" not in usage and all(isinstance(usage.get(key), int) for key in ("input_tokens", "output_tokens")):
+        usage["total_tokens"] = sum(int(usage[key]) for key in ("input_tokens", "output_tokens"))
     return usage
 
 
@@ -1869,6 +2150,15 @@ def load_framework_contract(repo: Path) -> FrameworkContract:
     resolved_prompt_templates = {
         key: _resolve_repo_relative_path(repo, value) for key, value in prompt_templates.items()
     }
+    prompt_charters = dict(DEFAULT_PROMPT_CHARTERS)
+    prompt_charters_raw = raw.get("prompt_charters")
+    if isinstance(prompt_charters_raw, dict):
+        for key, value in prompt_charters_raw.items():
+            if isinstance(key, str) and isinstance(value, str) and value.strip():
+                prompt_charters[key] = value.strip()
+    resolved_prompt_charters = {
+        key: _resolve_repo_relative_path(repo, value) for key, value in prompt_charters.items()
+    }
 
     network_workstreams = tuple(_coerce_str_list(workflow.get("network_workstreams")))
 
@@ -1984,6 +2274,7 @@ def load_framework_contract(repo: Path) -> FrameworkContract:
         projection_dirs=projection_dirs,
         network_workstreams=network_workstreams,
         prompt_templates=resolved_prompt_templates,
+        prompt_charters=resolved_prompt_charters,
         integration_ready_eligible_workstreams=eligible_workstreams,
         integration_ready_eligible_task_kinds=eligible_task_kinds,
         forbid_unvalidated_empirical_data_outputs=forbid_unvalidated_empirical,
@@ -2441,20 +2732,27 @@ def _format_bullets(items: Iterable[str]) -> str:
     return "\n".join(f"- {item}" for item in cleaned)
 
 
+_PROMPT_TOKEN_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _substitute_prompt_text(text: str, context: dict[str, object]) -> str:
+    def replacement(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in context:
+            return match.group(0)
+        value = context[key]
+        if value is None:
+            return ""
+        if isinstance(value, (list, tuple, set)):
+            return "\n".join(str(item) for item in value)
+        return str(value)
+    return _PROMPT_TOKEN_RE.sub(replacement, text)
+
+
 def load_prompt(template_path: Path, context: dict[str, object]) -> str:
     if not template_path.exists():
         raise FileNotFoundError(f"missing_prompt_template:{template_path}")
-    text = _read_text(template_path)
-    rendered = text
-    for key, value in sorted(context.items(), key=lambda entry: len(entry[0]), reverse=True):
-        if value is None:
-            replacement = ""
-        elif isinstance(value, (list, tuple, set)):
-            replacement = "\n".join(str(item) for item in value)
-        else:
-            replacement = str(value)
-        rendered = rendered.replace("{" + key + "}", replacement)
-    return rendered
+    return _substitute_prompt_text(_read_text(template_path), context)
 
 
 def _build_prompt_context(task: Task, repo: Path, repair_context: str | None) -> dict[str, object]:
@@ -2477,6 +2775,40 @@ def _build_prompt_context(task: Task, repo: Path, repair_context: str | None) ->
         "runner_mode": "local_swarm",
         "base_branch": "",
     }
+
+
+class PromptIncompleteError(ValueError):
+    pass
+
+
+def _validate_executor_prompt(
+    prompt: str, task: Task, context: dict[str, object], *, template: str = "", charter: str = ""
+) -> None:
+    required = [
+        ("task_id", task.task_id),
+        ("task_path", str(context["task_path"])),
+        *(("allowed_path", path) for path in task.allowed_paths),
+        *(("gate", command) for command in task.gates),
+    ]
+    failures = [f"missing_{rule}:{value}" for rule, value in required if value not in prompt]
+    failures.extend(
+        f"unresolved_context:{key}"
+        for key in _PROMPT_TOKEN_RE.findall(template)
+        if key not in context
+    )
+    failures.extend(f"unresolved_context:{key}" for key in _PROMPT_TOKEN_RE.findall(charter))
+    if failures:
+        raise PromptIncompleteError("prompt_incomplete:" + ";".join(failures))
+
+
+def _render_executor_prompt(task: Task, contract: FrameworkContract, context: dict[str, object]) -> str:
+    template = _read_text(_executor_prompt_path(task, contract))
+    operational = _substitute_prompt_text(template, context)
+    role = "operator" if task.role == "Operator" else "worker"
+    charter = _read_text(contract.prompt_charters[role]).strip()
+    prompt = operational.rstrip() + "\n\n" + charter
+    _validate_executor_prompt(prompt, task, context, template=template, charter=charter)
+    return prompt
 
 
 _RECON_PLACEHOLDER_PREFIXES = (
@@ -2699,11 +3031,11 @@ def ensure_worktree(*, repo: Path, task: Task, worktree_parent: Path, base_ref: 
     return worktree_path, branch
 
 
-def _tmux(*args: str, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess[str]:
+def _tmux(*args: str, check: bool = True, capture: bool = False, inherit_terminal: bool = False) -> subprocess.CompletedProcess[str]:
     tmux = _which_or_none("tmux")
     if tmux is None:
         raise SystemExit("tmux_not_found")
-    return _run([tmux, *args], check=check, capture=capture)
+    return _run([tmux, *args], check=check, capture=capture, inherit_terminal=inherit_terminal)
 
 
 def _tmux_ensure_session(session: str, start_dir: Path) -> None:
@@ -2768,6 +3100,8 @@ def _require_git_push_access(*, cwd: Path, remote: str, reason: str, timeout_sec
         raise SystemExit(f"preflight_failed:{reason}:missing_remote:{remote}")
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
+    if swarm_events.contains_mock_science():
+        env[swarm_events.MOCK_SCIENCE_ENV] = "1"
     cp = _run(
         ["git", "push", "--dry-run", remote, "HEAD"],
         cwd=cwd,
@@ -2816,14 +3150,18 @@ def _git_commit(*, cwd: Path, message: str, strict: bool, paths: list[str] | Non
     print(f"[warn] git commit failed: {message}", file=sys.stderr)
 
 
-def _git_push(*, cwd: Path, remote: str, ref: str, set_upstream: bool, strict: bool) -> None:
+def _git_push(*, cwd: Path, remote: str, ref: str, set_upstream: bool, strict: bool, lease: str | None = None) -> None:
     env = dict(os.environ)
     if strict:
         env["GIT_TERMINAL_PROMPT"] = "0"
+    if swarm_events.contains_mock_science():
+        env[swarm_events.MOCK_SCIENCE_ENV] = "1"
     cmd = ["git", "push"]
     if set_upstream:
         cmd.append("-u")
     cmd.extend([remote, ref])
+    if lease is not None:
+        cmd.append(f"--force-with-lease={lease}")
     cp = _run(cmd, cwd=cwd, capture=True, check=False, env=env, timeout_seconds=60)
     if cp.returncode == 0:
         return
@@ -3028,19 +3366,6 @@ def _git_untracked_files(cwd: Path) -> list[str]:
     return [line.strip() for line in (cp.stdout or "").splitlines() if line.strip()]
 
 
-def _runtime_event_paths(repo: Path) -> set[str]:
-    paths = {swarm_events.EVENT_JOURNAL_PATH.as_posix()}
-    sink = swarm_events.escalation_sink_config(repo)
-    if sink.get("type") != "file":
-        return paths
-    try:
-        target = (repo / str(sink["target"])).resolve().relative_to(repo.resolve())
-    except (KeyError, ValueError):
-        return paths
-    paths.add(target.as_posix())
-    return paths
-
-
 def _executor_control_plane_snapshot(repo: Path) -> dict[str, bytes]:
     """Capture task-visible control-plane bytes immediately around execution."""
     snapshot: dict[str, bytes] = {}
@@ -3097,12 +3422,14 @@ def _executor_control_plane_changes(
 ) -> list[str]:
     after = _executor_control_plane_snapshot(repo)
     changed: list[str] = []
-    event_paths = _runtime_event_paths(repo)
     for path in sorted(set(before) | set(after)):
         if before.get(path) == after.get(path):
             continue
         if (
-            path in event_paths
+            swarm_events.is_kernel_runtime_path(repo, path)
+            # Only heartbeat journal appends are permitted during execution;
+            # binding files remain protected even in the primary checkout.
+            and not _path_matches_prefix(path, swarm_events.BINDING_DIRECTORY.as_posix() + "/")
             and path in after
             and _kernel_heartbeat_only_journal_append(
                 before.get(path, b""),
@@ -3144,7 +3471,12 @@ def _git_unstage_path(cwd: Path, path: str) -> None:
 def _collect_changed_paths_with_sources(*, repo: Path, base_ref: str | None) -> tuple[dict[str, set[str]], list[dict[str, str]]]:
     path_sources: dict[str, set[str]] = {}
     ops: list[dict[str, str]] = []
-    runtime_event_paths = _runtime_event_paths(repo)
+
+    def journal_path(path: str) -> bool:
+        # This is an ownership check, not primary-checkout cleanliness. Never
+        # hide a task branch's binding files, committed or uncommitted.
+        return (swarm_events.is_kernel_runtime_path(repo, path)
+                and not _path_matches_prefix(path, swarm_events.BINDING_DIRECTORY.as_posix() + "/"))
 
     def add_entries(source: str, entries: list[dict[str, str]]) -> None:
         for entry in entries:
@@ -3152,7 +3484,7 @@ def _collect_changed_paths_with_sources(*, repo: Path, base_ref: str | None) -> 
             record["source"] = source
             ops.append(record)
             for candidate in (entry.get("path", ""), entry.get("old_path", "")):
-                if not candidate or candidate in runtime_event_paths:
+                if not candidate or journal_path(candidate):
                     continue
                 path_sources.setdefault(candidate, set()).add(source)
 
@@ -3161,7 +3493,7 @@ def _collect_changed_paths_with_sources(*, repo: Path, base_ref: str | None) -> 
     add_entries("staged", _git_diff_name_status_entries(repo, ["--cached"]))
     add_entries("unstaged", _git_diff_name_status_entries(repo, []))
     for path in _git_untracked_files(repo):
-        if path in runtime_event_paths:
+        if journal_path(path):
             continue
         path_sources.setdefault(path, set()).add("untracked")
         ops.append(
@@ -3210,6 +3542,8 @@ def _path_is_allowed(
         return False, "referee_calibration_runs_kernel_only"
     if norm.startswith("reports/status/events/"):
         return False, "events_kernel_only"
+    if _path_matches_prefix(norm, swarm_events.BINDING_DIRECTORY.as_posix() + "/"):
+        return False, "binding_kernel_only"
 
     if norm == task_file_path:
         return True, None
@@ -3567,19 +3901,10 @@ def _judge_manifest_integrity_failures(
     # durable log it hashes — fabricating provenance requires fabricating a
     # coherent hashed log too, and drift after the run is visible.
     if manifest.get("provenance_class") == "executor_run":
-        commands_block = manifest.get("commands") if isinstance(manifest.get("commands"), dict) else {}
-        log_rel = commands_block.get("executor_log_path")
-        log_sha = commands_block.get("executor_log_sha256")
-        if not isinstance(log_rel, str) or not log_rel or not isinstance(log_sha, str) or not log_sha:
-            failures.append("executor_log_binding_missing")
-        else:
-            log_path = repo / log_rel
-            if not log_path.is_file():
-                failures.append(f"executor_log_binding_failed:missing:{log_rel}")
-            else:
-                actual = hashlib.sha256(log_path.read_bytes()).hexdigest()
-                if actual != log_sha:
-                    failures.append(f"executor_log_binding_failed:sha256_mismatch:{log_rel}")
+        try:
+            _read_run_transcript(repo, manifest)
+        except ValueError as exc:
+            failures.append(str(exc))
 
     return failures
 
@@ -3623,6 +3948,8 @@ def _is_valid_review_log(path: Path, task_id: str, scientific_review_role: str) 
         return False
     if data.get("schema_version") != JUDGE_REVIEW_LOG_SCHEMA_VERSION:
         return False
+    if data.get("backend") not in {"live", "mock"}:
+        return False
     reviewer = data.get("reviewer")
     task = data.get("task")
     decision = data.get("decision")
@@ -3665,12 +3992,69 @@ def _codex_exec_cmd(
     if unattended:
         cmd.extend(["-a", "never"])
     cmd.extend(["exec", "--sandbox", sandbox])
-    if model:
-        cmd.extend(["-m", model])
-    if allow_network:
-        cmd.extend(["-c", "sandbox_workspace_write.network_access=true"])
+    cmd.extend(["-c", f"sandbox_workspace_write.network_access={str(allow_network).lower()}"])
     cmd.extend(["-C", str(workdir), prompt])
     return cmd
+
+
+def _claude_executor_argv(repo: Path, role: str) -> list[str]:
+    framework = json.loads(_read_text(repo / "contracts/framework.json"))
+    config = framework.get("executors", {}).get(role.lower())
+    if not isinstance(config, dict) or config.get("backend") != "claude":
+        raise ValueError(f"executor_routing_missing:{role.lower()}")
+    return [config.get("command", "claude"), "--print", "--output-format", "json",
+            *swarm_events.claude_model_args(framework, config),
+            "--strict-mcp-config", "--mcp-config", EMPTY_MCP_CONFIG,
+            "--tools", "Read,Glob,Grep,Edit,Write,Bash",
+            "--permission-mode", "bypassPermissions"]
+
+
+def _executor_record_argv(command: list[str], backend: str) -> list[str]:
+    if backend == "codex" and command:
+        digest = hashlib.sha256(command[-1].encode("utf-8")).hexdigest()
+        return [*command[:-1], f"<prompt sha256={digest}>"]
+    return list(command)
+
+
+def _worker_timeout(args: argparse.Namespace, frontmatter: dict) -> float | None:
+    override = getattr(args, "max_worker_seconds", None)
+    if getattr(args, "no_worker_timeout", False):
+        if getattr(args, "unattended", False):
+            raise ValueError("worker_time_limit_required")
+        return None
+    # Old programmatic callers used zero to mean unspecified. It now selects
+    # the safe default; only the explicit attended flag can remove the limit.
+    seconds = override or frontmatter.get("max_worker_seconds")
+    if isinstance(seconds, str):
+        try:
+            seconds = float(seconds)
+        except ValueError:
+            raise ValueError("worker_time_limit_invalid") from None
+    if seconds is None:
+        budgets = frontmatter.get("budgets", {})
+        seconds = parse_wall_clock_seconds(budgets.get("max_wall_clock")) if isinstance(budgets, dict) else None
+    if seconds is None:
+        seconds = DEFAULT_WORKER_TIMEOUT_SECONDS
+    if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("worker_time_limit_invalid")
+    return float(seconds)
+
+
+def _project_interpreter(repo: Path) -> dict:
+    """Makefile is the single declaration; resolve once before any gate runs."""
+    path = repo / "Makefile"
+    matches = re.findall(r"(?m)^PYTHON\s*\?=\s*(\S+)\s*$", path.read_text()) if path.is_file() else []
+    if len(matches) != 1 or matches[0] != "python3.11":
+        raise ValueError("interpreter_mismatch:project_declaration")
+    resolved = shutil.which(matches[0])
+    if not resolved:
+        raise ValueError("interpreter_mismatch:project_interpreter_missing")
+    resolved = str(Path(resolved).resolve())
+    cp = _run([resolved, "--version"], capture=True, check=False, timeout_seconds=10)
+    version = (cp.stdout or "").strip()
+    if cp.returncode or not re.fullmatch(r"Python 3\.11\.\d+", version):
+        raise ValueError("interpreter_mismatch:project_version")
+    return {"path": resolved, "version": version}
 
 
 _SANDBOX_DENY_NETWORK_PROFILE = "(version 1)(allow default)(deny network*)"
@@ -3687,10 +4071,10 @@ def _network_deny_wrapper() -> tuple[str, ...] | None:
     wrapper: tuple[str, ...] | None = None
     if sys.platform == "darwin" and _which_or_none("sandbox-exec"):
         candidate = ("sandbox-exec", "-p", _SANDBOX_DENY_NETWORK_PROFILE)
-        if subprocess.run([*candidate, "true"], capture_output=True, text=True).returncode == 0:
+        if subprocess.run([*candidate, "true"], stdin=subprocess.DEVNULL, capture_output=True, text=True).returncode == 0:
             wrapper = candidate
     elif sys.platform.startswith("linux") and _which_or_none("unshare"):
-        if subprocess.run(["unshare", "-n", "true"], capture_output=True, text=True).returncode == 0:
+        if subprocess.run(["unshare", "-n", "true"], stdin=subprocess.DEVNULL, capture_output=True, text=True).returncode == 0:
             wrapper = ("unshare", "-n")
     _NETWORK_DENY_WRAPPER = wrapper
     return wrapper
@@ -3699,6 +4083,8 @@ def _network_deny_wrapper() -> tuple[str, ...] | None:
 def _gate_environment() -> dict[str, str]:
     env = {key: os.environ[key] for key in GATE_ENV_ALLOWLIST if key in os.environ}
     env["GIT_TERMINAL_PROMPT"] = "0"
+    if swarm_events.contains_mock_science():
+        env[swarm_events.MOCK_SCIENCE_ENV] = "1"
     return env
 
 
@@ -3746,6 +4132,12 @@ def _run_gates(
     outputs: list[dict[str, object]] = []
     all_ok = True
     deny_wrapper = _network_deny_wrapper()
+    try:
+        project_python = _project_interpreter(repo)
+        interpreter_error = None
+    except (OSError, ValueError) as exc:
+        project_python = {"path": None, "version": None}
+        interpreter_error = str(exc)
 
     for gate in gates:
         started = time.monotonic()
@@ -3760,6 +4152,7 @@ def _run_gates(
             "output_head": "",
             "output_tail": "",
             "constraint_violation": None,
+            "interpreter": project_python,
         }
         try:
             argv = shlex.split(gate)
@@ -3808,6 +4201,16 @@ def _run_gates(
             outputs.append(record)
             all_ok = False
             continue
+
+        if interpreter_error:
+            record["constraint_violation"] = interpreter_error
+            outputs.append(record)
+            all_ok = False
+            continue
+        if interpreter in {"python", "python3"}:
+            argv[0] = str(project_python["path"])
+        elif interpreter == "make":
+            argv.append(f"PYTHON={project_python['path']}")
 
         full_argv = [*(deny_wrapper or ()), *argv]
         try:
@@ -3914,14 +4317,15 @@ def _run_manifest_spend(directory: Path) -> float | str:
             except (OSError, json.JSONDecodeError):
                 continue
             usage = data.get("usage") if isinstance(data, dict) else None
-            value = usage.get("estimated_cost_usd") if isinstance(usage, dict) else None
+            value = usage.get("cost_usd") if isinstance(usage, dict) else None
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 values.append(float(value))
     return sum(values) if values else "unknown"
 
 
 def _render_status_text(payload: dict[str, object]) -> str:
-    lines = ["Swarm status"]
+    lines = ["Swarm status", "usage: " + json.dumps(payload.get("usage", {}), sort_keys=True),
+             "agent_usage: " + json.dumps(payload.get("agent_usage", {}), sort_keys=True)]
     states = payload["states"]
     assert isinstance(states, dict)
     for state in DEFAULT_ALLOWED_STATES:
@@ -4340,8 +4744,12 @@ def cmd_status(args: argparse.Namespace) -> int:
         )
 
     events, malformed_count = swarm_events.read_events(repo)
+    usage_summary = _costs_payload(contract.run_manifest_dir, repo=repo)
     payload: dict[str, object] = {
         "states": states,
+        "awaiting_owner_approval": [task_id for task_id, context in sorted((_task_branch_contexts(repo) if (repo / ".git").exists() else {}).items())
+            if _latest_approving_review(context) and not _merge_owner_approval(repo, context)
+            and task_id in tasks and tasks[task_id].state not in {"done", "blocked"}],
         "quarantined": quarantined,
         "quarantine_count": len(quarantined),
         "non_done_tasks": non_done_tasks,
@@ -4354,11 +4762,20 @@ def cmd_status(args: argparse.Namespace) -> int:
             "last_event_timestamp": events[-1].get("ts_utc") if events else None,
         },
         "spend": _run_manifest_spend(contract.run_manifest_dir),
+        "usage": usage_summary["total"],
+        "agent_usage": usage_summary["agent_calls"],
+        "pending_bindings": swarm_events.pending_bindings(repo),
+        "missing_bindings": swarm_events.missing_bindings(repo),
     }
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
         print(_render_status_text(payload))
+        print("awaiting_owner_approval=" + ",".join(payload["awaiting_owner_approval"]))
+        for role, pending in payload["pending_bindings"].items():
+            print(f"pending_binding role={role} digest={pending['digest']}")
+        for role, missing in payload["missing_bindings"].items():
+            print(f"missing_binding role={role} digest={missing['digest']} binding={json.dumps(missing['binding'], sort_keys=True)}")
     return 0
 
 
@@ -4409,63 +4826,32 @@ def cmd_lit_review(args: argparse.Namespace) -> int:
     return returncode
 
 
+COST_COUNTERS = ("input_tokens", "cached_input_tokens", "output_tokens", "total_tokens", "cost_usd")
+
+
 def _new_cost_bucket() -> dict[str, object]:
-    return {
-        "run_count": 0,
-        "wall_clock_seconds": 0.0,
-        "runs_without_usage": 0,
-        "_input_tokens": 0,
-        "_input_seen": False,
-        "_output_tokens": 0,
-        "_output_seen": False,
-        "_estimated_cost_usd": 0.0,
-        "_cost_seen": False,
-    }
+    return {"run_count": 0, "wall_clock_seconds": 0.0, "runs_without_usage": 0}
 
 
 def _add_cost_record(bucket: dict[str, object], usage: object) -> None:
-    bucket["run_count"] = int(bucket["run_count"]) + 1
+    bucket["run_count"] += 1
     if not isinstance(usage, dict):
-        bucket["runs_without_usage"] = int(bucket["runs_without_usage"]) + 1
+        bucket["runs_without_usage"] += 1
         return
-
-    wall_clock = usage.get("wall_clock_seconds")
-    source = usage.get("source")
-    if isinstance(wall_clock, (int, float)) and not isinstance(wall_clock, bool):
-        bucket["wall_clock_seconds"] = float(bucket["wall_clock_seconds"]) + float(wall_clock)
-    if not isinstance(source, str) or source == "unavailable":
-        bucket["runs_without_usage"] = int(bucket["runs_without_usage"]) + 1
-
-    input_tokens = usage.get("input_tokens")
-    if isinstance(input_tokens, int) and not isinstance(input_tokens, bool):
-        bucket["_input_tokens"] = int(bucket["_input_tokens"]) + input_tokens
-        bucket["_input_seen"] = True
-    output_tokens = usage.get("output_tokens")
-    if isinstance(output_tokens, int) and not isinstance(output_tokens, bool):
-        bucket["_output_tokens"] = int(bucket["_output_tokens"]) + output_tokens
-        bucket["_output_seen"] = True
-    estimated_cost = usage.get("estimated_cost_usd")
-    if isinstance(estimated_cost, (int, float)) and not isinstance(estimated_cost, bool):
-        bucket["_estimated_cost_usd"] = float(bucket["_estimated_cost_usd"]) + float(estimated_cost)
-        bucket["_cost_seen"] = True
+    bucket["wall_clock_seconds"] += float(usage.get("wall_clock_seconds", 0) or 0)
+    if usage.get("source", "unavailable") == "unavailable":
+        bucket["runs_without_usage"] += 1
+    for key in COST_COUNTERS:
+        value = usage.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
+            bucket[key] = bucket.get(key, 0) + value
 
 
 def _finalize_cost_bucket(bucket: dict[str, object]) -> dict[str, object]:
-    result: dict[str, object] = {
-        "run_count": int(bucket["run_count"]),
-        "wall_clock_seconds": round(float(bucket["wall_clock_seconds"]), 6),
-        "runs_without_usage": int(bucket["runs_without_usage"]),
-    }
-    if bucket["_input_seen"]:
-        result["input_tokens"] = int(bucket["_input_tokens"])
-    if bucket["_output_seen"]:
-        result["output_tokens"] = int(bucket["_output_tokens"])
-    if bucket["_cost_seen"]:
-        result["estimated_cost_usd"] = round(float(bucket["_estimated_cost_usd"]), 4)
-    return result
+    return {key: round(value, 6) if isinstance(value, float) else value for key, value in bucket.items()}
 
 
-def _costs_payload(run_manifest_dir: Path) -> dict[str, object]:
+def _costs_payload(run_manifest_dir: Path, *, repo: Path | None = None) -> dict[str, object]:
     total = _new_cost_bucket()
     dimensions: dict[str, dict[str, dict[str, object]]] = {
         "by_task_id": {},
@@ -4499,19 +4885,35 @@ def _costs_payload(run_manifest_dir: Path) -> dict[str, object]:
                 bucket = dimensions[dimension].setdefault(key, _new_cost_bucket())
                 _add_cost_record(bucket, usage)
 
+    agent_calls = _new_cost_bucket()
+    if repo is not None:
+        for event in swarm_events.read_events(repo)[0]:
+            if event.get("event") not in {"planner_invocation", "referee_invocation", "integrity_audit_invocation"}:
+                continue
+            binding = event.get("binding", {})
+            if not isinstance(binding, dict):
+                continue
+            usage = {key: binding.get(key) for key in COST_COUNTERS}
+            usage["cached_input_tokens"] = binding.get("cache_read_input_tokens")
+            usage["wall_clock_seconds"] = binding.get("wall_clock_seconds", 0)
+            usage["source"] = "executor_reported" if any(usage.get(key) is not None for key in COST_COUNTERS) else "unavailable"
+            if all(isinstance(usage.get(key), int) for key in ("input_tokens", "output_tokens")):
+                usage["total_tokens"] = sum(binding.get(key, 0) or 0 for key in (
+                    "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+            _add_cost_record(agent_calls, usage)
     return {
         dimension: {
             key: _finalize_cost_bucket(bucket)
             for key, bucket in sorted(buckets.items())
         }
         for dimension, buckets in dimensions.items()
-    } | {"total": _finalize_cost_bucket(total)}
+    } | {"total": _finalize_cost_bucket(total), "agent_calls": _finalize_cost_bucket(agent_calls)}
 
 
 def _render_costs_text(payload: dict[str, object]) -> str:
     lines = [
         "Swarm costs",
-        "dimension        group                 runs   wall_s       input      output     cost_usd  missing",
+        "dimension        group                 runs   wall_s       input      output       total     cost_usd  missing",
     ]
     for dimension in ("by_task_id", "by_workstream", "by_model"):
         buckets = payload.get(dimension)
@@ -4526,7 +4928,8 @@ def _render_costs_text(payload: dict[str, object]) -> str:
                 f"{float(bucket.get('wall_clock_seconds', 0.0)):>9.3f} "
                 f"{str(bucket.get('input_tokens', '-')):>11} "
                 f"{str(bucket.get('output_tokens', '-')):>11} "
-                f"{str(bucket.get('estimated_cost_usd', '-')):>12} "
+                f"{str(bucket.get('total_tokens', '-')):>11} "
+                f"{str(bucket.get('cost_usd', '-')):>12} "
                 f"{int(bucket.get('runs_without_usage', 0)):>8}"
             )
     total = payload.get("total") if isinstance(payload.get("total"), dict) else {}
@@ -4536,9 +4939,11 @@ def _render_costs_text(payload: dict[str, object]) -> str:
         f"{float(total.get('wall_clock_seconds', 0.0)):>9.3f} "
         f"{str(total.get('input_tokens', '-')):>11} "
         f"{str(total.get('output_tokens', '-')):>11} "
-        f"{str(total.get('estimated_cost_usd', '-')):>12} "
+        f"{str(total.get('total_tokens', '-')):>11} "
+        f"{str(total.get('cost_usd', '-')):>12} "
         f"{int(total.get('runs_without_usage', 0)):>8}"
     )
+    lines.append("Planner/referee/audit calls: " + json.dumps(payload.get("agent_calls", {}), sort_keys=True))
     return "\n".join(lines)
 
 
@@ -4548,7 +4953,7 @@ def cmd_costs(args: argparse.Namespace) -> int:
         run_manifest_dir = load_framework_contract(repo).run_manifest_dir
     except (OSError, SystemExit):
         run_manifest_dir = repo / "reports" / "status" / "swarm_runs"
-    payload = _costs_payload(run_manifest_dir)
+    payload = _costs_payload(run_manifest_dir, repo=repo)
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
@@ -4599,7 +5004,7 @@ def cmd_referee_task(args: argparse.Namespace) -> int:
 
     run_manifest_path, run_manifest = _latest_referee_run_manifest(contract, task.task_id)
     executor = run_manifest.get("executor") if isinstance(run_manifest.get("executor"), dict) else {}
-    authoring_family = _referee_family(executor.get("tool"))
+    authoring_family = _executor_authoring_family(executor)
     if authoring_family is None:
         _record_swarm_event(
             repo,
@@ -4689,6 +5094,12 @@ def cmd_referee_task(args: argparse.Namespace) -> int:
         for key in ("sha256", "ledger_sha256")
         if isinstance(item.get(key), str) and item.get(key)
     }
+    # Only the bounded text committed with this candidate is referee input.
+    transcript = run_manifest.get("transcript")
+    excerpt = transcript.get("excerpt") if isinstance(transcript, dict) else None
+    worker_transcript_source = "excerpt_only" if isinstance(excerpt, str) and excerpt else "unavailable"
+    context["worker_transcript"] = {"transcript": worker_transcript_source,
+        "text": excerpt if isinstance(excerpt, str) else ""}
     context = dict(_redact_sample_hashes(context, target_hashes))
     run_manifest_sha256 = hashlib.sha256(run_manifest_path.read_bytes()).hexdigest()
     invocation_event = _record_swarm_event(
@@ -4757,10 +5168,13 @@ def cmd_referee_task(args: argparse.Namespace) -> int:
         sample_required=bool(scoped_claims),
     )
     timestamp = _utc_timestamp_compact()
-    report_path = _next_json_artifact_path(output_repo / REFEREE_REPORT_DIR, task.task_id, timestamp)
+    report_root = output_repo / REFEREE_PENDING_DIR if os.environ.get("SWARM_REFEREE_OUTPUT_ROOT") else output_repo
+    report_path = _next_json_artifact_path(report_root / REFEREE_REPORT_DIR, task.task_id, timestamp)
     report_relpath = report_path.relative_to(output_repo).as_posix()
     report: dict[str, object] = {
         "schema_version": REFEREE_REPORT_SCHEMA_VERSION,
+        "backend": "mock" if args.referee_backend == "mock" else "live",
+        "contains_mock_science": swarm_events.contains_mock_science() or args.referee_backend == "mock",
         "generated_at_utc": _utc_now_iso(),
         "task_id": task.task_id,
         "actor": "Referee",
@@ -4784,7 +5198,17 @@ def cmd_referee_task(args: argparse.Namespace) -> int:
         "calibrated": _referee_family_calibrated(output_repo, outcome.referee_family),
         "invocation_journaled": isinstance(invocation_event, dict),
     }
-    _write_json(report_path, report)
+    if outcome.binding is not None:
+        report["binding"] = outcome.binding
+    report["host_configuration"] = outcome.host_configuration
+    report["transcript"] = outcome.transcript
+    report["worker_transcript"] = worker_transcript_source
+    _write_json(report_path, _redact_host_paths(report, repo))
+    if report_root != output_repo:
+        (report_root / ".gitignore").write_text("*\n", encoding="utf-8")
+        swarm_events.append_event(output_repo, {"event": "referee_outputs_persisted", "task_id": task.task_id,
+            "sha256s": {(REFEREE_REPORT_DIR / report_path.name).as_posix(): hashlib.sha256(report_path.read_bytes()).hexdigest()}},
+            actor_session=_ACTOR_SESSION_ID)
 
     if validation_failures:
         for failure in validation_failures:
@@ -4893,8 +5317,104 @@ def cmd_referee_task(args: argparse.Namespace) -> int:
     return 1 if blocking else 0
 
 
+def _referee_report_paths(repo: Path, task_id: str) -> list[Path]:
+    return sorted(_matching_task_jsons(repo / REFEREE_REPORT_DIR, task_id)
+                  + _matching_task_jsons(repo / REFEREE_PENDING_DIR / REFEREE_REPORT_DIR, task_id),
+                  key=lambda path: path.name)
+
+
+def _owner_record_digest(record: dict) -> str:
+    facts = {key: value for key, value in record.items()
+             if key not in {"ts_utc", "schema_version", "actor_session", "contains_mock_science", "owner_record_sha256"}}
+    return hashlib.sha256(json.dumps(facts, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _owner_records(repo: Path, name: str) -> list[dict]:
+    events, malformed = swarm_events.read_events(repo)
+    trusted = _trusted_integration_branch(repo)
+    return [] if malformed else [event for event in events
+        if event.get("event") == name and event.get("actor") == "HumanOwner"
+        and event.get("emitted_by") == "swarm.py " + name.replace("_", "-")
+        and event.get("control_plane_branch") == trusted and event.get("human_id")
+        and event.get("owner_record_sha256") == _owner_record_digest(event)]
+
+
+def _advisory_setting(repo: Path) -> dict | None:
+    records = _owner_records(repo, "referee_advisory")
+    return records[-1] if records and records[-1].get("enabled") is True else None
+
+
+def _merge_approval_binding(repo: Path, context: dict) -> dict:
+    path, _ = _latest_approving_review(context) or (None, None)
+    if path is None:
+        raise SystemExit("approve_merge_requires_judge_approval")
+    branch = context["branch"]
+    review = subprocess.run(["git", "show", f"{branch}:{path.relative_to(context['worktree']).as_posix()}"],
+                            cwd=repo, capture_output=True, check=True).stdout
+    return {"task_id": context["task_id"],
+            "branch_tip_sha": _run(["git", "rev-parse", branch], cwd=repo, capture=True, check=True).stdout.strip(),
+            "review_sha256": hashlib.sha256(review).hexdigest()}
+
+
+def _merge_owner_approval(repo: Path, context: dict) -> dict | None:
+    binding = _merge_approval_binding(repo, context)
+    path, _ = _latest_approving_review(context)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != binding["review_sha256"]:
+        return None
+    return next((event for event in reversed(_owner_records(repo, "approve_merge"))
+                 if all(event.get(key) == value for key, value in binding.items())), None)
+
+
+def cmd_owner_record(args: argparse.Namespace) -> int:
+    repo = _repo_root()
+    branch = _git_current_branch(repo)
+    if _is_linked_worktree(repo) or branch != _trusted_integration_branch(repo):
+        raise SystemExit(f"{args.cmd.replace('-', '_')}_requires_main_integration_checkout")
+    if not args.human_id.strip() or (args.cmd != "approve-merge" and not args.reason.strip()):
+        raise SystemExit("owner_identity_and_reason_required")
+    record = {"event": args.cmd.replace("-", "_"), "emitted_by": "swarm.py " + args.cmd,
+              "actor": "HumanOwner", "control_plane_branch": branch,
+              "human_id": args.human_id.strip(), "reason": args.reason.strip()}
+    if args.cmd == "approve-merge":
+        context = _task_branch_contexts(repo).get(args.task_id)
+        if context is None:
+            raise SystemExit("approve_merge_task_branch_missing")
+        record.update(_merge_approval_binding(repo, context))
+        path, _ = _latest_approving_review(context)
+        if hashlib.sha256(path.read_bytes()).hexdigest() != record["review_sha256"]:
+            raise SystemExit("approve_merge_review_worktree_differs")
+        if args.expect_tip and args.expect_tip != record["branch_tip_sha"]:
+            raise SystemExit("approve_merge_tip_changed")
+    elif args.cmd == "referee-advisory":
+        record["enabled"] = not args.off
+    elif args.cmd == "attest-release":
+        contract = load_framework_contract(repo)
+        advisory = {}
+        for path in sorted(contract.judge_review_dir.glob("*.json")):
+            committed = _run(["git", "show", f"HEAD:{path.relative_to(repo).as_posix()}"],
+                             cwd=repo, capture=True, check=False)
+            if committed.returncode != 0:
+                continue
+            review = json.loads(committed.stdout)
+            if review.get("referee_authority") == "advisory":
+                advisory[review["task"]["task_id"]] = review["manifest_sha256"]
+        selected = set(advisory) if args.all_advisory else set(args.tasks)
+        if not selected or selected - advisory.keys():
+            raise SystemExit("attest_release_requires_advisory_tasks")
+        for task_id in selected:
+            path, _ = _latest_referee_run_manifest(contract, task_id)
+            if hashlib.sha256(path.read_bytes()).hexdigest() != advisory[task_id]:
+                raise SystemExit(f"attest_release_stale_review:{task_id}")
+        record["run_manifest_sha256s"] = {task_id: advisory[task_id] for task_id in sorted(selected)}
+    record = _redact_host_paths(record, repo)
+    record["owner_record_sha256"] = _owner_record_digest(record)
+    swarm_events.append_event(repo, record, actor_session=_ACTOR_SESSION_ID)
+    print(json.dumps(record, indent=2, sort_keys=True))
+    return 0
+
+
 def _latest_referee_report(repo: Path, task_id: str) -> tuple[Path, dict[str, object]] | None:
-    paths = _matching_task_jsons(repo / REFEREE_REPORT_DIR, task_id)
+    paths = _referee_report_paths(repo, task_id)
     for path in reversed(paths):
         try:
             payload = json.loads(_read_text(path))
@@ -4914,7 +5434,7 @@ def _referee_family_votes(
 ) -> dict[str, tuple[Path, dict[str, object]]]:
     """Return at most one (the latest) vote per family for one artifact run."""
     votes: dict[str, tuple[Path, dict[str, object]]] = {}
-    for path in reversed(_matching_task_jsons(repo / REFEREE_REPORT_DIR, task_id)):
+    for path in reversed(_referee_report_paths(repo, task_id)):
         try:
             payload = json.loads(_read_text(path))
         except (OSError, json.JSONDecodeError):
@@ -5058,7 +5578,10 @@ def cmd_referee_waiver(args: argparse.Namespace) -> int:
     task = _resolve_runtime_task(tasks, quarantined, args.task)
     if not _task_is_manuscript_surface(task):
         raise SystemExit(f"referee_waiver_not_manuscript_surface:{task.task_id}")
-    waiver = {"human_id": human_id, "reason": reason}
+    # Bind the exact pair that the journal writer will retain.
+    waiver = _redact_host_paths(
+        _redact_host_paths({"human_id": human_id, "reason": reason}, repo), _science_event_repo(repo)
+    )
     manifest_path, manifest = _latest_referee_run_manifest(contract, task.task_id)
     result = manifest.get("result") if isinstance(manifest.get("result"), dict) else {}
     if result.get("status") != "ok":
@@ -5105,6 +5628,7 @@ def _referee_review_failures(
     repo: Path,
     task: Task,
     run_manifest_path: Path | None,
+    evidence: dict | None = None,
 ) -> list[str]:
     # Optional reports on S-tier / otherwise out-of-scope tasks never become
     # latent review requirements after a rerun. Scope is the first predicate.
@@ -5147,9 +5671,35 @@ def _referee_review_failures(
         return ["referee_required_missing"]
     failures: list[str] = []
     authoring_families: set[str] = set()
-    for family, (_, report) in sorted(votes.items()):
+    manifest = json.loads(run_manifest_path.read_text()) if run_manifest_path is not None and run_manifest_path.is_file() else {}
+    executor = manifest.get("executor", {})
+    live_run = executor.get("tool") != "mock" and manifest.get("contains_mock_science") is not True
+    if _executor_authoring_family(executor) is None:
+        failures.append("referee_authoring_family_unknown")
+    setting = _advisory_setting(evidence_repo)
+    if evidence is not None:
+        evidence.update(referee_authority="gating", referee_reports={})
+    events, _ = swarm_events.read_events(evidence_repo)
+    for family, (path, report) in sorted(votes.items()):
+        report_rel = (REFEREE_REPORT_DIR / path.name).as_posix()
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if evidence is not None:
+            evidence["referee_reports"][report_rel] = digest
+        if REFEREE_PENDING_DIR in path.relative_to(evidence_repo).parents and not any(
+            event.get("event") == "referee_outputs_persisted"
+            and event.get("task_id") == task.task_id and event.get("sha256s", {}).get(report_rel) == digest
+            for event in events
+        ):
+            failures.append(f"referee_report_hash_unjournaled:{family}")
+        if report.get("backend") not in {"live", "mock"}:
+            failures.append(f"referee_backend_kind_invalid:{family}")
+        if live_run and (report.get("backend") == "mock" or report.get("contains_mock_science") is True):
+            failures.append(f"referee_mock_report_for_live_run:{family}")
         if not _referee_family_calibrated(evidence_repo, family):
-            failures.append(f"referee_panel_uncalibrated:{family}")
+            if setting is None:
+                failures.append(f"referee_panel_uncalibrated:{family}")
+            elif evidence is not None:
+                evidence.update(referee_authority="advisory", referee_advisory_setting=setting["owner_record_sha256"])
         if report.get("valid") is not True:
             failures.append(f"referee_report_invalid:{family}")
         report_run_sha = report.get("run_manifest_sha256")
@@ -6205,6 +6755,7 @@ def _persist_projection_changes(
     message: str,
     strict: bool,
     push: bool = True,
+    extra_paths: Iterable[str] = (),
 ) -> bool:
     owned_paths = sorted(
         {
@@ -6213,6 +6764,7 @@ def _persist_projection_changes(
             for path in _projection_paths_for_filename(filename)
         }
     )
+    owned_paths = sorted(set(owned_paths) | set(extra_paths))
     owned_paths = [
         path
         for path in owned_paths
@@ -6300,11 +6852,14 @@ def _supervisor_run_namespace(args: argparse.Namespace, task_id: str, repair_con
         skip_executor=False,
         record_session=False,
         force_deps=False,
-        max_worker_seconds=int(getattr(args, "max_worker_seconds", 0)),
+        max_worker_seconds=getattr(args, "max_worker_seconds", None),
+        no_worker_timeout=bool(getattr(args, "no_worker_timeout", False)),
+        confinement_evidence=getattr(args, "confinement_evidence", None),
         repair_context=repair_context,
         create_pr=False,
         final_state="ready_for_review",
         supervisor_managed=True,
+        contains_mock_science=swarm_events.contains_mock_science(),
     )
 
 
@@ -6352,12 +6907,13 @@ def _usage_records(repo: Path) -> tuple[float | None, int]:
     values: list[float] = []
     for payload in manifests_by_run.values():
         usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
-        value = usage.get("estimated_cost_usd")
+        value = usage.get("cost_usd")
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             values.append(float(value))
     return (sum(values), len(values)) if values else (None, 0)
 
 
+@_science_run
 def cmd_tick(args: argparse.Namespace) -> int:
     repo = _repo_root()
     contract = load_framework_contract(repo)
@@ -6404,6 +6960,7 @@ def cmd_tick(args: argparse.Namespace) -> int:
         "selected": [task.task_id for task in selected],
         "skipped": plan_skipped,
         "dry_run": bool(args.dry_run),
+        "contains_mock_science": swarm_events.contains_mock_science(),
     }
 
     if args.dry_run or not selected:
@@ -6530,7 +7087,7 @@ def cmd_tick(args: argparse.Namespace) -> int:
             "--base-branch",
             args.base_branch,
             "--executor-backend",
-            getattr(args, "executor_backend", "codex"),
+            getattr(args, "executor_backend", None) or _task_frontmatter(task).get("executor_backend", "codex"),
             "--codex-sandbox",
             args.codex_sandbox,
             "--final-state",
@@ -6538,10 +7095,16 @@ def cmd_tick(args: argparse.Namespace) -> int:
         ]
         if args.unattended:
             command.append("--unattended")
+        if swarm_events.contains_mock_science():
+            command.append("--contains-mock-science")
         if args.codex_model:
             command.extend(["--codex-model", args.codex_model])
-        if args.max_worker_seconds:
+        if args.max_worker_seconds is not None:
             command.extend(["--max-worker-seconds", str(args.max_worker_seconds)])
+        if getattr(args, "no_worker_timeout", False):
+            command.append("--no-worker-timeout")
+        if getattr(args, "confinement_evidence", None):
+            command.extend(["--confinement-evidence", str(args.confinement_evidence.resolve())])
         if args.create_pr:
             command.append("--create-pr")
 
@@ -6583,6 +7146,8 @@ def _merge_journal_records(repo: Path, task_id: str) -> tuple[dict | None, dict 
         if event.get("event") == "merge_started":
             started = event
             verified = None
+        elif event.get("event") == "merge_done_candidate" and started is not None:
+            started = {**started, "done_commit_sha": event.get("post_merge_sha")}
         elif event.get("event") == "merge_verified":
             verified = event
     return started, verified
@@ -6738,6 +7303,7 @@ def _step_reap(args: argparse.Namespace) -> dict[str, object]:
         released.append(task_id)
         return True
 
+    branch_contexts = _task_branch_contexts(repo) if expired else {}
     for task_id, claim in sorted(claims.items()):
         task = tasks.get(task_id)
         action = expired.get(task_id)
@@ -6769,6 +7335,14 @@ def _step_reap(args: argparse.Namespace) -> dict[str, object]:
             _release(task_id, action.sha, action.lease_id, action.reason)
             continue
 
+        # The base projection says active, but the task's own worktree branch may already
+        # have reached review (an attended run waits for the owner between cycles): that
+        # branch state is preserved, never reopened on the base.
+        branch_task = branch_contexts.get(task_id, {}).get("task") if task.state == "active" else None
+        if isinstance(branch_task, Task) and branch_task.state in {
+            "ready_for_review", "approved_pending_merge", "integration_ready", "blocked", "done"
+        }:
+            task = branch_task
         if task.state != "active":
             # blocked keeps its @human hold; ready_for_review keeps its
             # approval; integration_ready keeps its interface state — the
@@ -7089,6 +7663,14 @@ def _step_judge(
                 )
 
     for task_id, context in sorted(contexts.items()):
+        # An approving review already covering the tip parent remains current
+        # while the owner considers approval.
+        approval = _latest_approving_review(context)
+        if approval:
+            parent = _run(["git", "rev-parse", f"{context['branch']}^"],
+                          cwd=repo, capture=True, check=False).stdout.strip()
+            if approval[1].get("reviewed_branch_sha") == parent:
+                continue
         contract = context["contract"]
         manifest = context["manifest"]
         assert isinstance(contract, FrameworkContract)
@@ -7172,7 +7754,7 @@ def _referee_output_paths_from_stdout(stdout: str, task_id: str) -> list[str]:
     paths: list[str] = []
     report = payload.get("report")
     if isinstance(report, str):
-        normalized = _normalize_repo_relative_path(report)
+        normalized = _normalize_repo_relative_path(report).removeprefix(REFEREE_PENDING_DIR.as_posix() + "/")
         if (
             Path(normalized).parent.as_posix() == REFEREE_REPORT_DIR.as_posix()
             and Path(normalized).name.startswith(f"{task_id}_")
@@ -7211,12 +7793,15 @@ def _persist_referee_outputs(
         raise SystemExit(
             f"referee_output_root_wrong_branch:{_git_current_branch(repo)}!={base_branch}"
         )
-    missing = [path for path in paths if not (repo / path).is_file()]
+    missing = [path for path in paths if not (repo / path).is_file()
+               and not (repo / REFEREE_PENDING_DIR / path).is_file()]
     if missing:
         raise SystemExit("referee_output_missing:" + ",".join(missing))
     for raw_path in paths:
         path = repo / raw_path
-        if path.parent != repo / REFEREE_REPORT_DIR:
+        if not path.is_file():
+            path = repo / REFEREE_PENDING_DIR / raw_path
+        if Path(raw_path).parent != REFEREE_REPORT_DIR:
             continue
         try:
             report = json.loads(_read_text(path))
@@ -7236,6 +7821,22 @@ def _persist_referee_outputs(
             )
         ):
             raise SystemExit(f"referee_output_unjournaled:{raw_path}")
+    sha256s = {}
+    for raw_path in paths:
+        if Path(raw_path).parent != REFEREE_REPORT_DIR:
+            continue
+        source = repo / raw_path
+        pending = repo / REFEREE_PENDING_DIR / raw_path
+        if source.is_file():
+            pending.parent.mkdir(parents=True, exist_ok=True)
+            (repo / REFEREE_PENDING_DIR / ".gitignore").write_text("*\n", encoding="utf-8")
+            source.replace(pending)
+        sha256s[raw_path] = hashlib.sha256(pending.read_bytes()).hexdigest()
+    swarm_events.append_event(repo, {"event": "referee_outputs_persisted", "task_id": task_id,
+                                    "paths": sorted(sha256s), "sha256s": sha256s}, actor_session=_ACTOR_SESSION_ID)
+    paths = [path for path in paths if path not in sha256s and path != PLAN_APPROVAL_PENDING_PATH.as_posix()]
+    if not paths:
+        return True
     staged_before_cp = _run(
         ["git", "diff", "--cached", "--name-only"],
         cwd=repo,
@@ -7335,7 +7936,7 @@ def _step_referee(
             ] if isinstance(panel, list) else []
             manifest = context.get("manifest")
             executor = manifest.get("executor") if isinstance(manifest, dict) and isinstance(manifest.get("executor"), dict) else {}
-            authoring_family = _referee_family(executor.get("tool"))
+            authoring_family = _executor_authoring_family(executor)
             eligible = [family for family in configured if family != authoring_family]
             if (
                 _task_is_manuscript_surface(task)
@@ -7443,10 +8044,12 @@ def _latest_approving_review(
         if not _is_valid_review_log(path, task_id, contract.scientific_review_role):
             continue
         try:
-            payload = json.loads(_read_text(path))
+            cp = _run(["git", "show", f"{context['branch']}:{path.relative_to(context['worktree']).as_posix()}"],
+                      cwd=context["worktree"], capture=True, check=False)
+            payload = json.loads(cp.stdout)
         except (OSError, json.JSONDecodeError):
             continue
-        if isinstance(payload, dict):
+        if isinstance(payload, dict) and payload.get("decision", {}).get("outcome") in {"approve", "approved_pending_merge"}:
             return path, payload
     return None
 
@@ -7482,8 +8085,22 @@ def _release_current_claim(
     return result.ok
 
 
+def _active_merge_hold(repo: Path) -> dict | None:
+    events, _ = swarm_events.read_events(repo)
+    clears = _owner_records(repo, "clear_merge_hold")
+    for event in reversed(events):
+        if event in clears:
+            return None
+        if event.get("event") == "merge_state_mismatch":
+            return event
+    return None
+
+
 def _step_merge(args: argparse.Namespace) -> dict[str, object]:
     repo = _repo_root()
+    hold = _active_merge_hold(repo)
+    if hold:
+        return {"merged": [], "refused": [{"task_id": hold["task_id"], "reason": "merge_state_mismatch"}], "reverted": [], "held": True}
     contract = load_framework_contract(repo)
     base_tasks, _ = load_tasks_quarantined(contract)
     inflight = _merge_inflight_task_ids(repo)
@@ -7491,55 +8108,108 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
     merged: list[str] = []
     refused: list[dict[str, str]] = []
     reverted: list[str] = []
+    held = False
 
     for task_id, context in sorted(contexts.items()):
+        branch = context.get("branch")
+        if not isinstance(branch, str):
+            continue
+        pre_step_sha = _git_head_sha(repo)
+        branch_tip_sha = _run(["git", "rev-parse", branch], cwd=repo, capture=True, check=True).stdout.strip()
+        context = dict(context, branch=branch_tip_sha)
         approval = _latest_approving_review(context)
-        if approval is None:
+        if approval is None and task_id not in inflight:
             continue
         base_task = base_tasks.get(task_id)
         if base_task is None or base_task.state == "blocked":
             continue
+
+        def state_mismatch(expected, actual) -> bool:
+            nonlocal held
+            held = True
+            swarm_events.escalate(_science_event_repo(repo), _redact_host_paths({
+                "event": "merge_state_mismatch", "escalation_class": "merge_state_mismatch",
+                "task_id": task_id, "expected": expected, "actual": actual}, repo),
+                actor_session=_ACTOR_SESSION_ID)
+            reason = "dirty_base" if task_id not in inflight and actual.get("dirty") and actual.get("head") == pre_step_sha else "merge_state_mismatch"
+            if reason == "dirty_base": _record_swarm_event(repo, {"event": "merge_skipped_dirty_base", "task_id": task_id, "dirty": actual["dirty"]})
+            refused.append({"task_id": task_id, "reason": reason})
+            return False
+
+        def recovery_safe(expected_heads: set[str | None]) -> bool:
+            current_head = _git_head_sha(repo)
+            copied_reports = approval[1].get("referee_reports", {}) if approval else {}
+            status = _run(["git", "status", "--porcelain", "-z", "-uall"], cwd=repo, capture=True, check=True)
+            dirty = []
+            for line in filter(None, status.stdout.split("\0")):
+                path = line[3:]
+                if swarm_events.is_kernel_runtime_path(repo, path):
+                    continue
+                source, copied = repo / REFEREE_PENDING_DIR / path, repo / path
+                if (path in copied_reports and Path(path).parent == REFEREE_REPORT_DIR
+                        and Path(path).name.startswith(task_id + "_")
+                        and (line[:2] == "??" or (line[0] in "AM" and line[1] == " "))
+                        and source.is_file() and copied.is_file() and not copied.is_symlink()
+                        and copied.read_bytes() == source.read_bytes()
+                        and hashlib.sha256(copied.read_bytes()).hexdigest() == copied_reports[path]):
+                    continue
+                dirty.append(line)
+            if current_head and current_head in expected_heads and not dirty:
+                return True
+            return state_mismatch({"head": sorted(sha for sha in expected_heads if sha), "dirty": []}, {"head": current_head, "dirty": dirty})
+
+        if task_id not in inflight and not recovery_safe({pre_step_sha}): break
+        started, _ = _merge_journal_records(repo, task_id)
+        recovery_tip = (started or {}).get("tip_sha")
+        if task_id in inflight:
+            try:
+                review_blob = _run(["git", "show", f"{started['tip_sha']}:{started['review_path']}"],
+                                   cwd=repo, capture=True, check=True).stdout
+                review = json.loads(review_blob)
+                if (started["referee_authority"], started["review_sha256"]) != (review["referee_authority"], hashlib.sha256(review_blob.encode()).hexdigest()):
+                    raise ValueError("review_binding_mismatch")
+                _run(["git", "cat-file", "-e", f"{started['pre_merge_sha']}^{{commit}}"], cwd=repo, capture=True, check=True)
+                if started.get("attended") or started.get("owner_record_sha256") or not args.unattended:
+                    if not any(e["owner_record_sha256"] == started["owner_record_sha256"]
+                        and e.get("task_id") == task_id and e.get("branch_tip_sha") == recovery_tip
+                        and e.get("review_sha256") == started["review_sha256"]
+                        for e in _owner_records(repo, "approve_merge")): raise ValueError("owner_mismatch")
+                for raw_path, digest in review.get("referee_reports", {}).items():
+                    source = repo / REFEREE_PENDING_DIR / raw_path
+                    if (Path(raw_path).parent != REFEREE_REPORT_DIR
+                            or not Path(raw_path).name.startswith(task_id + "_")
+                            or not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest() != digest):
+                        raise ValueError(f"referee_report_binding_invalid:{raw_path}")
+            except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as exc:
+                state_mismatch(started, {"error": str(exc)})
+                break
+            context["branch"] = branch_tip_sha = recovery_tip
+            approval = (context["worktree"] / started["review_path"], review)
         if base_task.state == "done":
             if task_id in inflight:
                 started_event, verified_event = _merge_journal_records(repo, task_id)
                 if verified_event is None:
-                    # a crash raced the durable verification record: never
-                    # push an unverified base — revert to the RECORDED
-                    # pre-merge sha and block (Codex F4b).
-                    recorded_pre = (started_event or {}).get("pre_merge_sha")
-                    if isinstance(recorded_pre, str) and recorded_pre:
-                        _run(["git", "reset", "--hard", recorded_pre], cwd=repo, check=True)
-                    _record_swarm_event(
-                        repo,
-                        {
-                            "event": "merge_reverted",
-                            "task_id": task_id,
-                            "cause": "done_without_merge_verified",
-                            "pre_merge_sha": recorded_pre,
-                        },
-                        escalation=True,
-                    )
-                    _block_base_task(
-                        repo=repo,
-                        contract=contract,
-                        args=args,
-                        task_id=task_id,
-                        note="@human Merge recovery: done recorded without a durable verification record; base reverted.",
-                        message=f"{task_id}: block unverified merge recovery",
-                    )
-                    reverted.append(task_id)
-                    base_tasks, _ = load_tasks_quarantined(contract)
+                    state_mismatch({"merge_verified": "required"}, {"merge_verified": None})
+                    break
+                if not recovery_safe({verified_event.get("post_merge_sha")}):
+                    break
+                if args.unattended and approval[1].get("referee_authority") == "advisory":
+                    _record_swarm_event(repo, {"event": "merge_refused_advisory", "task_id": task_id,
+                        "escalation_class": "advisory_requires_owner"}, escalation=True)
+                    refused.append({"task_id": task_id, "reason": "advisory_requires_owner"})
                     continue
                 _git_push(
                     cwd=repo,
                     remote=args.remote,
-                    ref=args.base_branch,
+                    ref=f"{verified_event['post_merge_sha']}:refs/heads/{args.base_branch}",
                     set_upstream=False,
                     strict=True,
+                    lease=f"{args.base_branch}:{verified_event['pre_merge_sha']}",
                 )
                 _record_swarm_event(
                     repo,
-                    {"event": "task_done", "task_id": task_id, "recovered": True},
+                    {"event": "task_done", "task_id": task_id, "recovered": True,
+                     **{key: started_event[key] for key in ("attended", "human_id") if key in started_event}},
                 )
                 _release_current_claim(
                     repo=repo,
@@ -7550,87 +8220,32 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                 merged.append(task_id)
             continue
 
-        # Claude adversary #1: a crash BETWEEN ff-merge and verification
-        # leaves the branch already merged while the task is still
-        # ready_for_review. Detect it (branch tip is an ancestor of base
-        # HEAD but differs from it or the journal shows an unverified
-        # merge_started) and verify-or-revert from the RECORDED pre-merge
-        # sha — never recompute it from the already-moved HEAD.
-        branch_name = context.get("branch")
-        if isinstance(branch_name, str):
-            branch_tip_cp = _run(
-                ["git", "rev-parse", "--verify", "--quiet", branch_name],
-                cwd=repo,
-                capture=True,
-                check=False,
-            )
-            branch_tip = branch_tip_cp.stdout.strip() if branch_tip_cp.returncode == 0 else None
-            head_sha = _git_head_sha(repo)
-            if (
-                branch_tip
-                and head_sha
-                and task_id in inflight
-                and _run(
-                    ["git", "merge-base", "--is-ancestor", branch_tip, head_sha],
-                    cwd=repo,
-                    capture=True,
-                    check=False,
-                ).returncode
-                == 0
-            ):
-                started_event, verified_event = _merge_journal_records(repo, task_id)
-                recorded_pre = (started_event or {}).get("pre_merge_sha")
-                if verified_event is None and isinstance(recorded_pre, str) and recorded_pre:
-                    quality_command = [sys.executable, "scripts/quality_gates.py"]
-                    if base_task.task_kind is not None:
-                        quality_command.extend(["--task-kind", base_task.task_kind])
-                    quality_cp = _run(
-                        quality_command,
-                        cwd=repo,
-                        capture=True,
-                        check=False,
-                        timeout_seconds=max(30, contract.gate_timeout_seconds * 2),
-                    )
-                    if quality_cp.returncode != 0:
-                        _run(["git", "reset", "--hard", recorded_pre], cwd=repo, check=True)
-                        _record_swarm_event(
-                            repo,
-                            {
-                                "event": "merge_reverted",
-                                "task_id": task_id,
-                                "cause": "crash_recovery_verification_failed",
-                                "pre_merge_sha": recorded_pre,
-                            },
-                            escalation=True,
-                        )
-                        _block_base_task(
-                            repo=repo,
-                            contract=contract,
-                            args=args,
-                            task_id=task_id,
-                            note="@human Merge recovery: post-merge verification failed after a crash; base reverted to the recorded pre-merge sha.",
-                            message=f"{task_id}: block reverted crash merge",
-                        )
-                        reverted.append(task_id)
-                        base_tasks, _ = load_tasks_quarantined(contract)
-                        continue
-                    swarm_events.append_event(
-                        repo,
-                        {
-                            "event": "merge_verified",
-                            "task_id": task_id,
-                            "pre_merge_sha": recorded_pre,
-                            "post_merge_sha": head_sha,
-                            "recovered": True,
-                        },
-                        actor_session=_ACTOR_SESSION_ID,
-                    )
-                    # fall through: the normal path's ff-merge is now a no-op
-                    # and promotion proceeds under the verified record
+        if task_id in inflight and not recovery_safe({recovery_tip, started.get("pre_merge_sha")}):
+            break
+        recovering = task_id in inflight and _run(
+            ["git", "merge-base", "--is-ancestor", context["branch"], "HEAD"],
+            cwd=repo, capture=True, check=False).returncode == 0
+
+        if recovering:
+            recorded_pre = (started or {}).get("pre_merge_sha")
+            if not isinstance(recorded_pre, str) or not recorded_pre:
+                raise SystemExit("merge_precondition_missing_base_sha")
+            if not recovery_safe({recovery_tip}):
+                break
+            for raw_path in approval[1].get("referee_reports", {}):
+                if (Path(raw_path).parent == REFEREE_REPORT_DIR
+                        and Path(raw_path).name.startswith(task_id + "_") and (repo / raw_path).is_file()):
+                    _run(["git", "add", "--", raw_path], cwd=repo, check=True)
+            _run(["git", "reset", "--hard", recorded_pre], cwd=repo, check=True)
+            _record_swarm_event(repo, {"event": "merge_reverted", "task_id": task_id,
+                "pre_merge_sha": recorded_pre, "cause": "interrupted_merge_recheck"})
+            recovering = False
+            pre_step_sha = recorded_pre
+        # Recovery has restored the base; subsequent checks belong to a fresh merge.
+        inflight.discard(task_id)
 
         manifest_path = context.get("manifest_path")
         manifest = context.get("manifest")
-        branch = context.get("branch")
         branch_task = context.get("task")
         review_path, review = approval
         review_task = review.get("task") if isinstance(review.get("task"), dict) else {}
@@ -7647,13 +8262,24 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             continue
         review_rel = review_path.relative_to(context["worktree"]).as_posix()
         review_in_tip = _run(
-            ["git", "cat-file", "-e", f"{branch}:{review_rel}"],
+            ["git", "cat-file", "-e", f"{branch_tip_sha}:{review_rel}"],
             cwd=repo,
             capture=True,
             check=False,
         ).returncode == 0
         if not review_in_tip:
             continue
+
+        owner_approval = _merge_owner_approval(repo, context) if not args.unattended else None
+        if args.unattended and review.get("referee_authority") == "advisory":
+            _record_swarm_event(repo, {"event": "merge_refused_advisory", "task_id": task_id,
+                "escalation_class": "advisory_requires_owner"}, escalation=True)
+            refused.append({"task_id": task_id, "reason": "advisory_requires_owner"})
+            continue
+        if not args.unattended and owner_approval is None:
+            refused.append({"task_id": task_id, "reason": "awaiting_owner_approval"})
+            continue
+        owner = {"attended": True, "human_id": owner_approval["human_id"]} if owner_approval else {}
 
         # Lease fencing binds to the claim COMMIT CHAIN, not the recyclable
         # lease number: the manifest's claim sha must be ancestor-or-equal of
@@ -7735,7 +8361,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             continue
 
         diff_cp = _run(
-            ["git", "diff", "--name-only", f"{args.base_branch}..{branch}"],
+            ["git", "diff", "--name-only", f"{args.base_branch}...{branch_tip_sha}"],
             cwd=repo,
             capture=True,
             check=True,
@@ -7752,7 +8378,10 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             )
             and not _kernel_namespaced_run_path(task_id, path)
         )
-        if protected and branch_task.role != "Operator":
+        if protected and (branch_task.role != "Operator" or any(
+            _path_matches_prefix(path, swarm_events.BINDING_DIRECTORY.as_posix() + "/")
+            for path in protected
+        )):
             _record_swarm_event(
                 repo,
                 {
@@ -7783,12 +8412,11 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
         status_cp = _run(
             ["git", "status", "--porcelain", "-uall"], cwd=repo, capture=True, check=True
         )
-        event_paths = _runtime_event_paths(repo)
         dirty = [
             line
             for line in (status_cp.stdout or "").splitlines()
             if line.strip()
-            and line[3:].strip() not in event_paths
+            and not swarm_events.is_kernel_runtime_path(repo, line[3:].strip())
             # machine-local attestations are operator state, never merge content
             and not line[3:].strip().startswith(".swarm/")
         ]
@@ -7805,17 +8433,14 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
         # the manifest bytes must hash to what the Judge reviewed, and the
         # branch tip must be exactly the review commit atop the reviewed sha
         # (no post-approval commits of any kind).
-        branch_tip_sha = _run(
-            ["git", "rev-parse", branch], cwd=repo, capture=True, check=True
-        ).stdout.strip()
         # every byte the binding trusts comes from the COMMITTED tip, never
         # the mutable worktree
         review_rel2 = review_path.relative_to(context["worktree"]).as_posix()
         committed_review_cp = _run(
-            ["git", "show", f"{branch}:{review_rel2}"], cwd=repo, capture=True, check=False
+            ["git", "show", f"{branch_tip_sha}:{review_rel2}"], cwd=repo, capture=True, check=False
         )
         committed_manifest_cp = _run(
-            ["git", "show", f"{branch}:{manifest_rel}"], cwd=repo, capture=True, check=False
+            ["git", "show", f"{branch_tip_sha}:{manifest_rel}"], cwd=repo, capture=True, check=False
         )
         if committed_review_cp.returncode != 0 or committed_manifest_cp.returncode != 0:
             continue
@@ -7830,7 +8455,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             committed_manifest_cp.stdout.encode("utf-8")
         ).hexdigest()
         tip_parent = _run(
-            ["git", "rev-parse", f"{branch}^"], cwd=repo, capture=True, check=False
+            ["git", "rev-parse", f"{branch_tip_sha}^"], cwd=repo, capture=True, check=False
         ).stdout.strip()
         binding_failure: str | None = None
         committed_review_sha256 = hashlib.sha256(
@@ -7852,6 +8477,17 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             # without a matching journal record was not written by any judge
             # this control plane ran
             binding_failure = "review_not_journal_backed"
+        report_paths = list(review.get("referee_reports", {}))
+        for raw_path, digest in review.get("referee_reports", {}).items():
+            source = repo / REFEREE_PENDING_DIR / raw_path
+            if not source.is_file():
+                source = repo / raw_path
+            if (Path(raw_path).parent != REFEREE_REPORT_DIR
+                    or not Path(raw_path).name.startswith(task_id + "_")
+                    or not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest() != digest):
+                binding_failure = "referee_report_binding_invalid"
+                break
+
         if binding_failure is not None:
             _record_swarm_event(
                 repo,
@@ -7900,12 +8536,10 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
         log_rel = commands_block2.get("executor_log_path")
         log_sha = commands_block2.get("executor_log_sha256")
         if manifest.get("provenance_class") == "executor_run":
-            if not isinstance(log_rel, str) or not isinstance(log_sha, str):
-                recheck_failures.append("executor_log_binding_missing")
-            else:
-                log_path = worktree_path / log_rel
-                if not log_path.is_file() or hashlib.sha256(log_path.read_bytes()).hexdigest() != log_sha:
-                    recheck_failures.append("executor_log_binding_failed")
+            try:
+                _read_run_transcript(worktree_path, manifest)
+            except ValueError as exc:
+                recheck_failures.append(str(exc))
 
         base_ref = _resolve_base_ref_for_diff(cwd=worktree_path, base_branch=args.base_branch, remote=args.remote)
         task_file_rel = branch_task.path.relative_to(worktree_path).as_posix()
@@ -7931,7 +8565,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                 if not ok:
                     recheck_failures.append(f"ownership_violation:{changed}:{reason}")
             tip_cp = _run(
-                ["git", "show", "--name-only", "--pretty=format:", branch],
+                ["git", "show", "--name-only", "--pretty=format:", branch_tip_sha],
                 cwd=worktree_path,
                 capture=True,
                 check=False,
@@ -7967,7 +8601,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
 
         # F5: cross-supervisor safety — the local base must equal the remote
         # tip before we move it (the CAS push below enforces it again).
-        if _git_remote_exists(repo, args.remote):
+        if not recovering and _git_remote_exists(repo, args.remote):
             _run(["git", "fetch", args.remote, args.base_branch], cwd=repo, check=False)
             remote_tip = _run(
                 ["git", "rev-parse", f"{args.remote}/{args.base_branch}"],
@@ -7990,31 +8624,41 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                 refused.append({"task_id": task_id, "reason": "base_divergence"})
                 continue
 
-        pre_merge_sha = _git_head_sha(repo)
-        if pre_merge_sha is None:
+        pre_merge_sha = started.get("pre_merge_sha") if task_id in inflight and started else pre_step_sha
+        if not isinstance(pre_merge_sha, str) or not pre_merge_sha:
             raise SystemExit("merge_precondition_missing_base_sha")
+        if not recovery_safe({pre_merge_sha}): break
         # F9: the durable intent record FAILS CLOSED — no record, no merge.
         swarm_events.append_event(
             repo,
             {
                 "event": "merge_started",
+                **owner,
                 "task_id": task_id,
                 "branch": branch,
+                "tip_sha": branch_tip_sha,
+                "review_path": review_rel, "review_sha256": committed_review_sha256,
+                "referee_authority": review.get("referee_authority"),
+                **({"owner_record_sha256": owner_approval["owner_record_sha256"]} if owner_approval else {}),
                 "pre_merge_sha": pre_merge_sha,
             },
             actor_session=_ACTOR_SESSION_ID,
         )
         merge_cp = _run(
-            ["git", "merge", "--ff-only", branch],
+            ["git", "merge", "--ff-only", branch_tip_sha],
             cwd=repo,
             capture=True,
             check=False,
         )
-        if merge_cp.returncode != 0:
+        merge_failure = "non_ff" if merge_cp.returncode != 0 else (
+            "tip_mismatch" if _git_head_sha(repo) != branch_tip_sha else None)
+        if not recovery_safe({pre_merge_sha if merge_failure == "non_ff" else branch_tip_sha}):
+            break
+        if merge_failure:
             _record_swarm_event(
                 repo,
                 {
-                    "event": "merge_refused_non_ff",
+                    "event": "merge_refused_non_ff" if merge_failure == "non_ff" else "merge_reverted",
                     "task_id": task_id,
                     "branch": branch,
                 },
@@ -8025,10 +8669,11 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                 contract=contract,
                 args=args,
                 task_id=task_id,
-                note="@human Merge refused: task branch is not fast-forwardable.",
+                note=("@human Merge refused: task branch is not fast-forwardable." if merge_failure == "non_ff"
+                      else "@human Merge refused: fast-forward reached an unexpected HEAD."),
                 message=f"{task_id}: block non-ff merge",
             )
-            refused.append({"task_id": task_id, "reason": "non_ff"})
+            refused.append({"task_id": task_id, "reason": merge_failure})
             base_tasks, _ = load_tasks_quarantined(contract)
             continue
 
@@ -8039,6 +8684,51 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
         merged_task = _resolve_runtime_task(merged_tasks, merged_quarantined, task_id)
         filename = merged_task.path.name
         _move_task_to_state_projection(repo, merged_task)
+
+        merged_tasks, merged_quarantined = load_tasks_quarantined(merged_contract)
+        merged_task = _resolve_runtime_task(merged_tasks, merged_quarantined, task_id)
+        _update_task_status_and_notes(
+            task_path=merged_task.path,
+            new_state="done",
+            note_line=(
+                "Judge approved; supervisor merge candidate includes referee reports and disclosure."
+            ),
+        )
+        done_task = load_task(merged_task.path, merged_contract)
+        _move_task_to_state_projection(repo, done_task)
+        for raw_path in report_paths:
+            source = repo / REFEREE_PENDING_DIR / raw_path
+            destination = repo / raw_path
+            if source.is_file():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(source.read_bytes())
+        import generate_disclosure
+        generate_disclosure.generate_disclosure(repo, Path("reports/paper/disclosure.md"), release=False)
+        _persist_projection_changes(
+            repo=repo,
+            remote=args.remote,
+            base_branch=args.base_branch,
+            filenames=[filename],
+            extra_paths=report_paths + ["reports/paper/disclosure.md"],
+            message=f"{task_id}: done",
+            strict=True,
+            push=False,
+        )
+        post_merge_sha = _git_head_sha(repo)
+
+        swarm_events.append_event(repo, {"event": "merge_done_candidate", "task_id": task_id,
+            "post_merge_sha": post_merge_sha}, actor_session=_ACTOR_SESSION_ID)
+
+        # Keep the remote lease held until publication; the offline drift gate
+        # must not see a local claim on the done candidate being verified.
+        claim_ref = f"refs/swarm/claims/{task_id}"
+        local_claim = _run(["git", "rev-parse", "--verify", "--quiet", claim_ref],
+                           cwd=repo, capture=True, check=False)
+        if local_claim.returncode == 0:
+            claim_sha = local_claim.stdout.strip()
+            _run(["git", "update-ref", "-d", claim_ref, claim_sha], cwd=repo, check=True)
+            swarm_events.append_event(repo, {"event": "merge_local_claim_removed", "task_id": task_id,
+                "ref": claim_ref, "sha": claim_sha}, actor_session=_ACTOR_SESSION_ID)
 
         quality_command = [sys.executable, "scripts/quality_gates.py"]
         if merged_task.task_kind is not None:
@@ -8065,20 +8755,8 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             # F6: the reset target is the sha THIS step recorded, and the tip
             # must still be the merge this step created — anything else means
             # concurrent movement and demands a human, not a reset.
-            current_head = _git_head_sha(repo)
-            if current_head != post_merge_sha:
-                _record_swarm_event(
-                    repo,
-                    {
-                        "event": "merge_revert_refused_concurrent_movement",
-                        "task_id": task_id,
-                        "expected": post_merge_sha,
-                        "actual": current_head,
-                    },
-                    escalation=True,
-                )
-                refused.append({"task_id": task_id, "reason": "concurrent_base_movement"})
-                continue
+            if not recovery_safe({post_merge_sha}):
+                break
             _run(["git", "reset", "--hard", pre_merge_sha], cwd=repo, check=True)
             _record_swarm_event(
                 repo,
@@ -8118,27 +8796,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             actor_session=_ACTOR_SESSION_ID,
         )
 
-        merged_tasks, merged_quarantined = load_tasks_quarantined(merged_contract)
-        merged_task = _resolve_runtime_task(merged_tasks, merged_quarantined, task_id)
-        _update_task_status_and_notes(
-            task_path=merged_task.path,
-            new_state="done",
-            note_line=(
-                "Supervisor merge queue passed quality_gates.py and the pinned "
-                "task gates; claim released."
-            ),
-        )
-        done_task = load_task(merged_task.path, merged_contract)
-        _move_task_to_state_projection(repo, done_task)
-        _persist_projection_changes(
-            repo=repo,
-            remote=args.remote,
-            base_branch=args.base_branch,
-            filenames=[filename],
-            message=f"{task_id}: done",
-            strict=True,
-            push=False,
-        )
+        if not recovery_safe({post_merge_sha}): break
         # F5: base advance is a CAS against the sha we verified from — a
         # concurrent supervisor's push loses the race loudly, never silently.
         if _git_remote_exists(repo, args.remote):
@@ -8147,7 +8805,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                     "git",
                     "push",
                     args.remote,
-                    f"{args.base_branch}:{args.base_branch}",
+                    f"{post_merge_sha}:refs/heads/{args.base_branch}",
                     f"--force-with-lease={args.base_branch}:{pre_merge_sha}",
                 ],
                 cwd=repo,
@@ -8155,7 +8813,8 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
                 check=False,
             )
             if cas_cp.returncode != 0:
-                done_tip = _git_head_sha(repo)
+                if not recovery_safe({post_merge_sha}): break
+                done_tip = post_merge_sha
                 _record_swarm_event(
                     repo,
                     {
@@ -8185,6 +8844,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
             repo,
             {
                 "event": "task_done",
+                **owner,
                 "task_id": task_id,
                 "branch": branch,
                 "pre_merge_sha": pre_merge_sha,
@@ -8200,7 +8860,7 @@ def _step_merge(args: argparse.Namespace) -> dict[str, object]:
         merged.append(task_id)
         base_tasks, _ = load_tasks_quarantined(contract)
 
-    return {"merged": merged, "refused": refused, "reverted": reverted}
+    return {"merged": merged, "refused": refused, "reverted": reverted, "held": held}
 
 
 def _latest_manifest_time(contract: FrameworkContract, task_id: str) -> dt.datetime | None:
@@ -8309,18 +8969,19 @@ def _step_sweep(args: argparse.Namespace) -> dict[str, object]:
 
 def _worktree_dirty_paths(worktree: Path) -> list[str]:
     cp = _run(
-        ["git", "status", "--porcelain"],
+        ["git", "status", "--porcelain", "-uall"],
         cwd=worktree,
         capture=True,
         check=True,
     )
-    ignored = _runtime_event_paths(worktree)
+    primary = worktree.resolve() == swarm_events.primary_checkout(worktree)
     dirty: list[str] = []
     for line in (cp.stdout or "").splitlines():
         path = line[3:].strip()
         if " -> " in path:
             path = path.split(" -> ", 1)[1]
-        if path in ignored:
+        if (swarm_events.is_kernel_runtime_path(worktree, path)
+                and (primary or not _path_matches_prefix(path, swarm_events.BINDING_DIRECTORY.as_posix() + "/"))):
             continue
         dirty.append(line)
     return dirty
@@ -8852,7 +9513,12 @@ def _step_account(args: argparse.Namespace) -> dict[str, object]:
 
 def _supervise_cycle(args: argparse.Namespace) -> dict[str, object]:
     repo = _repo_root()
+    hold = _active_merge_hold(repo)
+    if hold:
+        _record_swarm_event(repo, {"event": "supervisor_held", "mismatch_event": hold})
+        return {"held": True, "mismatch_event": hold}
     summary: dict[str, object] = {
+        "contains_mock_science": swarm_events.contains_mock_science(),
         "cycle_started_at_utc": _utc_now_iso(),
         "actor_session": _ACTOR_SESSION_ID,
     }
@@ -8870,6 +9536,12 @@ def _supervise_cycle(args: argparse.Namespace) -> dict[str, object]:
         )
         return result
 
+    if _merge_inflight_task_ids(repo):
+        recovery = run_step("MERGE", _step_merge, args)
+        if recovery.get("held") or _merge_inflight_task_ids(repo):
+            summary["held"] = True
+            return summary
+
     run_step("SYNC", _step_sync, args)
     run_step("REAP", _step_reap, args)
     judge_candidates = set(_ready_for_review_contexts(repo))
@@ -8885,7 +9557,9 @@ def _supervise_cycle(args: argparse.Namespace) -> dict[str, object]:
     run_step("TICK", _step_tick, args)
     run_step("REFEREE", _step_referee, args, candidate_ids=judge_candidates)
     run_step("JUDGE", _step_judge, args, candidate_ids=judge_candidates)
-    run_step("MERGE", _step_merge, args)
+    if run_step("MERGE", _step_merge, args).get("held"):
+        summary["held"] = True
+        return summary
     run_step("SWEEP", _step_sweep, args)
     run_step("CLEAN", _step_clean, args)
     run_step("REPAIR", _step_repair, args, candidate_ids=repair_candidates)
@@ -8893,6 +9567,7 @@ def _supervise_cycle(args: argparse.Namespace) -> dict[str, object]:
     run_step("ESCALATE", _step_escalate, args)
     run_step("ACCOUNT", _step_account, args)
     summary["cycle_finished_at_utc"] = _utc_now_iso()
+    _record_swarm_event(repo, {"event": "supervisor_cycle_completed", "summary": summary})
     return summary
 
 
@@ -8919,16 +9594,13 @@ def _attempt_supervise_iteration(
     return 0, 0
 
 
+@_science_run
 def cmd_supervise(args: argparse.Namespace) -> int:
     repo = _repo_root()
     if args.runner != "local":
         raise SystemExit("supervise_runner_must_be_local")
     if args.unattended:
         _require_unattended_ack()
-    else:
-        # inherently unattended-class entrypoint (§9.4): containment is not
-        # optional even without the flag
-        _require_containment(_repo_root())
     _preflight_strict_sync_requirements(
         cwd=repo,
         remote=args.remote,
@@ -8963,6 +9635,9 @@ def cmd_supervise(args: argparse.Namespace) -> int:
 
 def _loop_iteration(args: argparse.Namespace) -> int:
     repo = _repo_root()
+    if _active_merge_hold(repo):
+        _supervise_cycle(args)
+        return 0
     _supervisor_sync_to_remote_base(repo=repo, remote=args.remote, base_branch=args.base_branch)
     return cmd_tick(args)
 
@@ -9016,6 +9691,7 @@ def _attempt_loop_iteration(
     return 0, 0
 
 
+@_science_run
 def cmd_loop(args: argparse.Namespace) -> int:
     repo = _repo_root()
 
@@ -9055,6 +9731,7 @@ def cmd_loop(args: argparse.Namespace) -> int:
             return 0
 
 
+@_science_run
 def cmd_tmux_start(args: argparse.Namespace) -> int:
     repo = _repo_root()
 
@@ -9099,14 +9776,24 @@ def cmd_tmux_start(args: argparse.Namespace) -> int:
         "--final-state",
         args.final_state,
     ]
+    if args.executor_backend:
+        command.extend(["--executor-backend", args.executor_backend])
+    command.extend(["--planner-backend", args.planner_backend,
+                    "--referee-backend", args.referee_backend])
+    if args.allow_mock_science:
+        command.append("--allow-mock-science")
     if args.worktree_parent:
         command.extend(["--worktree-parent", args.worktree_parent])
     if args.unattended:
         command.append("--unattended")
     if args.codex_model:
         command.extend(["--codex-model", args.codex_model])
-    if args.max_worker_seconds:
+    if args.max_worker_seconds is not None:
         command.extend(["--max-worker-seconds", str(args.max_worker_seconds)])
+    if getattr(args, "no_worker_timeout", False):
+        command.append("--no-worker-timeout")
+    if getattr(args, "confinement_evidence", None):
+        command.extend(["--confinement-evidence", str(args.confinement_evidence.resolve())])
     if args.create_pr:
         command.append("--create-pr")
 
@@ -9119,7 +9806,7 @@ def cmd_tmux_start(args: argparse.Namespace) -> int:
 
     print(f"tmux_session_started:{args.tmux_session}")
     if args.attach:
-        _tmux("attach", "-t", args.tmux_session, check=True, capture=False)
+        _tmux("attach", "-t", args.tmux_session, check=True, capture=False, inherit_terminal=True)
     return 0
 
 
@@ -9234,7 +9921,18 @@ def _renew_runtime_claim(
     }
 
 
+def _run_task_provenance(command):
+    @wraps(command)
+    def run(args):
+        with swarm_events.mock_science_scope(bool(getattr(args, "contains_mock_science", False))):
+            return command(args)
+    return run
+
+
+@_run_task_provenance
 def cmd_run_task(args: argparse.Namespace) -> int:
+    if getattr(args, "codex_model", None) is not None:
+        raise SystemExit("codex_model_flag_unsupported")
     repo = _repo_root()
     contract = load_framework_contract(repo)
     tasks, quarantined = load_tasks_quarantined(contract)
@@ -9243,6 +9941,31 @@ def cmd_run_task(args: argparse.Namespace) -> int:
         _require_unattended_ack()
 
     task = _resolve_runtime_task(tasks, quarantined, args.task_id)
+    frontmatter = _task_frontmatter(task)
+    selected_backend = frontmatter.get("executor_backend", "codex")
+    if selected_backend not in {"codex", "claude"}:
+        raise SystemExit(f"task_executor_backend_unsupported:{selected_backend}")
+    executor_backend = getattr(args, "executor_backend", None) or selected_backend
+    if executor_backend not in {"codex", "claude", "mock"}:
+        raise SystemExit(f"unsupported_executor_backend:{executor_backend}")
+    warnings: list[str] = []
+    try:
+        evidence = _confinement_evidence(getattr(args, "confinement_evidence", None), repo)
+        worker_timeout = None if args.skip_executor else _worker_timeout(args, frontmatter)
+        host_configuration = ({"mode": "not_applicable", "backend": "manual", "files": []}
+                              if args.skip_executor else _host_configuration(
+                                  executor_backend if executor_backend != "mock" else "codex", evidence))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(str(exc)) from exc
+    budgets = frontmatter.get("budgets", {})
+    budgets = budgets if isinstance(budgets, dict) else {}
+    if not args.skip_executor:
+        if executor_backend == "claude" and args.unattended and evidence is None:
+            raise SystemExit("network_isolation_unverified:requested_only")
+        if budgets.get("max_cost_usd") is not None and executor_backend == "codex":
+            if args.unattended:
+                raise SystemExit("budget_unenforceable:max_cost_usd")
+            warnings.append("budget_unenforceable:max_cost_usd")
 
     # The plan-approval hold binds every entrypoint, including a direct
     # run-task of a freshly-planned v2 task (§4.2 mandatory gate).
@@ -9350,7 +10073,14 @@ def cmd_run_task(args: argparse.Namespace) -> int:
     executor_wall_clock_seconds: float | None = None
     executor_usage: dict[str, object] | None = None
     executor_session_relpath: str | None = None
-    executor_backend = getattr(args, "executor_backend", "codex")
+    executor_model: str | None = None
+    executor_effort: str | None = None
+    executor_stderr_tail = ""
+    executor_raw_output = None
+    executor_stderr = ""
+    effective_network, _ = _network_record("", task.allow_network, evidence)
+    transcript_record: dict | None = None
+    timed_out = False
     executor_control_plane_before: dict[str, bytes] | None = None
     executor_control_plane_written_paths: list[str] = []
     executor_kernel_events: list[dict[str, object]] = []
@@ -9365,7 +10095,7 @@ def cmd_run_task(args: argparse.Namespace) -> int:
             blocked_reasons.append("integration_ready_missing_downstream_allowlist")
 
     run_timestamp = _utc_timestamp_compact()
-    run_id = f"{task.task_id}_{run_timestamp}"
+    run_id = f"{task.task_id}_{run_timestamp}_{uuid.uuid4().hex[:8]}"
     pinned_frontmatter_text, pinned_frontmatter = _task_frontmatter_snapshot(task.path)
     pinned_frontmatter_sha256 = hashlib.sha256(pinned_frontmatter_text.encode("utf-8")).hexdigest()
 
@@ -9373,9 +10103,9 @@ def cmd_run_task(args: argparse.Namespace) -> int:
         executor_output: object = None
         executor_started: float | None = None
         try:
-            prompt_path = _executor_prompt_path(task, contract)
-            prompt = load_prompt(
-                prompt_path,
+            prompt = _render_executor_prompt(
+                task,
+                contract,
                 _build_prompt_context(task, repo, args.repair_context),
             )
             if executor_backend == "codex":
@@ -9387,6 +10117,8 @@ def cmd_run_task(args: argparse.Namespace) -> int:
                     allow_network=task.allow_network,
                     workdir=repo,
                 )
+            elif executor_backend == "claude":
+                executor_command = _claude_executor_argv(repo, task.role)
             else:
                 executor_command = ["mock", _mock_transcript_relpath(task.task_id)]
             executor_control_plane_before = _executor_control_plane_snapshot(repo)
@@ -9405,18 +10137,44 @@ def cmd_run_task(args: argparse.Namespace) -> int:
                     prompt=prompt,
                     args=execution_args,
                     repo=repo,
-                    timeout_seconds=int(args.max_worker_seconds) if args.max_worker_seconds else None,
+                    timeout_seconds=worker_timeout,
                 )
             executor_returncode = outcome.returncode
             executor_output = outcome.stdout
             executor_wall_clock_seconds = outcome.wall_clock_seconds
             executor_usage = outcome.usage
+            executor_model = getattr(outcome, "model", None)
+            executor_effort = getattr(outcome, "reasoning_effort", None)
+            executor_stderr_tail = getattr(outcome, "stderr_tail", "")
+            executor_raw_output = getattr(outcome, "raw_output", None)
+            executor_stderr = getattr(outcome, "stderr", "")
             if outcome.returncode != 0:
                 blocked_reasons.append("executor_failed")
+        except PromptIncompleteError as exc:
+            executor_error = str(exc)
+            executor_output = executor_error + "\n"
+            blocked_reasons.append("prompt_incomplete")
         except subprocess.TimeoutExpired as exc:
-            executor_output = exc.stdout
+            executor_usage = None
+            if executor_backend == "codex":
+                partial = subprocess.CompletedProcess(executor_command, -9,
+                    _executor_output_bytes(exc.stdout).decode("utf-8", errors="replace"),
+                    _executor_output_bytes(exc.stderr).decode("utf-8", errors="replace"))
+                partial.raw_stdout, partial.raw_stderr = _executor_output_bytes(exc.stdout), _executor_output_bytes(exc.stderr)
+                outcome = _codex_outcome(partial, repo, time.perf_counter() - executor_started)
+                executor_output, executor_raw_output = outcome.stdout, outcome.raw_output
+                executor_model, executor_effort = outcome.model, outcome.reasoning_effort
+                executor_stderr = outcome.stderr
+            else:
+                executor_output = _executor_output_bytes(exc.stdout).decode("utf-8", errors="replace")
+                executor_raw_output = _executor_output_bytes(exc.stdout)
+            executor_stderr_tail = str(_redact_host_paths(
+                _executor_output_bytes(exc.stderr).decode("utf-8", errors="replace"), repo))[-2000:]
             executor_error = "executor_timeout"
+            executor_returncode = -9
+            timed_out = True
             blocked_reasons.append("executor_timeout")
+            blocked_reasons.append("timed_out")
         except Exception as exc:
             executor_output = getattr(exc, "stdout", None) or getattr(exc, "output", None)
             if not executor_output:
@@ -9455,24 +10213,20 @@ def cmd_run_task(args: argparse.Namespace) -> int:
             if executor_started is not None and executor_wall_clock_seconds is None:
                 executor_wall_clock_seconds = max(0.0, time.perf_counter() - executor_started)
             if executor_wall_clock_seconds is not None:
-                executor_usage = _usage_with_cost_estimate(
-                    repo=repo,
-                    model=args.codex_model,
+                executor_usage = _captured_usage(
                     wall_clock_seconds=executor_wall_clock_seconds,
                     captured_usage=executor_usage,
                 )
-            executor_log_relpath, executor_log_sha256 = _write_executor_log(
-                repo=repo,
-                run_id=run_id,
-                output=executor_output,
-            )
+            transcript_record = _transcript_record(repo, run_id, executor_raw_output if executor_raw_output is not None else executor_output)
+            executor_log_relpath = transcript_record["store_path"]
+            executor_log_sha256 = transcript_record["sha256"]
             if bool(getattr(args, "record_session", False)) and executor_wall_clock_seconds is not None:
                 assert executor_usage is not None
                 executor_session_relpath = _write_executor_session(
                     repo=repo,
                     run_id=run_id,
                     backend=executor_backend,
-                    argv=executor_command,
+                    argv=_executor_record_argv(executor_command, executor_backend),
                     returncode=executor_returncode,
                     wall_clock_seconds=executor_usage["wall_clock_seconds"],
                     stdout=executor_output,
@@ -9480,6 +10234,33 @@ def cmd_run_task(args: argparse.Namespace) -> int:
                 )
     elif args.skip_executor:
         executor_error = "executor_skipped"
+
+    if not args.skip_executor:
+        effective_network, mismatch = _network_record(executor_stderr if executor_backend == "codex" else "", task.allow_network, evidence)
+        if mismatch:
+            blocked_reasons.append("network_isolation_mismatch")
+        if executor_backend != "mock" and args.unattended and effective_network["enforcement"] == "requested_only":
+            blocked_reasons.append("network_isolation_unverified:requested_only")
+        measured = executor_usage or {}
+        prior_usage = [data.get("usage", {}) for _, data in _matching_v2_run_manifest_data(
+            _matching_task_jsons(contract.run_manifest_dir, task.task_id), task.task_id)]
+        for field, limit in (("total_tokens", parse_token_count(budgets.get("max_tokens"))),
+                             ("cost_usd", budgets.get("max_cost_usd"))):
+            if limit is None:
+                continue
+            value = measured.get(field)
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+                reason = "budget_unenforceable:" + ("max_tokens" if field == "total_tokens" else "max_cost_usd")
+                if args.unattended:
+                    blocked_reasons.append(reason)
+                elif reason not in warnings:
+                    warnings.append(reason)
+                continue
+            cumulative = value + sum(usage.get(field, 0) or 0 for usage in prior_usage if isinstance(usage, dict))
+            if cumulative > float(limit):
+                blocked_reasons.append("budget_breach")
+                _record_swarm_event(repo, {"event": "budget_exceeded", "escalation_class": "budget_breach",
+                    "task_id": task.task_id, "metric": field, "measured": cumulative, "limit": limit}, escalation=True)
 
     if not args.skip_executor and claim_stamp is not None:
         try:
@@ -9625,7 +10406,7 @@ def cmd_run_task(args: argparse.Namespace) -> int:
     run_manifest_relpath = run_manifest_path.relative_to(repo).as_posix()
 
     commands_block: dict[str, object] = {
-        "executor": executor_command,
+        "executor": _executor_record_argv(executor_command, executor_backend),
         "executor_log_path": executor_log_relpath,
         "executor_log_sha256": executor_log_sha256,
         "gates": list(task.gates),
@@ -9635,6 +10416,7 @@ def cmd_run_task(args: argparse.Namespace) -> int:
 
     run_manifest = {
         "schema_version": SWARM_RUN_MANIFEST_SCHEMA_VERSION,
+        "contains_mock_science": bool(getattr(args, "contains_mock_science", False)) or swarm_events.contains_mock_science(),
         "run_id": run_id,
         "generated_at_utc": _utc_now_iso(),
         "provenance_class": "manual_operator" if args.skip_executor else "executor_run",
@@ -9665,28 +10447,28 @@ def cmd_run_task(args: argparse.Namespace) -> int:
             "runner": "local_swarm",
             "tool": executor_backend if not args.skip_executor else "manual",
             "family": executor_backend if not args.skip_executor else "manual",
-            "model": args.codex_model,
+            "model": executor_model,
+            "reasoning_effort": executor_effort,
+            "author_vendor": executor_backend if not args.skip_executor and executor_backend in {"codex", "claude"} else None,
+            "host_configuration": host_configuration,
+            "timeout_seconds": worker_timeout,
+            "timed_out": timed_out,
+            "elapsed_seconds": executor_wall_clock_seconds,
             "sandbox": args.codex_sandbox,
             "allow_network": task.allow_network,
             "full_access_opt_in": bool(
                 args.codex_sandbox == "danger-full-access"
                 and getattr(args, "i_accept_full_access", False)
             ),
-            "effective_network": {
-                "declared_allow_network": task.allow_network,
-                "sandbox": args.codex_sandbox,
-                "backend": getattr(args, "executor_backend", "codex"),
-                "enforcement": (
-                    "mock_backend"
-                    if getattr(args, "executor_backend", "codex") == "mock"
-                    else "codex_sandbox"
-                ),
-            },
+            "effective_network": effective_network,
             "repair_context": args.repair_context,
             "returncode": executor_returncode,
+            "stderr_tail": executor_stderr_tail,
             "error": executor_error,
         },
         "commands": commands_block,
+        "transcript": transcript_record,
+        "warnings": warnings,
         "frontmatter": {
             "pinned_sha256": pinned_frontmatter_sha256,
             "tampered": frontmatter_tampered,
@@ -9727,7 +10509,7 @@ def cmd_run_task(args: argparse.Namespace) -> int:
         run_manifest,
         repo / "contracts" / "schemas" / "swarm_run_manifest_v2.json",
     )
-    _write_json(run_manifest_path, run_manifest)
+    _write_json(run_manifest_path, _redact_host_paths(run_manifest, repo))
     _record_swarm_event(
         repo,
         {
@@ -9792,8 +10574,6 @@ def cmd_run_task(args: argparse.Namespace) -> int:
     if _git_has_changes(repo):
         task_file_rel = task.path.relative_to(repo).as_posix()
         control_plane_paths = {task_file_rel, run_manifest_relpath}
-        if executor_log_relpath is not None:
-            control_plane_paths.add(executor_log_relpath)
         if executor_session_relpath is not None:
             control_plane_paths.add(executor_session_relpath)
 
@@ -9812,8 +10592,6 @@ def cmd_run_task(args: argparse.Namespace) -> int:
             )
             if allowed or changed_path in control_plane_paths:
                 command = ["git", "add"]
-                if changed_path == executor_log_relpath:
-                    command.append("-f")
                 command.extend(["--", changed_path])
                 _run(command, cwd=repo, check=True)
                 paths_to_commit.append(changed_path)
@@ -9935,10 +10713,12 @@ def cmd_judge_task(args: argparse.Namespace) -> int:
             selected_manifest_data = data
             break
 
+    referee_evidence = {}
     referee_failures = _referee_review_failures(
         repo=repo,
         task=task,
         run_manifest_path=selected_run_manifest,
+        evidence=referee_evidence,
     )
     review_bundle_failures.extend(referee_failures)
     for failure in referee_failures:
@@ -10031,7 +10811,14 @@ def cmd_judge_task(args: argparse.Namespace) -> int:
         else None
     )
     review_log = {
+        **referee_evidence,
         "schema_version": JUDGE_REVIEW_LOG_SCHEMA_VERSION,
+        "backend": "mock" if (swarm_events.contains_mock_science()
+                               or selected_manifest_data.get("contains_mock_science") is True
+                               or selected_manifest_data.get("executor", {}).get("tool") == "mock") else "live",
+        "contains_mock_science": (swarm_events.contains_mock_science()
+                                  or selected_manifest_data.get("contains_mock_science") is True
+                                  or selected_manifest_data.get("executor", {}).get("tool") == "mock"),
         "review_id": f"{task.task_id}_{_utc_timestamp_compact()}",
         "generated_at_utc": _utc_now_iso(),
         "reviewed_branch_sha": reviewed_branch_sha,
@@ -10042,6 +10829,7 @@ def cmd_judge_task(args: argparse.Namespace) -> int:
             "recorded_at_utc": _utc_now_iso(),
         },
         "operator_attestation": None,
+        "transcript": _transcript_source(repo, selected_manifest_data),
         "task": {
             "task_id": task.task_id,
             "task_path": task.path.relative_to(repo).as_posix(),
@@ -10064,9 +10852,9 @@ def cmd_judge_task(args: argparse.Namespace) -> int:
     }
     _require_manifest_schema(
         review_log,
-        repo / "contracts" / "schemas" / "judge_review_log_v2.json",
+        repo / "contracts" / "schemas" / "judge_review_log_v3.json",
     )
-    _write_json(review_log_path, review_log)
+    _write_json(review_log_path, _redact_host_paths(review_log, repo))
     review_event = {
         "task_id": task.task_id,
         "outcome": outcome,
@@ -10197,6 +10985,21 @@ def build_parser() -> argparse.ArgumentParser:
     referee_waiver.add_argument("--base-branch", default="main")
     referee_waiver.set_defaults(func=cmd_referee_waiver)
 
+    for name in ("approve-merge", "referee-advisory", "attest-release", "clear-merge-hold"):
+        owner = subparsers.add_parser(name, help="Record owner authorization on the integration checkout")
+        owner.add_argument("--human-id", required=True)
+        owner.add_argument("--reason", default="", required=name != "approve-merge")
+        owner.set_defaults(func=cmd_owner_record)
+        if name == "approve-merge":
+            owner.add_argument("--expect-tip", help="Refuse unless the task branch still has this exact tip")
+            owner.add_argument("task_id")
+        elif name == "referee-advisory":
+            owner.add_argument("--off", action="store_true")
+        elif name == "attest-release":
+            coverage = owner.add_mutually_exclusive_group(required=True)
+            coverage.add_argument("--tasks", nargs="+")
+            coverage.add_argument("--all-advisory", action="store_true")
+
     plan = subparsers.add_parser("plan", help="Print done/claimed/ready task status as JSON")
     plan.add_argument("--remote", default="origin")
     plan.add_argument("--base-branch", default="main")
@@ -10245,6 +11048,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     lock_prereg.set_defaults(func=cmd_lock_prereg)
 
+    accept_binding = subparsers.add_parser("accept-binding", help="Accept a pending live role binding change")
+    accept_binding.add_argument("--role", required=True, choices=swarm_events.BINDING_ROLES)
+    accept_binding.add_argument("--pending-digest")
+    accept_binding.add_argument("--restore", action="store_true", help="Restore a missing record from a successful journaled invocation")
+    accept_binding.add_argument("--digest", help="Digest of the journaled binding shown by status")
+    accept_binding.add_argument("--reason", required=True)
+    accept_binding.add_argument("--accepted-by", required=True)
+    accept_binding.set_defaults(func=cmd_accept_binding)
+
     tick = subparsers.add_parser("tick", help="Start ready tasks")
     tick.add_argument("--planner", choices=["heuristic"], default="heuristic")
     tick.add_argument("--runner", choices=["tmux", "local"], default="tmux")
@@ -10253,16 +11065,21 @@ def build_parser() -> argparse.ArgumentParser:
     tick.add_argument("--worktree-parent", default=None)
     tick.add_argument("--remote", default="origin")
     tick.add_argument("--base-branch", default="main")
-    tick.add_argument("--executor-backend", choices=["codex", "mock"], default="codex")
+    tick.add_argument("--executor-backend", choices=["codex", "claude", "mock"], default=None)
     tick.add_argument("--codex-model", default=None)
     tick.add_argument("--codex-sandbox", choices=["read-only", "workspace-write", "danger-full-access"], default="workspace-write")
     tick.add_argument("--i-accept-full-access", action="store_true", dest="i_accept_full_access")
     tick.add_argument("--unattended", action="store_true")
-    tick.add_argument("--max-worker-seconds", type=int, default=0)
+    tick.add_argument("--max-worker-seconds", type=int, default=None)
+    tick.add_argument("--no-worker-timeout", action="store_true")
+    tick.add_argument("--confinement-evidence", type=Path)
     tick.add_argument("--create-pr", action="store_true")
     tick.add_argument("--final-state", choices=["integration_ready", "ready_for_review"], default="ready_for_review")
     tick.add_argument("--dry-run", action="store_true")
+    tick.add_argument("--allow-mock-science", action="store_true")
     tick.set_defaults(func=cmd_tick)
+    tick.add_argument("--planner-backend", choices=["mock", "claude"], default="mock")
+    tick.add_argument("--referee-backend", choices=["mock", "claude"], default="mock")
 
     supervise = subparsers.add_parser(
         "supervise",
@@ -10275,7 +11092,7 @@ def build_parser() -> argparse.ArgumentParser:
     supervise.add_argument("--worktree-parent", default=None)
     supervise.add_argument("--remote", default="origin")
     supervise.add_argument("--base-branch", default="main")
-    supervise.add_argument("--executor-backend", choices=["codex", "mock"], default="codex")
+    supervise.add_argument("--executor-backend", choices=["codex", "claude", "mock"], default=None)
     supervise.add_argument("--planner-backend", choices=["mock", "claude"], default="mock")
     supervise.add_argument("--referee-backend", choices=["mock", "claude"], default="mock")
     supervise.add_argument("--referee-family", default=None)
@@ -10287,7 +11104,10 @@ def build_parser() -> argparse.ArgumentParser:
         default="workspace-write",
     )
     supervise.add_argument("--unattended", action="store_true")
-    supervise.add_argument("--max-worker-seconds", type=int, default=0)
+    supervise.add_argument("--max-worker-seconds", type=int, default=None)
+    supervise.add_argument("--no-worker-timeout", action="store_true")
+    supervise.add_argument("--confinement-evidence", type=Path)
+    supervise.add_argument("--allow-mock-science", action="store_true")
     supervise.set_defaults(func=cmd_supervise)
 
     loop = subparsers.add_parser("loop", help="Run tick repeatedly")
@@ -10299,14 +11119,20 @@ def build_parser() -> argparse.ArgumentParser:
     loop.add_argument("--worktree-parent", default=None)
     loop.add_argument("--remote", default="origin")
     loop.add_argument("--base-branch", default="main")
+    loop.add_argument("--executor-backend", choices=["codex", "claude", "mock"], default=None)
+    loop.add_argument("--planner-backend", choices=["mock", "claude"], default="mock")
+    loop.add_argument("--referee-backend", choices=["mock", "claude"], default="mock")
     loop.add_argument("--codex-model", default=None)
     loop.add_argument("--codex-sandbox", choices=["read-only", "workspace-write", "danger-full-access"], default="workspace-write")
     loop.add_argument("--i-accept-full-access", action="store_true", dest="i_accept_full_access")
     loop.add_argument("--unattended", action="store_true")
-    loop.add_argument("--max-worker-seconds", type=int, default=0)
+    loop.add_argument("--max-worker-seconds", type=int, default=None)
+    loop.add_argument("--no-worker-timeout", action="store_true")
+    loop.add_argument("--confinement-evidence", type=Path)
     loop.add_argument("--create-pr", action="store_true")
     loop.add_argument("--final-state", choices=["integration_ready", "ready_for_review"], default="ready_for_review")
     loop.add_argument("--dry-run", action="store_true")
+    loop.add_argument("--allow-mock-science", action="store_true")
     loop.set_defaults(func=cmd_loop)
 
     tmux_start = subparsers.add_parser("tmux-start", help="Create a tmux session and launch the supervisor loop")
@@ -10318,20 +11144,27 @@ def build_parser() -> argparse.ArgumentParser:
     tmux_start.add_argument("--worktree-parent", default=None)
     tmux_start.add_argument("--remote", default="origin")
     tmux_start.add_argument("--base-branch", default="main")
+    tmux_start.add_argument("--executor-backend", choices=["codex", "claude", "mock"], default=None)
+    tmux_start.add_argument("--planner-backend", choices=["mock", "claude"], default="mock")
+    tmux_start.add_argument("--referee-backend", choices=["mock", "claude"], default="mock")
     tmux_start.add_argument("--codex-model", default=None)
     tmux_start.add_argument("--codex-sandbox", choices=["read-only", "workspace-write", "danger-full-access"], default="workspace-write")
     tmux_start.add_argument("--i-accept-full-access", action="store_true", dest="i_accept_full_access")
     tmux_start.add_argument("--unattended", action="store_true")
-    tmux_start.add_argument("--max-worker-seconds", type=int, default=0)
+    tmux_start.add_argument("--max-worker-seconds", type=int, default=None)
+    tmux_start.add_argument("--no-worker-timeout", action="store_true")
+    tmux_start.add_argument("--confinement-evidence", type=Path)
     tmux_start.add_argument("--create-pr", action="store_true")
     tmux_start.add_argument("--final-state", choices=["integration_ready", "ready_for_review"], default="ready_for_review")
+    tmux_start.add_argument("--allow-mock-science", action="store_true")
     tmux_start.set_defaults(func=cmd_tmux_start)
 
     run_task = subparsers.add_parser("run-task", help="Execute one Worker/Operator task in the current worktree")
     run_task.add_argument("--task-id", required=True)
+    run_task.add_argument("--contains-mock-science", action="store_true", help=argparse.SUPPRESS)
     run_task.add_argument("--remote", default="origin")
     run_task.add_argument("--base-branch", default="main")
-    run_task.add_argument("--executor-backend", choices=["codex", "mock"], default="codex")
+    run_task.add_argument("--executor-backend", choices=["codex", "claude", "mock"], default=None)
     run_task.add_argument("--codex-model", default=None)
     run_task.add_argument("--codex-sandbox", choices=["read-only", "workspace-write", "danger-full-access"], default="workspace-write")
     run_task.add_argument("--i-accept-full-access", action="store_true", dest="i_accept_full_access")
@@ -10339,7 +11172,9 @@ def build_parser() -> argparse.ArgumentParser:
     run_task.add_argument("--skip-executor", action="store_true")
     run_task.add_argument("--record-session", action="store_true")
     run_task.add_argument("--force-deps", action="store_true")
-    run_task.add_argument("--max-worker-seconds", type=int, default=0)
+    run_task.add_argument("--max-worker-seconds", type=int, default=None)
+    run_task.add_argument("--no-worker-timeout", action="store_true")
+    run_task.add_argument("--confinement-evidence", type=Path)
     run_task.add_argument("--repair-context", default=None)
     run_task.add_argument("--create-pr", action="store_true")
     run_task.add_argument("--final-state", choices=["integration_ready", "ready_for_review"], default="ready_for_review")
@@ -10380,6 +11215,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str]) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "codex_model", None) is not None:
+        raise SystemExit("codex_model_flag_unsupported")
     return int(args.func(args))
 
 

@@ -41,7 +41,9 @@ This is the Operator-facing guide for the default local swarm layer. Use it for 
 ## Start with a dry run
 
 - `python scripts/swarm.py plan`
-- `python scripts/swarm.py tick --planner heuristic --runner local --max-workers 1 --dry-run`
+- `python scripts/swarm.py tick --executor-backend mock --allow-mock-science --planner heuristic --runner local --max-workers 1 --dry-run`
+
+This dry run is a mock demonstration.
 
 The dry run should show which tasks are `done`, `claimed`, and `ready` without creating worktrees or mutating task state.
 
@@ -49,13 +51,13 @@ The dry run should show which tasks are `done`, `claimed`, and `ready` without c
 
 For a simple local loop:
 
-- `python scripts/swarm.py loop --planner heuristic --runner local --max-workers 1 --final-state ready_for_review`
+- `python scripts/swarm.py loop --planner-backend claude --referee-backend claude --planner heuristic --runner local --max-workers 1 --final-state ready_for_review`
 
 If GitHub automation is configured, you may add `--create-pr`.
 
 For tmux-supervised parallelism:
 
-- `python scripts/swarm.py tmux-start --tmux-session swarm --planner heuristic --max-workers 2 --interval-seconds 300 --final-state ready_for_review --attach`
+- `python scripts/swarm.py tmux-start --planner-backend claude --referee-backend claude --tmux-session swarm --planner heuristic --max-workers 2 --interval-seconds 300 --final-state ready_for_review --attach`
 
 Keep `final-state` at `ready_for_review` until the runtime, gates, and prompts are trusted. Judge still owns `done`.
 

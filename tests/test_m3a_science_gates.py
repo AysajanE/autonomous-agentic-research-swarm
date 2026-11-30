@@ -198,6 +198,8 @@ class M3aScienceGateTest(unittest.TestCase):
                 claim = _valid_claim(root, claim_type="causal")
                 if case != "prelock":
                     _, digest = _write_lock(root, "2b", "# Plan\n\n- H1: Primary hypothesis\n")
+                    write_task(root, "done", "T973", schema="v2", task_kind="analysis", state="done",
+                               extra_frontmatter={"hypothesis_ids": ["H1"]})
                     claim["prereg_lock_sha256"] = "0" * 64 if case == "hash" else digest
                     write_json(
                         root,

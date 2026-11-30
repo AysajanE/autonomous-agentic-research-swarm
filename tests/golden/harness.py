@@ -46,6 +46,7 @@ class GoldenRepo:
     def tick_args(self, **overrides: Any) -> argparse.Namespace:
         values = {
             "planner": "heuristic",
+            "allow_mock_science": True,
             "runner": "local",
             "tmux_session": "golden",
             "max_workers": 1,

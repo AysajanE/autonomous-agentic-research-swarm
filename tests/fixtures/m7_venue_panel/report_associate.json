@@ -1,0 +1,48 @@
+{
+  "role": "associate_editor",
+  "central_claim": "A queue display may shorten waiting times in a fictional repair shop.",
+  "claim_type": "descriptive",
+  "decision": "desk_reject",
+  "decision_probabilities": {
+    "desk_reject": 0.6,
+    "reject_after_review": 0.1,
+    "major_revision": 0.27,
+    "minor_revision": 0.02,
+    "accept": 0.01
+  },
+  "concerns": [
+    {
+      "id": "C1",
+      "category": "data_measurement",
+      "severity": "major",
+      "claim": "The design does not specify how service start timestamps will be recorded.",
+      "where_in_manuscript": "Section 2",
+      "what_would_resolve": "Define a consistent timestamp collection procedure before observing workdays."
+    },
+    {
+      "id": "C2",
+      "category": "relevance_generalizability",
+      "severity": "major",
+      "claim": "One fictional shop does not establish whether the display helps other scheduling contexts.",
+      "where_in_manuscript": "Section 3",
+      "what_would_resolve": "Limit the interpretation to this shop and specify the shop conditions in detail."
+    },
+    {
+      "id": "C3",
+      "category": "robustness_inference",
+      "severity": "major",
+      "claim": "The twelve days per period may leave the estimated mean sensitive to unusual jobs.",
+      "where_in_manuscript": "Section 2",
+      "what_would_resolve": "Specify job complexity measurement and uncertainty estimation before collection."
+    }
+  ],
+  "top_three_concern_ids": [
+    "C1",
+    "C3",
+    "C2"
+  ],
+  "strengths": [
+    "Section 3 acknowledges that staffing and demand may change between periods."
+  ],
+  "summary_for_authors": "The proposed queue display study asks a concrete scheduling question and acknowledges several limits. The current memo needs a defined timestamp procedure and an uncertainty analysis before it can support its descriptive comparison. The conclusions should remain specific to the fictional shop."
+}

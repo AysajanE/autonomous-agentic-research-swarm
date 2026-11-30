@@ -19,6 +19,8 @@ import sys
 import urllib.request
 from typing import Any
 
+from swarm_taskfile import _redact_host_paths
+
 
 CORPUS_SCHEMA_VERSION = "research_swarm.literature_manifest.v1"
 RECALL_SCHEMA_VERSION = "research_swarm.recall_audit.v1"
@@ -352,7 +354,7 @@ def recall_audit(
         "synthesis_blocked": bool(uncovered) or not independent,
     }
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(_canonical_json(report))
+    output.write_bytes(_canonical_json(_redact_host_paths(report, repo)))
     return report
 
 

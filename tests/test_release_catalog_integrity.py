@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 _TESTS_ROOT = Path(__file__).resolve().parent
 if str(_TESTS_ROOT) not in sys.path:
@@ -137,6 +138,14 @@ def scaffold_release_ready_repo(root: Path) -> None:
 
 
 class ReleaseCatalogIntegrityTest(unittest.TestCase):
+    def setUp(self) -> None:
+        # Keep these catalog/hash checks independent of placeholder science
+        # evidence; full-suite release refusal has its own staging regressions.
+        gates = release_assembly._load_quality_gates_module()
+        admission = patch.object(gates, "_collect_gate_results", return_value={"fixture": gates.GateResult(True, {})})
+        admission.start()
+        self.addCleanup(admission.stop)
+
     def test_empty_release_namespace_can_sync_catalog_and_pass_integrity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
