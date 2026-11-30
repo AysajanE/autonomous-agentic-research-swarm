@@ -74,7 +74,7 @@ class RoutingRuntimeTests(unittest.TestCase):
         write_json(root, "contracts/framework.json", framework)
         write_text(root, "contracts/program_templates/empirical.yaml",
                    (REPO_ROOT / "contracts/program_templates/empirical.yaml").read_text())
-        write_text(root, ".gitignore", "__pycache__/\n*.pyc\n")
+        write_text(root, ".gitignore", "__pycache__/\n*.pyc\n.swarm/\n")
         write_task(root, "backlog", "T990", schema="v2", task_kind="analysis", workstream="W1",
                    complexity_tier="M", allowed_paths=["reports/tables/cycle.txt"],
                    recon_waiver="The stub emits a fixed offline fixture output.",

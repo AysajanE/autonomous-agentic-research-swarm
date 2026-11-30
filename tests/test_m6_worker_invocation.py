@@ -532,7 +532,8 @@ class WorkerInvocationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
             self.fixture(root, budgets={"max_tokens": 100000})
-            with mock.patch.object(swarm, "_invoke_executor", return_value=cp):
+            with (mock.patch.object(swarm, "_which_or_none", return_value="codex"),
+                  mock.patch.object(swarm, "_invoke_executor", return_value=cp)):
                 _, manifest = self.run_fixture(root, backend="codex")
             self.assertEqual(manifest["usage"]["total_tokens"], 67094)
             self.assertNotIn("output_tokens", manifest["usage"])
@@ -545,7 +546,8 @@ class WorkerInvocationTests(unittest.TestCase):
             root = Path(tmp) / "repo"
             self.fixture(root, budgets={"max_tokens": 100})
             cp = subprocess.CompletedProcess([], 0, "Total: 1", "--------\nsandbox: workspace-write\n--------\ntokens used\n2\nlate output")
-            with mock.patch.object(swarm, "_invoke_executor", return_value=cp):
+            with (mock.patch.object(swarm, "_which_or_none", return_value="codex"),
+                  mock.patch.object(swarm, "_invoke_executor", return_value=cp)):
                 code, manifest = self.run_fixture(root, backend="codex", unattended=True)
             self.assertEqual(code, 1)
             self.assertEqual(manifest["usage"]["source"], "unavailable")
@@ -556,7 +558,8 @@ class WorkerInvocationTests(unittest.TestCase):
             root = Path(tmp) / "repo"
             self.fixture(root)
             stderr = b"--------\nmodel: reported-alias\nreasoning effort: high\nsandbox: workspace-write (network access enabled)\n--------\npartial command\n"
-            with mock.patch.object(swarm, "_invoke_executor", side_effect=subprocess.TimeoutExpired([], 30, output=b"final partial", stderr=stderr)):
+            with (mock.patch.object(swarm, "_which_or_none", return_value="codex"),
+                  mock.patch.object(swarm, "_invoke_executor", side_effect=subprocess.TimeoutExpired([], 30, output=b"final partial", stderr=stderr))):
                 _, manifest = self.run_fixture(root, backend="codex")
             self.assertTrue(manifest["executor"]["timed_out"])
             self.assertEqual(manifest["executor"]["model"], "reported-alias")

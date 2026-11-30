@@ -96,11 +96,13 @@ class RoutingFixTests(unittest.TestCase):
                 self.assertEqual(self.invoke(root).returncode, 0)
             payload = json.loads(envelope(result, "example-model-a"))
             payload["modelUsage"]["example-auxiliary"] = {"outputTokens": 2, "costUSD": .001}
-            with mock.patch("swarm._invoke_executor", return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), "")):
+            with (mock.patch.object(swarm, "_which_or_none", return_value="fixture-cli"),
+                  mock.patch("swarm._invoke_executor", return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), ""))):
                 outcome = self.invoke(root)
             self.assertEqual(outcome.returncode, 0, outcome.stdout)
             self.assertEqual(outcome.binding["primary_model"], "example-model-a")
-            with mock.patch("swarm._invoke_executor", side_effect=cli_stub(result, "example-model-b")) as run:
+            with (mock.patch.object(swarm, "_which_or_none", return_value="fixture-cli"),
+                  mock.patch("swarm._invoke_executor", side_effect=cli_stub(result, "example-model-b")) as run):
                 outcome = self.invoke(root)
             self.assertEqual(run.call_count, 1)
             self.assertEqual(outcome.returncode, 1)
